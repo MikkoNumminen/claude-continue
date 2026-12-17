@@ -16,8 +16,9 @@ All notable changes to `claude-continue`. Format follows
   The window is now measured before it is first shown, and grows whenever its content
   asks for more than it has had so far, moving up if its bottom edge would leave the
   screen. A window you made smaller yourself is left alone. If there still isn't room
-  for everything, the text in the middle is clipped instead of the action buttons,
-  which are now pinned to the bottom edge.
+  for everything, the explanation and the instance list are clipped instead of the
+  controls, which are now pinned to the bottom edge. Long error messages are shortened
+  in the window so they can't push the buttons out either.
 
 ## [0.15.1] — 2026-08-20
 

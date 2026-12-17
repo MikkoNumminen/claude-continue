@@ -512,8 +512,13 @@ _PALETTE = {
 # the larger of the baseline and what its content needs (see fitted_geometry).
 _BASE_SIZE = (470, 600)
 _MIN_SIZE = (450, 590)
-# Screen height kept clear for the title bar and the taskbar when fitting the window.
-_SCREEN_MARGIN_PX = 80
+# Kept clear at the top and at the bottom of the screen where its real work area is
+# unknown (everywhere but Windows): room for a menu bar, panel or dock.
+_SCREEN_MARGIN_PX = 40
+_TITLE_BAR_PX = 48  # upper estimate, only for sizing the window before it is shown
+# Longest error/warning shown in the window. Some carry a subprocess's whole stderr,
+# which wrapped would take the space the buttons need.
+_MAX_MESSAGE_CHARS = 240
 _DOT_PX = 20  # diameter of the status indicator canvas dot
 
 # Preferred UI / monospace families, best-first. The first one actually installed
@@ -873,33 +878,79 @@ def watch_explanation(cfg) -> str:
     return when + body
 
 
-def fitted_geometry(need, seen, size, pos, screen):
+def short_message(text) -> str:
+    """``text`` on one line and cut to a length the window has room for. Pure."""
+    flat = " ".join(str(text).split())
+    if len(flat) <= _MAX_MESSAGE_CHARS:
+        return flat
+    return flat[:_MAX_MESSAGE_CHARS - 1].rstrip() + "…"
+
+
+def fallback_area(pos, width, screen):
+    """The (left, top, right, bottom) a window may use when the OS can't tell us.
+    Pure. Only the primary screen's size is known, so a window whose title bar is
+    centred outside it is on some other monitor: assume one of the same size starting
+    at the window, which still bounds its growth but never moves it."""
+    x, y = pos
+    usable_h = screen[1] - 2 * _SCREEN_MARGIN_PX
+    if 0 <= x + width // 2 < screen[0] and 0 <= y < screen[1]:
+        return 0, _SCREEN_MARGIN_PX, screen[0], _SCREEN_MARGIN_PX + usable_h
+    return x, y, x + screen[0], y + usable_h
+
+
+def _windows_work_area(hwnd):  # pragma: no cover - needs a real window
+    """(left, top, right, bottom) of the monitor the window is mostly on, minus the
+    taskbar wherever it is docked. None if Windows won't say."""
+    try:
+        import ctypes
+        from ctypes import wintypes
+
+        class MonitorInfo(ctypes.Structure):
+            _fields_ = [("cbSize", wintypes.DWORD), ("rcMonitor", wintypes.RECT),
+                        ("rcWork", wintypes.RECT), ("dwFlags", wintypes.DWORD)]
+
+        # A private handle: argtypes set on the shared ctypes.windll would leak.
+        user32 = ctypes.WinDLL("user32")  # type: ignore[attr-defined]  # Windows-only
+        user32.MonitorFromWindow.restype = wintypes.HANDLE
+        user32.MonitorFromWindow.argtypes = [wintypes.HWND, wintypes.DWORD]
+        user32.GetMonitorInfoW.restype = wintypes.BOOL
+        user32.GetMonitorInfoW.argtypes = [wintypes.HANDLE, ctypes.POINTER(MonitorInfo)]
+        info = MonitorInfo()
+        info.cbSize = ctypes.sizeof(MonitorInfo)
+        monitor = user32.MonitorFromWindow(hwnd, 2)  # MONITOR_DEFAULTTONEAREST
+        if not user32.GetMonitorInfoW(monitor, ctypes.byref(info)):
+            return None
+        work = info.rcWork
+        return work.left, work.top, work.right, work.bottom
+    except (OSError, AttributeError, ValueError):
+        return None
+
+
+def fitted_geometry(need, seen, size, pos, area, chrome=(0, 0)):
     """Decide how the window must change so its content fits: ``(w, h, x, y)``, or
     None to leave it alone. Pure (no Tk) so it's unit-testable.
 
     ``need`` is the size the content asks for now and ``seen`` the largest size
-    already fitted (None before the first fit); ``size``/``pos`` are the window's
-    current size and frame position, ``screen`` the primary screen's size.
+    already fitted (None before the first fit). ``size`` is the window's current
+    content size and ``pos`` its frame position; ``chrome`` is what the title bar and
+    borders add to the size. ``area`` is the (left, top, right, bottom) it may use.
 
     Only ever grows, and only when the content asks for more than it ever has — so a
     window the user deliberately made smaller isn't fought on every refresh. Growth is
-    capped to the screen, and a window whose bottom edge would land below the screen
-    is moved up: the action buttons live at that edge, so running off it hides exactly
-    what growing was meant to reveal."""
-    if seen is not None and need[0] <= seen[0] and need[1] <= seen[1]:
-        return None
+    capped to the area, and a window whose bottom edge would land below it is moved
+    up: the action buttons live at that edge, so running off it hides exactly what
+    growing was meant to reveal. Each axis moves only if that axis grew."""
     seen_w, seen_h = seen or (0, 0)
     (w, h), (x, y) = size, pos
-    usable_h = screen[1] - _SCREEN_MARGIN_PX
+    left, top, right, bottom = area
     if need[0] > seen_w:
-        w = max(w, min(need[0], screen[0]))
+        w = max(w, min(need[0], right - left - chrome[0]))
+        # min() against the current x: never pulled rightwards, so a window snapped to
+        # the left edge keeps the slightly negative x its invisible border gives it.
+        x = min(x, max(left, right - chrome[0] - w))
     if need[1] > seen_h:
-        h = max(h, min(need[1], usable_h))
-    # Only the primary screen's size is known. A window on another monitor has a
-    # position outside it, and "correcting" that would yank it across screens.
-    if 0 <= x < screen[0] and 0 <= y < screen[1]:
-        x = max(0, min(x, screen[0] - w))
-        y = max(0, min(y, usable_h - h))
+        h = max(h, min(need[1], bottom - top - chrome[1]))
+        y = min(y, max(top, bottom - chrome[1] - h))
     if (w, h) == tuple(size) and (x, y) == tuple(pos):
         return None
     return w, h, x, y
@@ -1045,7 +1096,6 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     # estimate; edit it when the estimate is landing wrong and the gap is reused on
     # every later window (see offset_from_clock / format_reset_field).
     reset_frame = ttk.Frame(outer, style="App.TFrame")
-    reset_frame.pack(pady=(16, 0))
     ttk.Label(reset_frame, text="Fire at", style="Body.TLabel").pack(side="left")
     reset_entry = ttk.Entry(reset_frame, width=7, justify="center", font=fonts["body"])
     reset_entry.pack(side="left", padx=(8, 8))
@@ -1053,7 +1103,6 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     reset_estimate_btn.pack(side="left")
     reset_hint = ttk.Label(outer, text="", style="Hint.TLabel", wraplength=400,
                            justify="center", anchor="center")
-    reset_hint.pack(fill="x", pady=(6, 0))
 
     # Limit-mode switch: continue ONLY the sessions Claude cut off, or every
     # terminal. This is the difference between resuming paused work and telling a
@@ -1064,13 +1113,11 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     # every restart would be worse than no switch.
     limit_var = tk.BooleanVar(value=bool(app_cfg.require_limit))
     limit_frame = ttk.Frame(outer, style="App.TFrame")
-    limit_frame.pack(fill="x", pady=(14, 0))
     limit_check = ttk.Checkbutton(limit_frame, text=LIMIT_MODE_LABEL, variable=limit_var,
                                   style="Body.TCheckbutton")
     limit_check.pack(anchor="center")
     limit_hint = ttk.Label(outer, text="", style="Hint.TLabel", wraplength=400,
                            justify="center", anchor="center")
-    limit_hint.pack(fill="x", pady=(4, 0))
 
     # Mirror of limit_var readable off the UI thread. Tk variables are backed by the
     # Tcl interpreter and are NOT thread-safe: the session poller runs in a worker
@@ -1106,13 +1153,21 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     quota_button = ttk.Button(outer, text="＋  Start quota", style="Secondary.TButton")
     note = ttk.Label(outer, text="", style="Note.TLabel", wraplength=400,
                      justify="center", anchor="center")
-    # Pinned to the bottom edge, and ahead of the header in packing order: pack hands
-    # out space in that order, so when the window is too short for everything (a small
-    # screen, a manual resize) it is the text in the middle that gets clipped and never
-    # the buttons. `before=` rather than creating them earlier keeps the Tab order.
-    note.pack(side="bottom", fill="x", pady=(12, 0), before=header)
-    quota_button.pack(side="bottom", fill="x", pady=(8, 0), before=header)
-    button.pack(side="bottom", fill="x", pady=(16, 0), before=header)
+    # Every control is pinned to the bottom edge, ahead of the header in packing order.
+    # pack hands out space in that order, so when the window is too short for everything
+    # (a small screen, a manual resize) it is the explanation and then the instances
+    # card that get clipped, never something the user needs to click or check first.
+    # Listed bottom-up; `before=` rather than creating them earlier keeps the Tab order.
+    for widget, options in (
+        (note, {"fill": "x", "pady": (12, 0)}),
+        (quota_button, {"fill": "x", "pady": (8, 0)}),
+        (button, {"fill": "x", "pady": (16, 0)}),
+        (limit_hint, {"fill": "x", "pady": (4, 0)}),
+        (limit_frame, {"fill": "x", "pady": (14, 0)}),
+        (reset_hint, {"fill": "x", "pady": (6, 0)}),
+        (reset_frame, {"pady": (16, 0)}),
+    ):
+        widget.pack(side="bottom", before=header, **options)
 
     def poll_ccusage():
         if poll["busy"]:
@@ -1287,6 +1342,11 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     reset_entry.bind("<FocusOut>", commit_reset_time)
     reset_estimate_btn.config(command=use_estimate)
 
+    def work_area(pos, width):
+        area = _windows_work_area(root.winfo_id()) if osenv.is_windows() else None
+        return area or fallback_area(
+            pos, width, (root.winfo_screenwidth(), root.winfo_screenheight()))
+
     def fit_to_content():
         # Keep the window big enough for its content, whatever made that grow (more
         # instances, a wrapped warning). The decision is in fitted_geometry.
@@ -1295,10 +1355,13 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             return  # hidden, minimised or maximised: its size isn't ours to set now
         need = (root.winfo_reqwidth(), root.winfo_reqheight())
         seen = layout["seen"]
-        geometry = fitted_geometry(
-            need, seen, (root.winfo_width(), root.winfo_height()),
-            (root.winfo_x(), root.winfo_y()),
-            (root.winfo_screenwidth(), root.winfo_screenheight()))
+        if seen is not None and need[0] <= seen[0] and need[1] <= seen[1]:
+            return  # the usual case on every refresh: nothing new to make room for
+        size = (root.winfo_width(), root.winfo_height())
+        pos = (root.winfo_x(), root.winfo_y())
+        border = max(0, root.winfo_rootx() - pos[0])
+        chrome = (2 * border, max(0, root.winfo_rooty() - pos[1]) + border)
+        geometry = fitted_geometry(need, seen, size, pos, work_area(pos, size[0]), chrome)
         layout["seen"] = need if seen is None else (max(need[0], seen[0]), max(need[1], seen[1]))
         if geometry is not None:
             root.geometry("%dx%d+%d+%d" % geometry)
@@ -1312,7 +1375,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             set_dot(palette["error"])
             status.config(text="Stopped")
             detail.config(text="")
-            note.configure(text=controller.error, foreground=_NOTE_WARN)
+            note.configure(text=short_message(controller.error), foreground=_NOTE_WARN)
             set_buttons(None)
         elif stopping:
             set_dot(palette["stopping"])
@@ -1326,7 +1389,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             detail.config(text=countdown_text())
             set_buttons(mode)
             text, color = watching_note(controller.last_warning, controller.last_fired, controller.fires)
-            note.configure(text=text, foreground=color or palette["muted"])
+            note.configure(text=short_message(text), foreground=color or palette["muted"])
         else:
             set_dot(palette["idle"])
             status.config(text="Idle")
@@ -1382,7 +1445,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             from . import action
             action.perform(cfg, dry_run=True)  # validate up front; fail clearly
         except ActionError as e:
-            note.configure(text=str(e), foreground=_NOTE_WARN)
+            note.configure(text=short_message(e), foreground=_NOTE_WARN)
             return
         watch_mode["quota"] = quota
         watch_mode["offset"] = override["offset"]  # snapshot the offset the worker runs with
@@ -1537,7 +1600,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
 
         busy = upd["phase"] in ("checking", "applying", "prompting", "quitting")
         update_button.config(state="disabled" if busy else "normal")
-        update_status.config(text=upd["msg"])
+        update_status.config(text=short_message(upd["msg"]))
         # The signal is carried three ways: a colour GLYPH in the button label
         # (🟢/✓ — the only thing that reads on every platform), a foreground-only
         # ttk style swap on the button (green when installable, grey when current),
@@ -1596,10 +1659,13 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     refresh()
     # First paint: refresh() has filled in every label, so the request is real now.
     root.update_idletasks()
+    # The title bar can't be measured while hidden, so leave room for a generous one;
+    # fit_to_content() has the real figure once the window is up.
+    _, area_top, _, area_bottom = work_area((0, 0), _BASE_SIZE[0])
     root.geometry("%dx%d" % (
         max(_BASE_SIZE[0], root.winfo_reqwidth()),
         max(_BASE_SIZE[1], min(root.winfo_reqheight(),
-                               root.winfo_screenheight() - _SCREEN_MARGIN_PX))))
+                               area_bottom - area_top - _TITLE_BAR_PX))))
     root.deiconify()
     fit_to_content()  # the window manager picked the position; keep the bottom on screen
     root.after(30000, poll_loop)
