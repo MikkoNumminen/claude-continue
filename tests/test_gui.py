@@ -1450,7 +1450,17 @@ class TestOpeningSize(unittest.TestCase):
         self.assertEqual(opening_size((532, 783), (0, 0, 910, 480)), ((532, 432), (450, 432)))
 
     def test_stays_inside_a_narrow_work_area(self):
-        self.assertEqual(opening_size((532, 600), (0, 40, 400, 1040)), ((400, 600), (400, 590)))
+        self.assertEqual(opening_size((532, 600), (0, 40, 416, 1040)), ((400, 600), (400, 590)))
+
+    def test_measured_borders_larger_than_the_estimate_shrink_it(self):
+        self.assertEqual(opening_size((532, 783), (0, 0, 910, 480), chrome=(20, 60)),
+                         ((532, 420), (450, 420)))
+
+    def test_borders_not_reported_yet_do_not_use_up_their_room(self):
+        # Some window managers report none until a moment after the window is shown.
+        area = (0, 0, 910, 480)
+        self.assertEqual(opening_size((532, 783), area, chrome=(0, 0)),
+                         opening_size((532, 783), area))
 
 
 class TestHeightToGive(unittest.TestCase):

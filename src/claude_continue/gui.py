@@ -519,7 +519,8 @@ _MIN_SIZE = (450, 590)
 # Kept clear at the top and at the bottom of the screen where its real work area is
 # unknown (everywhere but Windows): room for a menu bar, panel or dock.
 _SCREEN_MARGIN_PX = 40
-_TITLE_BAR_PX = 48  # upper estimate, only for sizing the window before it is shown
+# Estimate of what borders and title bar add (w, h), until the window can be measured.
+_HIDDEN_CHROME = (16, 48)
 # Longest error/warning shown in the window. Some carry a subprocess's whole stderr,
 # which wrapped would take the space the buttons need.
 _MAX_MESSAGE_CHARS = 240
@@ -938,14 +939,18 @@ def _windows_work_area(hwnd):  # pragma: no cover - needs a real window
         return None
 
 
-def opening_size(need, area):
+def opening_size(need, area, chrome=_HIDDEN_CHROME):
     """The (size, minimum size) to open the window with, each a (w, h). Pure.
 
     The baseline or what the content needs, whichever is larger, but never more than
     ``area`` holds: a window that opens too big stays too big, since fitted_geometry
-    only grows. The minimum gives way too, or it would force the size back up."""
+    only grows. The minimum gives way too, or it would force the size back up.
+
+    ``chrome`` is what the title bar and borders add. It can't be measured until the
+    window is shown, so it defaults to, and is never taken as less than, an estimate."""
     left, top, right, bottom = area
-    room = (right - left, bottom - top - _TITLE_BAR_PX)
+    room = (right - left - max(chrome[0], _HIDDEN_CHROME[0]),
+            bottom - top - max(chrome[1], _HIDDEN_CHROME[1]))
     size = (min(max(_BASE_SIZE[0], need[0]), room[0]), min(max(_BASE_SIZE[1], need[1]), room[1]))
     return size, (min(_MIN_SIZE[0], room[0]), min(_MIN_SIZE[1], room[1]))
 
@@ -1035,8 +1040,9 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     except (TypeError, ValueError):
         _seed_offset = 0
     override: dict[str, Any] = {"offset": _seed_offset, "bad": False}
-    # largest content size the window has been fitted to; None until the first fit
-    layout: dict[str, Any] = {"seen": None}
+    # "seen": largest content size the window has been fitted to, None until the first
+    # fit; "told": the watch error already offered in a dialog (see tell_if_hidden)
+    layout: dict[str, Any] = {"seen": None, "told": None}
 
     root = tk.Tk()
     # Hidden until the content is laid out and measured: the height it needs depends on
@@ -1167,6 +1173,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             poll["states"] = None
         poll_sessions()  # repaint against the new mode now, not on the next tick
         render_limit_mode()
+        if limit_state["save_failed"]:
+            tell_if_hidden(limit_hint, "Setting not saved", limit_hint.cget("text"))
 
     limit_check.config(command=on_limit_toggle)
 
@@ -1220,6 +1228,17 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             outer.rowconfigure(index, weight=weight)
 
     outer.bind("<Configure>", share_height)
+
+    def tell_if_hidden(label, title, text):
+        # Texts give way when the window is short and long ones are cut, so a label
+        # alone can't be trusted to deliver the outcome of something the user did.
+        # Call after painting ``label``: opens a dialog unless all of it is in view.
+        root.update_idletasks()
+        share_height()
+        root.update_idletasks()
+        if (is_shortened(text) or not label.winfo_ismapped()
+                or label.winfo_height() < label.winfo_reqheight()):
+            messagebox.showwarning(title, str(text), parent=root)
 
     def poll_ccusage():
         if poll["busy"]:
@@ -1400,6 +1419,11 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         return area or fallback_area(
             pos, width, (root.winfo_screenwidth(), root.winfo_screenheight()))
 
+    def window_chrome():
+        # What the title bar and borders add to the content size. Window must be shown.
+        border = max(0, root.winfo_rootx() - root.winfo_x())
+        return 2 * border, max(0, root.winfo_rooty() - root.winfo_y()) + border
+
     def fit_to_content():
         # Keep the window big enough for its content, whatever made that grow (more
         # instances, a wrapped warning). The decision is in fitted_geometry.
@@ -1413,9 +1437,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             return  # the usual case on every refresh: nothing new to make room for
         size = (root.winfo_width(), root.winfo_height())
         pos = (root.winfo_x(), root.winfo_y())
-        border = max(0, root.winfo_rootx() - pos[0])
-        chrome = (2 * border, max(0, root.winfo_rooty() - pos[1]) + border)
-        geometry = fitted_geometry(need, seen, size, pos, work_area(pos, size[0]), chrome)
+        geometry = fitted_geometry(need, seen, size, pos, work_area(pos, size[0]),
+                                   window_chrome())
         layout["seen"] = need if seen is None else (max(need[0], seen[0]), max(need[1], seen[1]))
         if geometry is not None:
             root.geometry("%dx%d+%d+%d" % geometry)
@@ -1431,6 +1454,10 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             detail.config(text="")
             note.configure(text=short_message(controller.error), foreground=_NOTE_WARN)
             set_buttons(None)
+            if layout["told"] != controller.error:
+                layout["told"] = controller.error  # once per failure, not every second
+                # after(): a dialog opened right here would hold up this refresh loop
+                root.after(0, tell_if_hidden, note, "Watch stopped", controller.error)
         elif stopping:
             set_dot(palette["stopping"])
             status.config(text="Stopping…")
@@ -1477,12 +1504,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # value. Re-parsing here makes the latest typed time always take effect.
         commit_reset_time()
         if override["bad"]:
-            # Invalid time typed: don't start on a stale value. The red hint says so,
-            # unless the window is too short to show it, where the click would seem dead.
-            root.update_idletasks()
-            if (not reset_hint.winfo_ismapped()
-                    or reset_hint.winfo_height() < reset_hint.winfo_reqheight()):
-                messagebox.showerror("Fire at", reset_hint.cget("text"), parent=root)
+            # Invalid time typed: don't start on a stale value, and say why.
+            tell_if_hidden(reset_hint, "Fire at", reset_hint.cget("text"))
             return
         # Then take focus OFF the field. A ttk.Entry keeps keyboard focus even after
         # being disabled, so a click into the field followed by a click on Start left
@@ -1506,11 +1529,12 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             action.perform(cfg, dry_run=True)  # validate up front; fail clearly
         except ActionError as e:
             note.configure(text=short_message(e), foreground=_NOTE_WARN)
-            if is_shortened(e):  # the reason tends to be at the end, after the command
-                messagebox.showerror("Couldn't start", str(e), parent=root)
+            # Always a dialog: the next refresh repaints the note within a second.
+            messagebox.showerror("Couldn't start", str(e), parent=root)
             return
         watch_mode["quota"] = quota
         watch_mode["offset"] = override["offset"]  # snapshot the offset the worker runs with
+        layout["told"] = None  # the same failure twice is still news
         controller.start(cfg)
         render_reset_field()  # lock the field NOW, not on the next refresh tick (~1s later)
         poll_ccusage()
@@ -1651,9 +1675,9 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                 # status + colours the button; it never pops a dialog.
                 upd["msg"] = ("%s available — click ⟳ to update" % info.latest) if kind == "prompt" else msg
                 upd["phase"] = "idle"
-                if not auto and info.error:
-                    # They clicked, so say so even if the status line is squeezed out.
-                    messagebox.showwarning("Update", upd["msg"], parent=root)
+                if not auto and kind != "prompt":
+                    update_status.config(text=short_message(msg))
+                    tell_if_hidden(update_status, "Update", msg)
         elif phase == "done":
             upd["msg"] = "updated — restarting…"
             upd["phase"] = "quitting"
@@ -1728,15 +1752,22 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     poll_sessions()  # populate the instances panel immediately
     poll_ccusage()   # fetch the reset estimate so "Fire at" pre-fills before watching
     refresh()
+
+    def apply_opening_size(**measured):
+        size, min_size = opening_size((root.winfo_reqwidth(), root.winfo_reqheight()),
+                                      work_area((root.winfo_x(), root.winfo_y()), _BASE_SIZE[0]),
+                                      **measured)
+        root.minsize(*min_size)
+        root.geometry("%dx%d" % size)
+
     # First paint: refresh() has filled in every label, so the request is real now.
     root.update_idletasks()
-    # opening_size leaves room for a title bar, which can't be measured while hidden;
-    # fit_to_content() has the real figure once the window is up.
-    size, min_size = opening_size((root.winfo_reqwidth(), root.winfo_reqheight()),
-                                  work_area((0, 0), _BASE_SIZE[0]))
-    root.minsize(*min_size)
-    root.geometry("%dx%d" % size)
+    apply_opening_size()
     root.deiconify()
+    root.update_idletasks()
+    # Again now that the real borders and monitor are known: if they leave less room
+    # than estimated, this is the one chance to shrink (fit_to_content only grows).
+    apply_opening_size(chrome=window_chrome())
     fit_to_content()  # the window manager picked the position; keep the bottom on screen
     root.after(30000, poll_loop)
     root.after(_SESSION_POLL_IDLE_MS, sessions_loop)

@@ -17,8 +17,9 @@ All notable changes to `claude-continue`. Format follows
   asks for more than it has had so far, moving up if its bottom edge would leave the
   screen. A window you made smaller yourself is left alone. If there still isn't room
   for everything, the explanation and the instance list are clipped instead of the
-  controls. Long error messages are shortened in the window; a failed update also opens
-  in full in a dialog, and an unexpected watch error is written to `gui.log`.
+  controls. Long error messages are shortened in the window. An error, or the outcome of
+  a click, that doesn't fully fit there opens in a dialog instead, and an unexpected
+  watch error is also written to `gui.log`.
 
 ## [0.15.1] — 2026-08-20
 
