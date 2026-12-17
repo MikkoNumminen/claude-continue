@@ -36,6 +36,7 @@ from claude_continue.gui import (
     should_annotate_continue,
     should_auto_recheck,
     short_message,
+    shrink_gaps,
     update_button_color,
     update_button_label,
     update_decision,
@@ -1475,6 +1476,24 @@ class TestHeightToGive(unittest.TestCase):
 
     def test_never_takes_more_than_the_rows_have(self):
         self.assertEqual(height_to_give([100, 200, 30], 999), [100, 200, 30])
+
+
+class TestShrinkGaps(unittest.TestCase):
+    GAPS = [16, 14, 16, 8, 12, 8, 20, 16]
+
+    def test_untouched_while_there_is_room(self):
+        for short in (0, -10):
+            with self.subTest(short=short):
+                self.assertEqual(shrink_gaps(self.GAPS, short), self.GAPS)
+
+    def test_frees_at_least_what_is_missing(self):
+        for short in range(1, sum(self.GAPS) + 1):
+            gaps = shrink_gaps(self.GAPS, short)
+            self.assertGreaterEqual(sum(self.GAPS) - sum(gaps), short)
+            self.assertTrue(all(0 <= new <= old for new, old in zip(gaps, self.GAPS)))
+
+    def test_bottoms_out_at_no_spacing(self):
+        self.assertEqual(shrink_gaps(self.GAPS, 999), [0] * len(self.GAPS))
 
 
 class TestFallbackArea(unittest.TestCase):

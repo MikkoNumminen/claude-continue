@@ -516,6 +516,7 @@ _PALETTE = {
 # the larger of the baseline and what its content needs (see fitted_geometry).
 _BASE_SIZE = (470, 600)
 _MIN_SIZE = (450, 590)
+_PADDING = (24, 20, 24, 16)  # around the content: left, top, right, bottom
 # Kept clear at the top and at the bottom of the screen where its real work area is
 # unknown (everywhere but Windows): room for a menu bar, panel or dock.
 _SCREEN_MARGIN_PX = 40
@@ -967,6 +968,15 @@ def height_to_give(heights, deficit):
     return given
 
 
+def shrink_gaps(gaps, short):
+    """``gaps`` (px) reduced evenly until they free at least ``short`` px, or are all
+    gone. Pure."""
+    total = sum(gaps)
+    if short <= 0 or total <= 0:
+        return list(gaps)
+    return [gap * max(0, total - short) // total for gap in gaps]
+
+
 def fitted_geometry(need, seen, size, pos, area, chrome=(0, 0)):
     """Decide how the window must change so its content fits: ``(w, h, x, y)``, or
     None to leave it alone. Pure (no Tk) so it's unit-testable.
@@ -1042,7 +1052,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     override: dict[str, Any] = {"offset": _seed_offset, "bad": False}
     # "seen": largest content size the window has been fitted to, None until the first
     # fit; "told"/"warned": the watch error, and whether the current run of warnings,
-    # was already offered in a dialog (see tell_if_hidden)
+    # was already taken care of (see tell_if_hidden)
     layout: dict[str, Any] = {"seen": None, "told": None, "warned": False}
 
     root = tk.Tk()
@@ -1058,12 +1068,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     _build_style(root, fonts, palette)
     root.configure(background=palette["bg"])
 
-    if stale_warning:
-        # defer so the main window paints first, then surface the one-line warning
-        root.after(200, lambda: messagebox.showwarning("Update incomplete", stale_warning, parent=root))
-
     # One padded container holds everything on a 4/8/16/24 spacing grid.
-    outer = ttk.Frame(root, style="App.TFrame", padding=(24, 20, 24, 16))
+    outer = ttk.Frame(root, style="App.TFrame", padding=_PADDING)
     outer.pack(fill="both", expand=True)
 
     # Every widget placed directly in `outer` gets its row in one table further down
@@ -1214,6 +1220,14 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             order.append(reset_hint)
         return [(widget,) + row_of[widget] for widget in order]
 
+    # Spacing that belongs to no text, so it outlives them all: above the controls, and
+    # the window's own top and bottom padding. Tightened only when nothing else is left.
+    text_rows = [row_of[widget][0] for widget, _, _ in giving_order()]
+    fixed_rows = [(widget, above) for index, (widget, above, _) in enumerate(rows)
+                  if index not in text_rows]
+    full_gaps = [above for _, above in fixed_rows] + [_PADDING[1], _PADDING[3]]
+    spacing: dict[str, Any] = {"gaps": full_gaps}
+
     def share_height(_event=None):
         # Grid takes missing height from rows in proportion to their weight, so a
         # weight equal to the pixels a row should lose makes it lose exactly that.
@@ -1221,8 +1235,18 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # next.) Spare height goes to the explanation's row, which keeps the controls
         # at the bottom edge.
         giving = giving_order()
-        deficit = outer.winfo_reqheight() - outer.winfo_height()
-        weights = height_to_give([w.winfo_reqheight() + above for w, _, above in giving], deficit)
+        heights = [widget.winfo_reqheight() + above for widget, _, above in giving]
+        # Summed from full spacing rather than read off `outer`, whose request already
+        # reflects any tightening done below and would make it flip back and forth.
+        full = sum(heights) + sum(widget.winfo_reqheight() for widget, _ in fixed_rows)
+        deficit = full + sum(full_gaps) - outer.winfo_height()
+        weights = height_to_give(heights, deficit)
+        gaps = shrink_gaps(full_gaps, deficit - sum(weights))
+        if gaps != spacing["gaps"]:
+            spacing["gaps"] = gaps
+            for (widget, _), gap in zip(fixed_rows, gaps):
+                widget.grid_configure(pady=(gap, 0))
+            outer.configure(padding=(_PADDING[0], gaps[-2], _PADDING[2], gaps[-1]))
         if deficit <= 0:
             weights[0] = 1
         for (_, index, _), weight in zip(giving, weights):
@@ -1230,18 +1254,41 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
 
     outer.bind("<Configure>", share_height)
 
-    def tell_if_hidden(label, title, text, *, logged=False):
-        # Texts give way when the window is short and long ones are cut, so a label
-        # alone can't be trusted to deliver the outcome of something the user did.
-        # Call after painting ``label``: opens a dialog unless all of it is in view.
-        # ``logged``: the full text is in gui.log, so being cut short is fine.
+    # Refreshes keep running inside an open dialog's event loop, and on X11 a second
+    # dialog REPLACES the first. So count what is open, and let anything that isn't a
+    # direct answer to a click wait its turn.
+    dialogs = {"open": 0}
+
+    def dialog(show, title, text, **options):
+        dialogs["open"] += 1
+        try:
+            return show(title, text, parent=root, **options)
+        finally:
+            dialogs["open"] -= 1
+
+    def show_notice(title, text):
+        if dialogs["open"]:
+            root.after(500, show_notice, title, text)
+        else:
+            dialog(messagebox.showwarning, title, text)
+
+    def in_full_view(label):
         root.update_idletasks()
         share_height()
         root.update_idletasks()
-        if ((is_shortened(text) and not logged) or not label.winfo_ismapped()
-                or label.winfo_height() < label.winfo_reqheight()
-                or label.winfo_width() < label.winfo_reqwidth()):
-            messagebox.showwarning(title, str(text), parent=root)
+        return (label.winfo_ismapped() and label.winfo_height() >= label.winfo_reqheight()
+                and label.winfo_width() >= label.winfo_reqwidth())
+
+    def tell_if_hidden(label, title, text):
+        # Texts give way when the window is short and long ones are cut, so a label
+        # alone can't be trusted to deliver the outcome of something the user did.
+        # Call after painting ``label``: opens a dialog unless all of it is in view.
+        if is_shortened(text) or not in_full_view(label):
+            show_notice(title, str(text))
+
+    if stale_warning:
+        # defer so the main window paints first, then surface the one-line warning
+        root.after(200, show_notice, "Update incomplete", stale_warning)
 
     def poll_ccusage():
         if poll["busy"]:
@@ -1477,11 +1524,6 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             set_buttons(mode)
             text, color = watching_note(controller.last_warning, controller.last_fired, controller.fires)
             note.configure(text=short_message(text), foreground=color or palette["muted"])
-            warned = controller.last_warning is not None
-            if warned and not layout["warned"]:
-                # Once per run of failures (a fire that works clears it), not per retry.
-                root.after(0, lambda: tell_if_hidden(note, "Watch warning", text, logged=True))
-            layout["warned"] = warned
         else:
             set_dot(palette["idle"])
             status.config(text="Idle")
@@ -1503,6 +1545,14 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         render_reset_field()
         render_limit_mode()
         fit_to_content()  # last, so it measures the text painted above
+        warning = controller.last_warning if watching and not stopping else None
+        if warning is None:
+            layout["warned"] = False
+        elif not layout["warned"] and not in_full_view(note):
+            # One dialog per run of failures (a fire that works clears it), not one per
+            # retry. Being cut short is no reason for one: gui.log has the full text.
+            layout["warned"] = True
+            root.after(0, show_notice, "Watch warning", warning[1])
         root.after(1000, refresh)
 
     def start_watch(quota):
@@ -1541,7 +1591,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         except ActionError as e:
             note.configure(text=short_message(e), foreground=_NOTE_WARN)
             # Always a dialog: the next refresh repaints the note within a second.
-            messagebox.showerror("Couldn't start", str(e), parent=root)
+            dialog(messagebox.showerror, "Couldn't start", str(e))
             return
         watch_mode["quota"] = quota
         watch_mode["offset"] = override["offset"]  # snapshot the offset the worker runs with
@@ -1607,7 +1657,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     def remove_app():
         if rem["phase"] == "removing":
             return
-        if not messagebox.askyesno(
+        if not dialog(
+            messagebox.askyesno,
             "Remove claude-continue",
             "Remove claude-continue completely?\n\n"
             "This stops watching, removes the background agent, deletes your "
@@ -1659,13 +1710,16 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             # once we exit. Quit promptly so it can run.
             root.destroy()
             return
+        if dialogs["open"] and (rem["phase"] == "error" or upd["phase"] in ("checked", "error")):
+            root.after(500, update_poll)  # these may open a dialog; let the current one close
+            return
         if rem["phase"] == "error":
             # deliver the failure via a modal so the update poll can't clobber it;
             # re-enable BOTH buttons (both were disabled during "removing").
             rem["phase"] = "idle"
             remove_button.config(state="normal")
             update_button.config(state="normal")
-            messagebox.showerror("Remove failed", rem["error"] or "removal failed")
+            dialog(messagebox.showerror, "Remove failed", rem["error"] or "removal failed")
         phase = upd["phase"]
         if phase == "checked":
             info = upd["info"]
@@ -1673,7 +1727,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             auto = upd.get("auto", False)
             if kind == "prompt" and not auto:
                 upd["phase"] = "prompting"
-                if messagebox.askyesno(
+                if dialog(
+                    messagebox.askyesno,
                     "Update available",
                     "%s is available (you have v%s).\nDownload it and restart now?" % (info.latest, info.current),
                 ):
@@ -1700,7 +1755,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             # Always in a dialog too: the status line is shortened and may be squeezed
             # out, and a long failure ends with the recovery steps (where the backup
             # went, the manual download link), which nothing else records.
-            messagebox.showerror("Update failed", upd["error"] or "update failed", parent=root)
+            dialog(messagebox.showerror, "Update failed", upd["error"] or "update failed")
 
         busy = upd["phase"] in ("checking", "applying", "prompting", "quitting")
         update_button.config(state="disabled" if busy else "normal")
