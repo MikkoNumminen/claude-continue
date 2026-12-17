@@ -4,6 +4,23 @@ All notable changes to `claude-continue`. Format follows
 [Keep a Changelog](https://keepachangelog.com/); this project uses
 [Semantic Versioning](https://semver.org/).
 
+## [0.15.2] — 2026-12-17
+
+### Fixed
+- **The action buttons are visible as soon as the window opens.** The window opened at
+  a hard-coded 470x600 while its content needed more than that, so "Start quota" was
+  cut off until the first instance poll came back and grew the window. If that poll was
+  slow or failed, the button stayed hidden until you resized by hand. The one-time grow
+  also measured before the hints were painted, so it could stop short.
+
+  The window is now measured before it is first shown, and grows whenever its content
+  asks for more than it has had so far, moving up if its bottom edge would leave the
+  screen. A window you made smaller yourself is left alone. If there still isn't room
+  for everything, the explanation and the instance list are clipped instead of the
+  controls. Long error messages are shortened in the window. An error, or the outcome of
+  a click, that doesn't fully fit there opens in a dialog instead, and an unexpected
+  watch error is also written to `gui.log`.
+
 ## [0.15.1] — 2026-08-20
 
 ### Fixed

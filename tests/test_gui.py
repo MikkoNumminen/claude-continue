@@ -12,24 +12,33 @@ from claude_continue.action import ActionError
 from claude_continue.config import Config
 from claude_continue.gui import (
     WatchController,
+    capped_in,
+    dialog_text,
     effective_cfg,
+    fallback_area,
+    fitted_geometry,
     ROW_COVERED,
     ROW_LIMITED,
     format_countdown,
     format_instances,
     format_reset_field,
+    height_to_give,
     instance_mark,
     instance_rows,
     instance_tone,
+    is_shortened,
     limit_mode_enabled,
     limit_mode_hint,
     format_sessions,
     offset_from_clock,
+    opening_size,
     parse_reset_input,
     reset_commit_state,
     reset_controls_state,
     should_annotate_continue,
     should_auto_recheck,
+    short_message,
+    shrink_gaps,
     update_button_color,
     update_button_label,
     update_decision,
@@ -37,8 +46,8 @@ from claude_continue.gui import (
     watching_note,
     win_instances_mode,
 )
-from claude_continue.gui import (_BTN_UPDATE_AVAILABLE, _BTN_UP_TO_DATE,
-                                 _MAX_SESSIONS_SHOWN, _PALETTE, _pick_family)
+from claude_continue.gui import (_BTN_UPDATE_AVAILABLE, _BTN_UP_TO_DATE, _HIDDEN_CHROME, _MAX_DIALOG_CHARS,
+                                 _MAX_MESSAGE_CHARS, _MAX_SESSIONS_SHOWN, _PALETTE, _pick_family)
 from claude_continue.lock import AlreadyRunning
 from claude_continue.update import UpdateInfo
 
@@ -243,6 +252,26 @@ class TestWatchController(unittest.TestCase):
         from claude_continue.gui import _default_gui_log_path
         self.assertEqual(_default_gui_log_path().parent, CONFIG_PATH.parent)
         self.assertEqual(_default_gui_log_path().name, "gui.log")
+
+
+class TestUnexpectedWatchError(unittest.TestCase):
+    def test_full_error_is_logged_and_does_not_linger_into_the_next_watch(self):
+        detail = "boom " * 200 + "the useful end"
+
+        def failing(cfg, **kw):
+            raise RuntimeError(detail)
+
+        c = WatchController(runner=failing)
+        c.start(Config())
+        self.assertTrue(_wait(lambda: c.last_warning is not None))
+        self.assertIn("the useful end", c.last_warning[1])
+        self.assertIn("the useful end", c.error)
+        self.assertTrue(_wait(lambda: not c.is_watching()))
+        c._runner = _blocking_runner
+        c.start(Config())
+        self.assertIsNone(c.last_warning)
+        self.assertIsNone(c.error)
+        c.stop()
 
 
 class TestFormatSessions(unittest.TestCase):
@@ -818,6 +847,15 @@ class TestLimitModeSwitch(unittest.TestCase):
     def test_hint_uses_the_configured_text(self):
         self.assertIn("resume", limit_mode_hint(False, "resume"))
 
+    def test_a_long_configured_prompt_does_not_stretch_the_hint(self):
+        # The hint is laid out ahead of the switch, so its height must be bounded.
+        for gated in (True, False):
+            with self.subTest(gated=gated):
+                hint = limit_mode_hint(gated, "carry on with the plan\n" * 100)
+                self.assertLess(len(hint), 220)
+                self.assertNotIn("\n", hint)
+                self.assertIn("carry on with the plan", hint)
+
     def test_switch_is_locked_while_watching(self):
         # settings apply at start — same rule as the "Fire at" field
         self.assertFalse(limit_mode_enabled(watching=True))
@@ -1335,6 +1373,215 @@ class TestResetCommitState(unittest.TestCase):
         offset, error = reset_commit_state(None, "17:42", 555)
         self.assertEqual(offset, 555)
         self.assertIsNone(error)
+
+
+class TestFittedGeometry(unittest.TestCase):
+    """The window must open and stay big enough that the action buttons show."""
+
+    AREA = (0, 0, 1920, 1040)
+
+    def fit(self, need, seen=None, size=(470, 600), pos=(100, 100), area=AREA, chrome=(0, 0)):
+        return fitted_geometry(need, seen, size, pos, area, chrome)
+
+    def test_grows_to_content_taller_than_the_window(self):
+        self.assertEqual(self.fit((432, 657)), (470, 657, 100, 100))
+
+    def test_grows_to_content_wider_than_the_window(self):
+        self.assertEqual(self.fit((532, 500)), (532, 600, 100, 100))
+
+    def test_leaves_a_window_that_already_fits(self):
+        self.assertIsNone(self.fit((432, 590)))
+
+    def test_grows_again_when_the_content_grows_again(self):
+        self.assertEqual(self.fit((532, 783), seen=(470, 657), size=(470, 657)),
+                         (532, 783, 100, 100))
+
+    def test_does_not_fight_a_window_the_user_shrank(self):
+        self.assertIsNone(self.fit((532, 783), seen=(532, 783), size=(450, 590)))
+
+    def test_growth_in_one_direction_leaves_the_other_as_the_user_set_it(self):
+        self.assertEqual(self.fit((532, 800), seen=(532, 783), size=(450, 590)),
+                         (450, 800, 100, 100))
+
+    def test_moves_up_when_the_bottom_would_leave_the_screen(self):
+        self.assertEqual(self.fit((470, 783), pos=(100, 500)), (470, 783, 100, 257))
+
+    def test_leaves_room_for_the_title_bar_and_borders(self):
+        self.assertEqual(self.fit((470, 783), pos=(100, 500), chrome=(16, 39)),
+                         (470, 783, 100, 218))
+
+    def test_moves_a_fitting_window_whose_bottom_is_already_off_screen(self):
+        self.assertEqual(self.fit((470, 600), pos=(100, 900)), (470, 600, 100, 440))
+
+    def test_moves_up_a_window_snapped_to_the_left_edge(self):
+        # Windows reports x=-7 there (invisible resize border), not another monitor.
+        self.assertEqual(self.fit((470, 783), pos=(-7, 516)), (470, 783, -7, 257))
+
+    def test_moves_left_when_the_right_edge_would_leave_the_screen(self):
+        self.assertEqual(self.fit((532, 600), pos=(1400, 100)), (532, 600, 1388, 100))
+
+    def test_growing_taller_does_not_move_it_sideways(self):
+        self.assertEqual(self.fit((532, 800), seen=(532, 783), size=(532, 783), pos=(1800, 100)),
+                         (532, 800, 1800, 100))
+
+    def test_caps_height_to_a_small_screen(self):
+        self.assertEqual(self.fit((470, 961), area=(0, 0, 1366, 728), chrome=(16, 39)),
+                         (470, 689, 100, 0))
+
+    def test_stays_below_a_taskbar_docked_at_the_top(self):
+        self.assertEqual(self.fit((470, 961), area=(0, 40, 1366, 768), chrome=(16, 39)),
+                         (470, 689, 100, 40))
+
+    def test_never_shrinks_a_window_already_taller_than_the_screen(self):
+        self.assertEqual(self.fit((470, 961), size=(470, 740), area=(0, 0, 1366, 728)),
+                         (470, 740, 100, 0))
+
+    def test_fits_within_a_monitor_at_negative_coordinates(self):
+        self.assertEqual(self.fit((470, 783), pos=(-900, 700), area=(-1920, 0, 0, 1040)),
+                         (470, 783, -900, 257))
+
+
+class TestOpeningSize(unittest.TestCase):
+    def test_opens_at_the_baseline_when_the_content_is_smaller(self):
+        self.assertEqual(opening_size((432, 500), (0, 0, 1920, 1040)), ((470, 600), (450, 590)))
+
+    def test_opens_big_enough_for_the_content(self):
+        self.assertEqual(opening_size((532, 783), (0, 0, 1920, 1040)), ((532, 783), (450, 590)))
+
+    def test_stays_inside_a_work_area_shorter_than_the_baseline(self):
+        # 1366x768 at 150% scaling: the minimum must give way along with the size.
+        self.assertEqual(opening_size((532, 783), (0, 0, 910, 480)), ((532, 432), (450, 432)))
+
+    def test_stays_inside_a_narrow_work_area(self):
+        self.assertEqual(opening_size((532, 600), (0, 40, 416, 1040)), ((400, 600), (400, 590)))
+
+    def test_measured_borders_larger_than_the_estimate_shrink_it(self):
+        self.assertEqual(opening_size((532, 783), (0, 0, 910, 480), chrome=(20, 60)),
+                         ((532, 420), (450, 420)))
+
+    def test_borders_not_reported_yet_do_not_use_up_their_room(self):
+        # Some window managers report none until a moment after the window is shown.
+        area = (0, 0, 910, 480)
+        self.assertEqual(opening_size((532, 783), area, chrome=(0, 0)),
+                         opening_size((532, 783), area))
+
+
+class TestHeightToGive(unittest.TestCase):
+    def test_nothing_is_taken_when_everything_fits(self):
+        for deficit in (0, -50):
+            with self.subTest(deficit=deficit):
+                self.assertEqual(height_to_give([100, 200, 30], deficit), [0, 0, 0])
+
+    def test_least_important_row_is_used_up_first(self):
+        self.assertEqual(height_to_give([100, 200, 30], 60), [60, 0, 0])
+        self.assertEqual(height_to_give([100, 200, 30], 250), [100, 150, 0])
+
+    def test_never_takes_more_than_the_rows_have(self):
+        self.assertEqual(height_to_give([100, 200, 30], 999), [100, 200, 30])
+
+
+class TestCappedIn(unittest.TestCase):
+    def test_remembers_a_screen_too_small_for_the_content(self):
+        self.assertEqual(capped_in((532, 783), (0, 40, 910, 480)), (910, 440))
+
+    def test_counts_the_title_bar_and_borders(self):
+        self.assertEqual(capped_in((532, 783), (0, 0, 1366, 800), (16, 39)), (1366, 800))
+
+    def test_none_when_the_content_fits(self):
+        self.assertIsNone(capped_in((532, 783), (0, 0, 1920, 1040), (16, 39)))
+
+
+class TestOpeningThenFirstFit(unittest.TestCase):
+    def test_first_fit_does_not_take_back_the_room_left_for_the_borders(self):
+        # fit_to_content passes the estimate until the window manager reports borders.
+        area, need = (0, 0, 910, 480), (532, 783)
+        size, _ = opening_size(need, area, chrome=_HIDDEN_CHROME)
+        self.assertIsNone(fitted_geometry(need, None, size, (100, 0), area, _HIDDEN_CHROME))
+
+
+class TestDialogText(unittest.TestCase):
+    def test_ordinary_text_keeps_its_line_breaks(self):
+        self.assertEqual(dialog_text("one\ntwo"), ("one\ntwo", False))
+
+    def test_long_text_keeps_both_ends(self):
+        out, cut = dialog_text("invalid command: " + "x" * 5000 + ": No closing quotation")
+        self.assertLessEqual(len(out), _MAX_DIALOG_CHARS)
+        self.assertTrue(out.startswith("invalid command: "))
+        self.assertTrue(out.endswith(": No closing quotation"))
+        self.assertIn("[…]", out)
+        self.assertTrue(cut)
+
+    def test_reports_a_cut_even_when_the_text_is_mostly_whitespace(self):
+        self.assertTrue(dialog_text("a" * 350 + " " * 60 + "b" * 319)[1])
+
+    def test_many_short_lines_are_joined(self):
+        self.assertEqual(len(dialog_text("a\n" * 50)[0].splitlines()), 1)
+
+
+class TestRecord(unittest.TestCase):
+    def test_is_not_mistaken_for_a_fire_or_a_warning(self):
+        c = WatchController(runner=_blocking_runner)
+        c.record("Couldn't start: some long text")
+        self.assertEqual(c.fires, 0)
+        self.assertIsNone(c.last_warning)
+
+
+class TestShrinkGaps(unittest.TestCase):
+    GAPS = [16, 14, 16, 8, 12, 8, 20, 16]
+
+    def test_untouched_while_there_is_room(self):
+        for short in (0, -10):
+            with self.subTest(short=short):
+                self.assertEqual(shrink_gaps(self.GAPS, short), self.GAPS)
+
+    def test_frees_at_least_what_is_missing(self):
+        for short in range(1, sum(self.GAPS) + 1):
+            gaps = shrink_gaps(self.GAPS, short)
+            self.assertGreaterEqual(sum(self.GAPS) - sum(gaps), short)
+            self.assertTrue(all(0 <= new <= old for new, old in zip(gaps, self.GAPS)))
+
+    def test_bottoms_out_at_no_spacing(self):
+        self.assertEqual(shrink_gaps(self.GAPS, 999), [0] * len(self.GAPS))
+
+
+class TestFallbackArea(unittest.TestCase):
+    SCREEN = (1920, 1080)
+
+    def test_primary_screen_keeps_a_margin_at_top_and_bottom(self):
+        for pos in ((100, 100), (-7, 516)):
+            with self.subTest(pos=pos):
+                self.assertEqual(fallback_area(pos, 470, self.SCREEN), (0, 40, 1920, 1040))
+
+    def test_a_window_on_another_monitor_is_never_moved(self):
+        # (1800, 700) straddles the edge with most of it on the second monitor.
+        for pos in ((2200, 700), (1800, 700), (-900, 700), (100, -800)):
+            with self.subTest(pos=pos):
+                area = fallback_area(pos, 470, self.SCREEN)
+                self.assertEqual(fitted_geometry((532, 783), None, (470, 600), pos, area),
+                                 (532, 783) + pos)
+
+
+class TestShortMessage(unittest.TestCase):
+    def test_short_text_is_unchanged(self):
+        self.assertEqual(short_message("⚠ fire failed"), "⚠ fire failed")
+
+    def test_accepts_an_exception(self):
+        self.assertEqual(short_message(ActionError("no target")), "no target")
+
+    def test_long_multiline_output_is_flattened_and_cut(self):
+        out = short_message("instance list failed (1):\n" + "At line:1 char:1\n" * 200)
+        self.assertEqual(len(out.splitlines()), 1)
+        self.assertLessEqual(len(out), _MAX_MESSAGE_CHARS)
+        self.assertTrue(out.startswith("instance list failed (1): At line"))
+        self.assertTrue(out.endswith("…"))
+
+    def test_is_shortened_tells_when_the_full_text_is_needed_elsewhere(self):
+        for text, expected in (("x" * _MAX_MESSAGE_CHARS, False),
+                               ("x" * (_MAX_MESSAGE_CHARS + 1), True),
+                               ("two\nlines", False)):
+            with self.subTest(length=len(text)):
+                self.assertEqual(is_shortened(text), expected)
+                self.assertEqual(short_message(text).endswith("…"), expected)
 
 
 if __name__ == "__main__":
