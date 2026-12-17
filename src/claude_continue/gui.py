@@ -902,18 +902,19 @@ def short_message(text, limit: int = _MAX_MESSAGE_CHARS) -> str:
     return flat[:limit - 1].rstrip() + "…"
 
 
-def dialog_text(text) -> str:
+def dialog_text(text):
     """``text`` cut to what a dialog can show on a short screen: Tk's own don't scroll,
     so an endless one would push its OK button off. Keeps both ends, because that is
-    where the failure's name and its reason or recovery steps are. Pure."""
+    where the failure's name and its reason or recovery steps are. Returns
+    ``(text, cut)``, ``cut`` telling whether anything was left out. Pure."""
     text = str(text)
     if len(text.splitlines()) > _MAX_DIALOG_LINES:
         text = " ".join(text.split())
     if len(text) <= _MAX_DIALOG_CHARS:
-        return text
+        return text, False
     head = _MAX_DIALOG_CHARS // 3
     tail = _MAX_DIALOG_CHARS - head - len(_DIALOG_CUT)
-    return text[:head].rstrip() + _DIALOG_CUT + text[-tail:].lstrip()
+    return text[:head].rstrip() + _DIALOG_CUT + text[-tail:].lstrip(), True
 
 
 def is_shortened(text) -> bool:
@@ -1280,11 +1281,14 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     # dialog REPLACES the first. So count what is open, and let anything that isn't a
     # direct answer to a click wait its turn.
     dialogs = {"open": 0}
+    # Tk's own dialogs (X11) wrap at three inches, which turns a long message into a
+    # column taller than a short screen. Native ones ignore this.
+    root.option_add("*Dialog.msg.wrapLength", min(800, root.winfo_screenwidth() * 3 // 5))
 
     def dialog(show, title, text, **options):
-        shown = dialog_text(text)
-        if len(shown) < len(" ".join(text.split())):
-            controller.record("%s: %s" % (title, text))  # the part left out
+        shown, cut = dialog_text(text)
+        if cut:
+            controller.record("%s: %s" % (title, text))  # all of it, on disk
         dialogs["open"] += 1
         try:
             return show(title, shown, parent=root, **options)
@@ -1649,7 +1653,11 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
 
     def check_for_update(auto=False):
         if upd["phase"] != "idle":
-            return  # busy, or a result is waiting for a dialog to close: don't drop it
+            # Busy, or a result is waiting to be handled: don't drop it. But a click
+            # during a background check asks for its answer, so it becomes a manual one.
+            if not auto and upd["phase"] in ("checking", "checked"):
+                upd["auto"] = False
+            return
         if auto:
             # debounce periodic/focus re-checks; a manual click is never debounced
             if not should_auto_recheck(upd.get("last_auto"), time.monotonic()):

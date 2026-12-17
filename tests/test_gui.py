@@ -1489,17 +1489,21 @@ class TestOpeningThenFirstFit(unittest.TestCase):
 
 class TestDialogText(unittest.TestCase):
     def test_ordinary_text_keeps_its_line_breaks(self):
-        self.assertEqual(dialog_text("one\ntwo"), "one\ntwo")
+        self.assertEqual(dialog_text("one\ntwo"), ("one\ntwo", False))
 
     def test_long_text_keeps_both_ends(self):
-        out = dialog_text("invalid command: " + "x" * 5000 + ": No closing quotation")
+        out, cut = dialog_text("invalid command: " + "x" * 5000 + ": No closing quotation")
         self.assertLessEqual(len(out), _MAX_DIALOG_CHARS)
         self.assertTrue(out.startswith("invalid command: "))
         self.assertTrue(out.endswith(": No closing quotation"))
         self.assertIn("[…]", out)
+        self.assertTrue(cut)
+
+    def test_reports_a_cut_even_when_the_text_is_mostly_whitespace(self):
+        self.assertTrue(dialog_text("a" * 350 + " " * 60 + "b" * 319)[1])
 
     def test_many_short_lines_are_joined(self):
-        self.assertEqual(len(dialog_text("a\n" * 50).splitlines()), 1)
+        self.assertEqual(len(dialog_text("a\n" * 50)[0].splitlines()), 1)
 
 
 class TestRecord(unittest.TestCase):
