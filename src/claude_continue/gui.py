@@ -414,6 +414,7 @@ def limit_mode_hint(require_limit: bool, text: str = "continue",
     ``refresh`` rewrites that line every second — a warning put there would flash
     for under a second and be gone before it could be read.
     """
+    text = short_message(text, _MAX_PROMPT_CHARS)  # a whole prompt is a valid setting
     if require_limit:
         hint = ("only a session Claude has actually cut off gets “%s”. One that "
                 "finished its work, or is mid-turn, is left alone." % text)
@@ -519,6 +520,8 @@ _TITLE_BAR_PX = 48  # upper estimate, only for sizing the window before it is sh
 # Longest error/warning shown in the window. Some carry a subprocess's whole stderr,
 # which wrapped would take the space the buttons need.
 _MAX_MESSAGE_CHARS = 240
+# Longest excerpt of the configured continue text quoted under the limit switch.
+_MAX_PROMPT_CHARS = 60
 _DOT_PX = 20  # diameter of the status indicator canvas dot
 
 # Preferred UI / monospace families, best-first. The first one actually installed
@@ -878,12 +881,12 @@ def watch_explanation(cfg) -> str:
     return when + body
 
 
-def short_message(text) -> str:
+def short_message(text, limit: int = _MAX_MESSAGE_CHARS) -> str:
     """``text`` on one line and cut to a length the window has room for. Pure."""
     flat = " ".join(str(text).split())
-    if len(flat) <= _MAX_MESSAGE_CHARS:
+    if len(flat) <= limit:
         return flat
-    return flat[:_MAX_MESSAGE_CHARS - 1].rstrip() + "…"
+    return flat[:limit - 1].rstrip() + "…"
 
 
 def fallback_area(pos, width, screen):
@@ -924,6 +927,18 @@ def _windows_work_area(hwnd):  # pragma: no cover - needs a real window
         return work.left, work.top, work.right, work.bottom
     except (OSError, AttributeError, ValueError):
         return None
+
+
+def opening_size(need, area):
+    """The (size, minimum size) to open the window with, each a (w, h). Pure.
+
+    The baseline or what the content needs, whichever is larger, but never more than
+    ``area`` holds: a window that opens too big stays too big, since fitted_geometry
+    only grows. The minimum gives way too, or it would force the size back up."""
+    left, top, right, bottom = area
+    room = (right - left, bottom - top - _TITLE_BAR_PX)
+    size = (min(max(_BASE_SIZE[0], need[0]), room[0]), min(max(_BASE_SIZE[1], need[1]), room[1]))
+    return size, (min(_MIN_SIZE[0], room[0]), min(_MIN_SIZE[1], room[1]))
 
 
 def fitted_geometry(need, seen, size, pos, area, chrome=(0, 0)):
@@ -1009,7 +1024,6 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     root.withdraw()
     root.title("claude-continue")
     root.resizable(True, True)
-    root.minsize(*_MIN_SIZE)
 
     palette = _PALETTE
     fonts = _build_fonts(root)
@@ -1659,13 +1673,12 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     refresh()
     # First paint: refresh() has filled in every label, so the request is real now.
     root.update_idletasks()
-    # The title bar can't be measured while hidden, so leave room for a generous one;
+    # opening_size leaves room for a title bar, which can't be measured while hidden;
     # fit_to_content() has the real figure once the window is up.
-    _, area_top, _, area_bottom = work_area((0, 0), _BASE_SIZE[0])
-    root.geometry("%dx%d" % (
-        max(_BASE_SIZE[0], root.winfo_reqwidth()),
-        max(_BASE_SIZE[1], min(root.winfo_reqheight(),
-                               area_bottom - area_top - _TITLE_BAR_PX))))
+    size, min_size = opening_size((root.winfo_reqwidth(), root.winfo_reqheight()),
+                                  work_area((0, 0), _BASE_SIZE[0]))
+    root.minsize(*min_size)
+    root.geometry("%dx%d" % size)
     root.deiconify()
     fit_to_content()  # the window manager picked the position; keep the bottom on screen
     root.after(30000, poll_loop)

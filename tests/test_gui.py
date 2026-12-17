@@ -27,6 +27,7 @@ from claude_continue.gui import (
     limit_mode_hint,
     format_sessions,
     offset_from_clock,
+    opening_size,
     parse_reset_input,
     reset_commit_state,
     reset_controls_state,
@@ -821,6 +822,15 @@ class TestLimitModeSwitch(unittest.TestCase):
     def test_hint_uses_the_configured_text(self):
         self.assertIn("resume", limit_mode_hint(False, "resume"))
 
+    def test_a_long_configured_prompt_does_not_stretch_the_hint(self):
+        # The hint is laid out ahead of the switch, so its height must be bounded.
+        for gated in (True, False):
+            with self.subTest(gated=gated):
+                hint = limit_mode_hint(gated, "carry on with the plan\n" * 100)
+                self.assertLess(len(hint), 220)
+                self.assertNotIn("\n", hint)
+                self.assertIn("carry on with the plan", hint)
+
     def test_switch_is_locked_while_watching(self):
         # settings apply at start — same rule as the "Fire at" field
         self.assertFalse(limit_mode_enabled(watching=True))
@@ -1404,6 +1414,21 @@ class TestFittedGeometry(unittest.TestCase):
     def test_fits_within_a_monitor_at_negative_coordinates(self):
         self.assertEqual(self.fit((470, 783), pos=(-900, 700), area=(-1920, 0, 0, 1040)),
                          (470, 783, -900, 257))
+
+
+class TestOpeningSize(unittest.TestCase):
+    def test_opens_at_the_baseline_when_the_content_is_smaller(self):
+        self.assertEqual(opening_size((432, 500), (0, 0, 1920, 1040)), ((470, 600), (450, 590)))
+
+    def test_opens_big_enough_for_the_content(self):
+        self.assertEqual(opening_size((532, 783), (0, 0, 1920, 1040)), ((532, 783), (450, 590)))
+
+    def test_stays_inside_a_work_area_shorter_than_the_baseline(self):
+        # 1366x768 at 150% scaling: the minimum must give way along with the size.
+        self.assertEqual(opening_size((532, 783), (0, 0, 910, 480)), ((532, 432), (450, 432)))
+
+    def test_stays_inside_a_narrow_work_area(self):
+        self.assertEqual(opening_size((532, 600), (0, 40, 400, 1040)), ((400, 600), (400, 590)))
 
 
 class TestFallbackArea(unittest.TestCase):
