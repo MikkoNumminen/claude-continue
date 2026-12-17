@@ -13,6 +13,7 @@ from claude_continue.config import Config
 from claude_continue.gui import (
     WatchController,
     effective_cfg,
+    fitted_geometry,
     ROW_COVERED,
     ROW_LIMITED,
     format_countdown,
@@ -1335,6 +1336,56 @@ class TestResetCommitState(unittest.TestCase):
         offset, error = reset_commit_state(None, "17:42", 555)
         self.assertEqual(offset, 555)
         self.assertIsNone(error)
+
+
+class TestFittedGeometry(unittest.TestCase):
+    """The window must open and stay big enough that the action buttons show."""
+
+    SCREEN = (1920, 1080)
+
+    def fit(self, need, seen=None, size=(470, 600), pos=(100, 100), screen=SCREEN):
+        return fitted_geometry(need, seen, size, pos, screen)
+
+    def test_grows_to_content_taller_than_the_window(self):
+        self.assertEqual(self.fit((432, 657)), (470, 657, 100, 100))
+
+    def test_grows_to_content_wider_than_the_window(self):
+        self.assertEqual(self.fit((532, 500)), (532, 600, 100, 100))
+
+    def test_leaves_a_window_that_already_fits(self):
+        self.assertIsNone(self.fit((432, 590)))
+
+    def test_grows_again_when_the_content_grows_again(self):
+        self.assertEqual(self.fit((532, 783), seen=(470, 657), size=(470, 657)),
+                         (532, 783, 100, 100))
+
+    def test_does_not_fight_a_window_the_user_shrank(self):
+        self.assertIsNone(self.fit((532, 783), seen=(532, 783), size=(450, 590)))
+
+    def test_growth_in_one_direction_leaves_the_other_as_the_user_set_it(self):
+        self.assertEqual(self.fit((532, 800), seen=(532, 783), size=(450, 590)),
+                         (450, 800, 100, 100))
+
+    def test_moves_up_when_the_bottom_would_leave_the_screen(self):
+        self.assertEqual(self.fit((470, 783), pos=(100, 500)), (470, 783, 100, 217))
+
+    def test_moves_a_fitting_window_whose_bottom_is_already_off_screen(self):
+        self.assertEqual(self.fit((470, 600), pos=(100, 900)), (470, 600, 100, 400))
+
+    def test_moves_left_when_the_right_edge_would_leave_the_screen(self):
+        self.assertEqual(self.fit((532, 600), pos=(1400, 100)), (532, 600, 1388, 100))
+
+    def test_caps_height_to_a_small_screen(self):
+        self.assertEqual(self.fit((470, 961), screen=(1366, 768)), (470, 688, 100, 0))
+
+    def test_never_shrinks_a_window_already_taller_than_the_cap(self):
+        self.assertEqual(self.fit((470, 961), size=(470, 740), screen=(1366, 768)),
+                         (470, 740, 100, 0))
+
+    def test_does_not_yank_a_window_off_another_monitor(self):
+        for pos in ((2200, 700), (-900, 700), (100, -800)):
+            with self.subTest(pos=pos):
+                self.assertEqual(self.fit((470, 783), pos=pos), (470, 783) + pos)
 
 
 if __name__ == "__main__":

@@ -508,6 +508,12 @@ _PALETTE = {
     "disabled_bg": "#dcd9d3",
     "disabled_fg": "#a59f96",
 }
+# Baseline window size, and the floor the user can shrink it to. The window opens at
+# the larger of the baseline and what its content needs (see fitted_geometry).
+_BASE_SIZE = (470, 600)
+_MIN_SIZE = (450, 590)
+# Screen height kept clear for the title bar and the taskbar when fitting the window.
+_SCREEN_MARGIN_PX = 80
 _DOT_PX = 20  # diameter of the status indicator canvas dot
 
 # Preferred UI / monospace families, best-first. The first one actually installed
@@ -867,6 +873,38 @@ def watch_explanation(cfg) -> str:
     return when + body
 
 
+def fitted_geometry(need, seen, size, pos, screen):
+    """Decide how the window must change so its content fits: ``(w, h, x, y)``, or
+    None to leave it alone. Pure (no Tk) so it's unit-testable.
+
+    ``need`` is the size the content asks for now and ``seen`` the largest size
+    already fitted (None before the first fit); ``size``/``pos`` are the window's
+    current size and frame position, ``screen`` the primary screen's size.
+
+    Only ever grows, and only when the content asks for more than it ever has — so a
+    window the user deliberately made smaller isn't fought on every refresh. Growth is
+    capped to the screen, and a window whose bottom edge would land below the screen
+    is moved up: the action buttons live at that edge, so running off it hides exactly
+    what growing was meant to reveal."""
+    if seen is not None and need[0] <= seen[0] and need[1] <= seen[1]:
+        return None
+    seen_w, seen_h = seen or (0, 0)
+    (w, h), (x, y) = size, pos
+    usable_h = screen[1] - _SCREEN_MARGIN_PX
+    if need[0] > seen_w:
+        w = max(w, min(need[0], screen[0]))
+    if need[1] > seen_h:
+        h = max(h, min(need[1], usable_h))
+    # Only the primary screen's size is known. A window on another monitor has a
+    # position outside it, and "correcting" that would yank it across screens.
+    if 0 <= x < screen[0] and 0 <= y < screen[1]:
+        x = max(0, min(x, screen[0] - w))
+        y = max(0, min(y, usable_h - h))
+    if (w, h) == tuple(size) and (x, y) == tuple(pos):
+        return None
+    return w, h, x, y
+
+
 def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercised manually; logic lives in WatchController
     """Open the toggle window. Imports tkinter lazily so the rest of the package
     doesn't require a display.
@@ -910,17 +948,17 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     except (TypeError, ValueError):
         _seed_offset = 0
     override: dict[str, Any] = {"offset": _seed_offset, "bad": False}
-    # one-shot flag: grow the window to fit once the first instance poll lands
-    layout: dict[str, Any] = {"fitted": False}
+    # largest content size the window has been fitted to; None until the first fit
+    layout: dict[str, Any] = {"seen": None}
 
     root = tk.Tk()
+    # Hidden until the content is laid out and measured: the height it needs depends on
+    # fonts, DPI and how the hints wrap, so no hard-coded size can be trusted to show
+    # the buttons. Sized and shown at the end of run(); fit_to_content() grows it later.
+    root.withdraw()
     root.title("claude-continue")
-    # Opens at the idle baseline; fit_to_content() (below) grows it once the first
-    # instance poll lands so the listed processes never push the action buttons off
-    # the bottom (the update/remove group is pinned to the window's bottom edge).
-    root.geometry("470x600")
     root.resizable(True, True)
-    root.minsize(450, 590)
+    root.minsize(*_MIN_SIZE)
 
     palette = _PALETTE
     fonts = _build_fonts(root)
@@ -1065,12 +1103,16 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
 
     # Primary action carries the accent weight; quota is the quieter secondary.
     button = ttk.Button(outer, text="▶  Continue terminals", style="Primary.TButton")
-    button.pack(fill="x", pady=(16, 0))
     quota_button = ttk.Button(outer, text="＋  Start quota", style="Secondary.TButton")
-    quota_button.pack(fill="x", pady=(8, 0))
     note = ttk.Label(outer, text="", style="Note.TLabel", wraplength=400,
                      justify="center", anchor="center")
-    note.pack(fill="x", pady=(12, 0))
+    # Pinned to the bottom edge, and ahead of the header in packing order: pack hands
+    # out space in that order, so when the window is too short for everything (a small
+    # screen, a manual resize) it is the text in the middle that gets clipped and never
+    # the buttons. `before=` rather than creating them earlier keeps the Tab order.
+    note.pack(side="bottom", fill="x", pady=(12, 0), before=header)
+    quota_button.pack(side="bottom", fill="x", pady=(8, 0), before=header)
+    button.pack(side="bottom", fill="x", pady=(16, 0), before=header)
 
     def poll_ccusage():
         if poll["busy"]:
@@ -1246,16 +1288,20 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     reset_estimate_btn.config(command=use_estimate)
 
     def fit_to_content():
-        # Grow the window so a populated instances card never pushes the pinned
-        # action buttons off the bottom. Only grows, never shrinks, and never past
-        # the screen — the user can still resize freely afterward. Run once, after
-        # the first instance poll lands (the baseline geometry already fits idle).
+        # Keep the window big enough for its content, whatever made that grow (more
+        # instances, a wrapped warning). The decision is in fitted_geometry.
         root.update_idletasks()
-        need_h = root.winfo_reqheight()
-        if need_h > root.winfo_height():
-            cap_h = max(root.winfo_height(), root.winfo_screenheight() - 80)
-            new_w = max(root.winfo_width(), root.winfo_reqwidth())
-            root.geometry("%dx%d" % (new_w, min(need_h, cap_h)))
+        if root.state() != "normal":
+            return  # hidden, minimised or maximised: its size isn't ours to set now
+        need = (root.winfo_reqwidth(), root.winfo_reqheight())
+        seen = layout["seen"]
+        geometry = fitted_geometry(
+            need, seen, (root.winfo_width(), root.winfo_height()),
+            (root.winfo_x(), root.winfo_y()),
+            (root.winfo_screenwidth(), root.winfo_screenheight()))
+        layout["seen"] = need if seen is None else (max(need[0], seen[0]), max(need[1], seen[1]))
+        if geometry is not None:
+            root.geometry("%dx%d+%d+%d" % geometry)
 
     def refresh():
         watching, stopping = controller.is_watching(), controller.is_stopping()
@@ -1299,11 +1345,9 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             render_panel([(line, None) for line in format_sessions(
                 poll["sessions"], poll["sessions_note"], watching=live,
                 cfg=app_cfg).split("\n")])
-        if not layout["fitted"] and poll["sessions"] is not None:
-            layout["fitted"] = True  # first real instance list — size to fit it once
-            fit_to_content()
         render_reset_field()
         render_limit_mode()
+        fit_to_content()  # last, so it measures the text painted above
         root.after(1000, refresh)
 
     def start_watch(quota):
@@ -1550,6 +1594,14 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     poll_sessions()  # populate the instances panel immediately
     poll_ccusage()   # fetch the reset estimate so "Fire at" pre-fills before watching
     refresh()
+    # First paint: refresh() has filled in every label, so the request is real now.
+    root.update_idletasks()
+    root.geometry("%dx%d" % (
+        max(_BASE_SIZE[0], root.winfo_reqwidth()),
+        max(_BASE_SIZE[1], min(root.winfo_reqheight(),
+                               root.winfo_screenheight() - _SCREEN_MARGIN_PX))))
+    root.deiconify()
+    fit_to_content()  # the window manager picked the position; keep the bottom on screen
     root.after(30000, poll_loop)
     root.after(_SESSION_POLL_IDLE_MS, sessions_loop)
     root.after(500, update_poll)
