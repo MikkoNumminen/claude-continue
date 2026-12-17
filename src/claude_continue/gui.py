@@ -951,7 +951,7 @@ def opening_size(need, area):
 
 
 def height_to_give(heights, deficit):
-    """How many pixels each text row gives up when the window is ``deficit`` px too
+    """How many pixels each row that can shrink gives up when the window is ``deficit`` px too
     short. ``heights`` lists what the rows ask for, least important first; each is
     used up before the next one is touched. Pure."""
     given = []
@@ -1193,10 +1193,17 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         widget.grid(row=index, column=0, sticky="new" if fills else "n", pady=(above, 0))
     # What gives way, in this order, when the window is too short for everything (a
     # small screen, a manual resize). Controls aren't listed, so they never do,
-    # however long a message gets; a warning goes last of the texts.
+    # however long a message gets. The header is the last resort: the buttons' own
+    # labels still say whether a watch is running.
     row_of = {widget: (index, above) for index, (widget, above, _) in enumerate(rows)}
-    giving = [(widget,) + row_of[widget]
-              for widget in (explain, card, reset_hint, limit_hint, update_status, note)]
+
+    def giving_order():
+        order = [explain, card, reset_hint, limit_hint, update_status, note, header]
+        if override["bad"]:
+            # It says why the start buttons refuse to act, so nothing outranks it.
+            order.remove(reset_hint)
+            order.append(reset_hint)
+        return [(widget,) + row_of[widget] for widget in order]
 
     def share_height(_event=None):
         # Grid takes missing height from rows in proportion to their weight, so a
@@ -1204,6 +1211,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # (Fixed weights don't do it: Tk doesn't reliably empty one row before the
         # next.) Spare height goes to the explanation's row, which keeps the controls
         # at the bottom edge.
+        giving = giving_order()
         deficit = outer.winfo_reqheight() - outer.winfo_height()
         weights = height_to_give([w.winfo_reqheight() + above for w, _, above in giving], deficit)
         if deficit <= 0:
@@ -1368,6 +1376,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         override["bad"] = error is not None
         if error is not None:
             reset_hint.configure(text=error, foreground=_NOTE_WARN)
+            share_height()  # this hint just became the most important text
         else:
             render_reset_field()
 
@@ -1468,7 +1477,13 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # value. Re-parsing here makes the latest typed time always take effect.
         commit_reset_time()
         if override["bad"]:
-            return  # invalid time typed — the red hint is up; don't start on a stale value
+            # Invalid time typed: don't start on a stale value. The red hint says so,
+            # unless the window is too short to show it, where the click would seem dead.
+            root.update_idletasks()
+            if (not reset_hint.winfo_ismapped()
+                    or reset_hint.winfo_height() < reset_hint.winfo_reqheight()):
+                messagebox.showerror("Fire at", reset_hint.cget("text"), parent=root)
+            return
         # Then take focus OFF the field. A ttk.Entry keeps keyboard focus even after
         # being disabled, so a click into the field followed by a click on Start left
         # the cursor there for the whole watch: the entry never repainted (the hint
@@ -1491,6 +1506,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             action.perform(cfg, dry_run=True)  # validate up front; fail clearly
         except ActionError as e:
             note.configure(text=short_message(e), foreground=_NOTE_WARN)
+            if is_shortened(e):  # the reason tends to be at the end, after the command
+                messagebox.showerror("Couldn't start", str(e), parent=root)
             return
         watch_mode["quota"] = quota
         watch_mode["offset"] = override["offset"]  # snapshot the offset the worker runs with
@@ -1634,7 +1651,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                 # status + colours the button; it never pops a dialog.
                 upd["msg"] = ("%s available — click ⟳ to update" % info.latest) if kind == "prompt" else msg
                 upd["phase"] = "idle"
-                if not auto and is_shortened(upd["msg"]):
+                if not auto and info.error:
+                    # They clicked, so say so even if the status line is squeezed out.
                     messagebox.showwarning("Update", upd["msg"], parent=root)
         elif phase == "done":
             upd["msg"] = "updated — restarting…"
@@ -1644,10 +1662,10 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         elif phase == "error":
             upd["msg"] = "update failed: %s" % (upd["error"] or "")
             upd["phase"] = "idle"
-            # The end of a long failure is where the recovery steps are (where the
-            # backup went, the manual download link) and nothing else records it.
-            if is_shortened(upd["msg"]):
-                messagebox.showerror("Update failed", upd["msg"], parent=root)
+            # Always in a dialog too: the status line is shortened and may be squeezed
+            # out, and a long failure ends with the recovery steps (where the backup
+            # went, the manual download link), which nothing else records.
+            messagebox.showerror("Update failed", upd["error"] or "update failed", parent=root)
 
         busy = upd["phase"] in ("checking", "applying", "prompting", "quitting")
         update_button.config(state="disabled" if busy else "normal")
