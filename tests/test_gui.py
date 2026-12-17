@@ -12,6 +12,7 @@ from claude_continue.action import ActionError
 from claude_continue.config import Config
 from claude_continue.gui import (
     WatchController,
+    dialog_text,
     effective_cfg,
     fallback_area,
     fitted_geometry,
@@ -44,7 +45,7 @@ from claude_continue.gui import (
     watching_note,
     win_instances_mode,
 )
-from claude_continue.gui import (_BTN_UPDATE_AVAILABLE, _BTN_UP_TO_DATE,
+from claude_continue.gui import (_BTN_UPDATE_AVAILABLE, _BTN_UP_TO_DATE, _HIDDEN_CHROME, _MAX_DIALOG_CHARS,
                                  _MAX_MESSAGE_CHARS, _MAX_SESSIONS_SHOWN, _PALETTE, _pick_family)
 from claude_continue.lock import AlreadyRunning
 from claude_continue.update import UpdateInfo
@@ -1476,6 +1477,37 @@ class TestHeightToGive(unittest.TestCase):
 
     def test_never_takes_more_than_the_rows_have(self):
         self.assertEqual(height_to_give([100, 200, 30], 999), [100, 200, 30])
+
+
+class TestOpeningThenFirstFit(unittest.TestCase):
+    def test_first_fit_does_not_take_back_the_room_left_for_the_borders(self):
+        # fit_to_content passes the estimate until the window manager reports borders.
+        area, need = (0, 0, 910, 480), (532, 783)
+        size, _ = opening_size(need, area, chrome=_HIDDEN_CHROME)
+        self.assertIsNone(fitted_geometry(need, None, size, (100, 0), area, _HIDDEN_CHROME))
+
+
+class TestDialogText(unittest.TestCase):
+    def test_ordinary_text_keeps_its_line_breaks(self):
+        self.assertEqual(dialog_text("one\ntwo"), "one\ntwo")
+
+    def test_long_text_keeps_both_ends(self):
+        out = dialog_text("invalid command: " + "x" * 5000 + ": No closing quotation")
+        self.assertLessEqual(len(out), _MAX_DIALOG_CHARS)
+        self.assertTrue(out.startswith("invalid command: "))
+        self.assertTrue(out.endswith(": No closing quotation"))
+        self.assertIn("[…]", out)
+
+    def test_many_short_lines_are_joined(self):
+        self.assertEqual(len(dialog_text("a\n" * 50).splitlines()), 1)
+
+
+class TestRecord(unittest.TestCase):
+    def test_is_not_mistaken_for_a_fire_or_a_warning(self):
+        c = WatchController(runner=_blocking_runner)
+        c.record("Couldn't start: some long text")
+        self.assertEqual(c.fires, 0)
+        self.assertIsNone(c.last_warning)
 
 
 class TestShrinkGaps(unittest.TestCase):

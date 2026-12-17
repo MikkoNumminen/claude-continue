@@ -155,6 +155,10 @@ class WatchController:
         if thread is not None:
             thread.join(timeout)
 
+    def record(self, message: str) -> None:
+        """Write ``message`` to the GUI log without it counting as a watch event."""
+        self._logger.info("%s", message)
+
     # --- internals ---
     def _run(self, cfg) -> None:
         try:
@@ -525,6 +529,10 @@ _HIDDEN_CHROME = (16, 48)
 # Longest error/warning shown in the window. Some carry a subprocess's whole stderr,
 # which wrapped would take the space the buttons need.
 _MAX_MESSAGE_CHARS = 240
+# Longest text put in a dialog, and the mark left where its middle was cut out.
+_MAX_DIALOG_CHARS = 700
+_MAX_DIALOG_LINES = 12
+_DIALOG_CUT = " […] "
 # Longest excerpt of the configured continue text quoted under the limit switch.
 _MAX_PROMPT_CHARS = 60
 _DOT_PX = 20  # diameter of the status indicator canvas dot
@@ -894,6 +902,20 @@ def short_message(text, limit: int = _MAX_MESSAGE_CHARS) -> str:
     return flat[:limit - 1].rstrip() + "…"
 
 
+def dialog_text(text) -> str:
+    """``text`` cut to what a dialog can show on a short screen: Tk's own don't scroll,
+    so an endless one would push its OK button off. Keeps both ends, because that is
+    where the failure's name and its reason or recovery steps are. Pure."""
+    text = str(text)
+    if len(text.splitlines()) > _MAX_DIALOG_LINES:
+        text = " ".join(text.split())
+    if len(text) <= _MAX_DIALOG_CHARS:
+        return text
+    head = _MAX_DIALOG_CHARS // 3
+    tail = _MAX_DIALOG_CHARS - head - len(_DIALOG_CUT)
+    return text[:head].rstrip() + _DIALOG_CUT + text[-tail:].lstrip()
+
+
 def is_shortened(text) -> bool:
     """Whether short_message drops part of ``text``, so it must be shown in full
     somewhere else. Pure."""
@@ -1260,9 +1282,12 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     dialogs = {"open": 0}
 
     def dialog(show, title, text, **options):
+        shown = dialog_text(text)
+        if len(shown) < len(" ".join(text.split())):
+            controller.record("%s: %s" % (title, text))  # the part left out
         dialogs["open"] += 1
         try:
-            return show(title, text, parent=root, **options)
+            return show(title, shown, parent=root, **options)
         finally:
             dialogs["open"] -= 1
 
@@ -1475,7 +1500,12 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     def window_chrome():
         # What the title bar and borders add to the content size. Window must be shown.
         border = max(0, root.winfo_rootx() - root.winfo_x())
-        return 2 * border, max(0, root.winfo_rooty() - root.winfo_y()) + border
+        title_bar = root.winfo_rooty() - root.winfo_y()
+        if title_bar <= 0:
+            # Not reported yet (some X11 window managers lag). Taking that as "none"
+            # would let the window grow into the room its title bar is about to need.
+            return _HIDDEN_CHROME
+        return 2 * border, title_bar + border
 
     def fit_to_content():
         # Keep the window big enough for its content, whatever made that grow (more
@@ -1618,8 +1648,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     quota_button.config(command=toggle_quota)
 
     def check_for_update(auto=False):
-        if upd["phase"] in ("checking", "applying"):
-            return
+        if upd["phase"] != "idle":
+            return  # busy, or a result is waiting for a dialog to close: don't drop it
         if auto:
             # debounce periodic/focus re-checks; a manual click is never debounced
             if not should_auto_recheck(upd.get("last_auto"), time.monotonic()):
