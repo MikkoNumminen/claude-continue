@@ -135,6 +135,7 @@ class WatchController:
             self._stop.clear()
             self._stop_requested = False
             self._error = None
+            self._last_warning = None  # a previous run's; this one has none yet
             thread = threading.Thread(target=self._run, args=(cfg,), daemon=True)
             self._thread = thread
             thread.start()
@@ -171,6 +172,8 @@ class WatchController:
             self._error = str(e)
         except Exception as e:  # noqa: BLE001 - surface in the UI, never crash the app
             self._error = "watch stopped: %s" % e
+            # The window shows this shortened; the log keeps all of it.
+            self._logger.error("%s", self._error)
 
     def _on_log(self, record) -> None:
         message = record.getMessage()
@@ -889,6 +892,12 @@ def short_message(text, limit: int = _MAX_MESSAGE_CHARS) -> str:
     return flat[:limit - 1].rstrip() + "…"
 
 
+def is_shortened(text) -> bool:
+    """Whether short_message drops part of ``text``, so it must be shown in full
+    somewhere else. Pure."""
+    return len(" ".join(str(text).split())) > _MAX_MESSAGE_CHARS
+
+
 def fallback_area(pos, width, screen):
     """The (left, top, right, bottom) a window may use when the OS can't tell us.
     Pure. Only the primary screen's size is known, so a window whose title bar is
@@ -939,6 +948,18 @@ def opening_size(need, area):
     room = (right - left, bottom - top - _TITLE_BAR_PX)
     size = (min(max(_BASE_SIZE[0], need[0]), room[0]), min(max(_BASE_SIZE[1], need[1]), room[1]))
     return size, (min(_MIN_SIZE[0], room[0]), min(_MIN_SIZE[1], room[1]))
+
+
+def height_to_give(heights, deficit):
+    """How many pixels each text row gives up when the window is ``deficit`` px too
+    short. ``heights`` lists what the rows ask for, least important first; each is
+    used up before the next one is touched. Pure."""
+    given = []
+    for height in heights:
+        take = max(0, min(height, deficit))
+        given.append(take)
+        deficit -= take
+    return given
 
 
 def fitted_geometry(need, seen, size, pos, area, chrome=(0, 0)):
@@ -1038,20 +1059,16 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     outer = ttk.Frame(root, style="App.TFrame", padding=(24, 20, 24, 16))
     outer.pack(fill="both", expand=True)
 
-    # Bottom group (update status + button, then the subtle Remove link) is packed
-    # FIRST so it pins to the window's bottom edge on resize, exactly as before.
+    # Every widget placed directly in `outer` gets its row in one table further down
+    # ("Window layout"), which also decides what gives way when space runs out.
     remove_button = ttk.Button(outer, text="Remove app…", style="Link.TButton")
-    remove_button.pack(side="bottom", pady=(8, 0))
     update_button = ttk.Button(outer, text="⟳  Update", width=14, style="Update.TButton")
-    update_button.pack(side="bottom", pady=(12, 0))
     update_status = ttk.Label(outer, text="", style="Hint.TLabel",
                               anchor="center", justify="center", wraplength=400)
-    update_status.pack(side="bottom", fill="x")
 
     # Header: the status dot is a real filled focal element (a Canvas oval whose
     # colour tracks state), under it the status word and a one-line detail.
     header = ttk.Frame(outer, style="App.TFrame")
-    header.pack(fill="x")
     dot_canvas = tk.Canvas(header, width=_DOT_PX, height=_DOT_PX, highlightthickness=0,
                            background=palette["bg"], bd=0)
     dot_canvas.pack()
@@ -1070,7 +1087,6 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     # Instances panel as its own bordered "card" on a white surface, monospaced so
     # the name … PID columns line up.
     card = ttk.Frame(outer, style="Card.TFrame", padding=12)
-    card.pack(fill="x", pady=(16, 0))
     # wraplength fits the widest instance row (bullet 4 + label 24 + annotation 17 +
     # "(pid 12345)" 11 ≈ 57 mono chars — format_instances caps the label at 24);
     # fit_to_content() grows the window to match on the first populated poll, so
@@ -1104,7 +1120,6 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
 
     explain = ttk.Label(outer, text="", style="Detail.TLabel", wraplength=400,
                         justify="center", anchor="center")
-    explain.pack(fill="x", pady=(16, 0))
 
     # "Fire at" row: the reset time both buttons act on. Pre-filled with ccusage's
     # estimate; edit it when the estimate is landing wrong and the gap is reused on
@@ -1167,21 +1182,36 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     quota_button = ttk.Button(outer, text="＋  Start quota", style="Secondary.TButton")
     note = ttk.Label(outer, text="", style="Note.TLabel", wraplength=400,
                      justify="center", anchor="center")
-    # Every control is pinned to the bottom edge, ahead of the header in packing order.
-    # pack hands out space in that order, so when the window is too short for everything
-    # (a small screen, a manual resize) it is the explanation and then the instances
-    # card that get clipped, never something the user needs to click or check first.
-    # Listed bottom-up; `before=` rather than creating them earlier keeps the Tab order.
-    for widget, options in (
-        (note, {"fill": "x", "pady": (12, 0)}),
-        (quota_button, {"fill": "x", "pady": (8, 0)}),
-        (button, {"fill": "x", "pady": (16, 0)}),
-        (limit_hint, {"fill": "x", "pady": (4, 0)}),
-        (limit_frame, {"fill": "x", "pady": (14, 0)}),
-        (reset_hint, {"fill": "x", "pady": (6, 0)}),
-        (reset_frame, {"pady": (16, 0)}),
-    ):
-        widget.pack(side="bottom", before=header, **options)
+    # Window layout, top to bottom: (widget, space above, fills the width).
+    outer.columnconfigure(0, weight=1)
+    rows = ((header, 0, True), (card, 16, True), (explain, 16, True),
+            (reset_frame, 16, False), (reset_hint, 6, True),
+            (limit_frame, 14, True), (limit_hint, 4, True),
+            (button, 16, True), (quota_button, 8, True), (note, 12, True),
+            (update_status, 0, True), (update_button, 12, False), (remove_button, 8, False))
+    for index, (widget, above, fills) in enumerate(rows):
+        widget.grid(row=index, column=0, sticky="new" if fills else "n", pady=(above, 0))
+    # What gives way, in this order, when the window is too short for everything (a
+    # small screen, a manual resize). Controls aren't listed, so they never do,
+    # however long a message gets; a warning goes last of the texts.
+    row_of = {widget: (index, above) for index, (widget, above, _) in enumerate(rows)}
+    giving = [(widget,) + row_of[widget]
+              for widget in (explain, card, reset_hint, limit_hint, update_status, note)]
+
+    def share_height(_event=None):
+        # Grid takes missing height from rows in proportion to their weight, so a
+        # weight equal to the pixels a row should lose makes it lose exactly that.
+        # (Fixed weights don't do it: Tk doesn't reliably empty one row before the
+        # next.) Spare height goes to the explanation's row, which keeps the controls
+        # at the bottom edge.
+        deficit = outer.winfo_reqheight() - outer.winfo_height()
+        weights = height_to_give([w.winfo_reqheight() + above for w, _, above in giving], deficit)
+        if deficit <= 0:
+            weights[0] = 1
+        for (_, index, _), weight in zip(giving, weights):
+            outer.rowconfigure(index, weight=weight)
+
+    outer.bind("<Configure>", share_height)
 
     def poll_ccusage():
         if poll["busy"]:
@@ -1365,6 +1395,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # Keep the window big enough for its content, whatever made that grow (more
         # instances, a wrapped warning). The decision is in fitted_geometry.
         root.update_idletasks()
+        share_height()  # the texts may have changed height without the window doing so
         if root.state() != "normal":
             return  # hidden, minimised or maximised: its size isn't ours to set now
         need = (root.winfo_reqwidth(), root.winfo_reqheight())
@@ -1603,6 +1634,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                 # status + colours the button; it never pops a dialog.
                 upd["msg"] = ("%s available — click ⟳ to update" % info.latest) if kind == "prompt" else msg
                 upd["phase"] = "idle"
+                if not auto and is_shortened(upd["msg"]):
+                    messagebox.showwarning("Update", upd["msg"], parent=root)
         elif phase == "done":
             upd["msg"] = "updated — restarting…"
             upd["phase"] = "quitting"
@@ -1611,6 +1644,10 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         elif phase == "error":
             upd["msg"] = "update failed: %s" % (upd["error"] or "")
             upd["phase"] = "idle"
+            # The end of a long failure is where the recovery steps are (where the
+            # backup went, the manual download link) and nothing else records it.
+            if is_shortened(upd["msg"]):
+                messagebox.showerror("Update failed", upd["msg"], parent=root)
 
         busy = upd["phase"] in ("checking", "applying", "prompting", "quitting")
         update_button.config(state="disabled" if busy else "normal")
@@ -1631,6 +1668,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         else:
             update_button.configure(style="Update.TButton")
             update_status.configure(foreground=palette["faint"])
+        root.update_idletasks()
+        share_height()
         root.after(500, update_poll)
 
     update_button.config(command=check_for_update)

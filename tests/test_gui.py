@@ -20,9 +20,11 @@ from claude_continue.gui import (
     format_countdown,
     format_instances,
     format_reset_field,
+    height_to_give,
     instance_mark,
     instance_rows,
     instance_tone,
+    is_shortened,
     limit_mode_enabled,
     limit_mode_hint,
     format_sessions,
@@ -247,6 +249,26 @@ class TestWatchController(unittest.TestCase):
         from claude_continue.gui import _default_gui_log_path
         self.assertEqual(_default_gui_log_path().parent, CONFIG_PATH.parent)
         self.assertEqual(_default_gui_log_path().name, "gui.log")
+
+
+class TestUnexpectedWatchError(unittest.TestCase):
+    def test_full_error_is_logged_and_does_not_linger_into_the_next_watch(self):
+        detail = "boom " * 200 + "the useful end"
+
+        def failing(cfg, **kw):
+            raise RuntimeError(detail)
+
+        c = WatchController(runner=failing)
+        c.start(Config())
+        self.assertTrue(_wait(lambda: c.last_warning is not None))
+        self.assertIn("the useful end", c.last_warning[1])
+        self.assertIn("the useful end", c.error)
+        self.assertTrue(_wait(lambda: not c.is_watching()))
+        c._runner = _blocking_runner
+        c.start(Config())
+        self.assertIsNone(c.last_warning)
+        self.assertIsNone(c.error)
+        c.stop()
 
 
 class TestFormatSessions(unittest.TestCase):
@@ -1431,6 +1453,20 @@ class TestOpeningSize(unittest.TestCase):
         self.assertEqual(opening_size((532, 600), (0, 40, 400, 1040)), ((400, 600), (400, 590)))
 
 
+class TestHeightToGive(unittest.TestCase):
+    def test_nothing_is_taken_when_everything_fits(self):
+        for deficit in (0, -50):
+            with self.subTest(deficit=deficit):
+                self.assertEqual(height_to_give([100, 200, 30], deficit), [0, 0, 0])
+
+    def test_least_important_row_is_used_up_first(self):
+        self.assertEqual(height_to_give([100, 200, 30], 60), [60, 0, 0])
+        self.assertEqual(height_to_give([100, 200, 30], 250), [100, 150, 0])
+
+    def test_never_takes_more_than_the_rows_have(self):
+        self.assertEqual(height_to_give([100, 200, 30], 999), [100, 200, 30])
+
+
 class TestFallbackArea(unittest.TestCase):
     SCREEN = (1920, 1080)
 
@@ -1461,6 +1497,14 @@ class TestShortMessage(unittest.TestCase):
         self.assertLessEqual(len(out), _MAX_MESSAGE_CHARS)
         self.assertTrue(out.startswith("instance list failed (1): At line"))
         self.assertTrue(out.endswith("…"))
+
+    def test_is_shortened_tells_when_the_full_text_is_needed_elsewhere(self):
+        for text, expected in (("x" * _MAX_MESSAGE_CHARS, False),
+                               ("x" * (_MAX_MESSAGE_CHARS + 1), True),
+                               ("two\nlines", False)):
+            with self.subTest(length=len(text)):
+                self.assertEqual(is_shortened(text), expected)
+                self.assertEqual(short_message(text).endswith("…"), expected)
 
 
 if __name__ == "__main__":
