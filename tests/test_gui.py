@@ -12,6 +12,7 @@ from claude_continue.action import ActionError
 from claude_continue.config import Config
 from claude_continue.gui import (
     WatchController,
+    capped_in,
     dialog_text,
     effective_cfg,
     fallback_area,
@@ -1477,6 +1478,17 @@ class TestHeightToGive(unittest.TestCase):
 
     def test_never_takes_more_than_the_rows_have(self):
         self.assertEqual(height_to_give([100, 200, 30], 999), [100, 200, 30])
+
+
+class TestCappedIn(unittest.TestCase):
+    def test_remembers_a_screen_too_small_for_the_content(self):
+        self.assertEqual(capped_in((532, 783), (0, 40, 910, 480)), (910, 440))
+
+    def test_counts_the_title_bar_and_borders(self):
+        self.assertEqual(capped_in((532, 783), (0, 0, 1366, 800), (16, 39)), (1366, 800))
+
+    def test_none_when_the_content_fits(self):
+        self.assertIsNone(capped_in((532, 783), (0, 0, 1920, 1040), (16, 39)))
 
 
 class TestOpeningThenFirstFit(unittest.TestCase):

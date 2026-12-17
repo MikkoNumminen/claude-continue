@@ -1000,6 +1000,16 @@ def shrink_gaps(gaps, short):
     return [gap * max(0, total - short) // total for gap in gaps]
 
 
+def capped_in(need, area, chrome=(0, 0)):
+    """The (w, h) of ``area`` if it is too small for ``need`` plus ``chrome``, else
+    None. Pure. Remembered so that a window cut to a small screen is fitted afresh once
+    it is on a different-sized one; any other window keeps the size the user gave it."""
+    room = (area[2] - area[0], area[3] - area[1])
+    if need[0] + chrome[0] > room[0] or need[1] + chrome[1] > room[1]:
+        return room
+    return None
+
+
 def fitted_geometry(need, seen, size, pos, area, chrome=(0, 0)):
     """Decide how the window must change so its content fits: ``(w, h, x, y)``, or
     None to leave it alone. Pure (no Tk) so it's unit-testable.
@@ -1056,7 +1066,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                             "states": None}
     # self-update state machine: idle -> checking -> checked -> [applying -> done] / error
     # `auto` marks a background (startup) check that colours the button without prompting.
-    upd: dict[str, Any] = {"phase": "idle", "info": None, "msg": "", "error": None, "auto": False}
+    upd: dict[str, Any] = {"phase": "idle", "info": None, "msg": "", "error": None, "auto": False,
+                           "failed": False}  # an install failed and its message still stands
     # self-removal state: idle -> removing -> done (quit; the helper deletes the app) / error
     rem: dict[str, Any] = {"phase": "idle", "error": None}
     # which mode the running watch is in, so the right button shows "Stop"; "offset"
@@ -1074,9 +1085,9 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         _seed_offset = 0
     override: dict[str, Any] = {"offset": _seed_offset, "bad": False}
     # "seen": largest content size the window has been fitted to, None until the first
-    # fit; "told"/"warned": the watch error, and whether the current run of warnings,
+    # fit; "capped": see capped_in; "told"/"warned": the watch error, and whether the current run of warnings,
     # was already taken care of (see tell_if_hidden)
-    layout: dict[str, Any] = {"seen": None, "told": None, "warned": False}
+    layout: dict[str, Any] = {"seen": None, "capped": None, "told": None, "warned": False}
 
     root = tk.Tk()
     # Hidden until the content is laid out and measured: the height it needs depends on
@@ -1519,13 +1530,17 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         if root.state() != "normal":
             return  # hidden, minimised or maximised: its size isn't ours to set now
         need = (root.winfo_reqwidth(), root.winfo_reqheight())
+        size = (root.winfo_width(), root.winfo_height())
+        pos = (root.winfo_x(), root.winfo_y())
+        area = work_area(pos, size[0])
+        if layout["capped"] not in (None, (area[2] - area[0], area[3] - area[1])):
+            layout["seen"] = None  # cut to a screen it has since left: start over
         seen = layout["seen"]
         if seen is not None and need[0] <= seen[0] and need[1] <= seen[1]:
             return  # the usual case on every refresh: nothing new to make room for
-        size = (root.winfo_width(), root.winfo_height())
-        pos = (root.winfo_x(), root.winfo_y())
-        geometry = fitted_geometry(need, seen, size, pos, work_area(pos, size[0]),
-                                   window_chrome())
+        chrome = window_chrome()
+        geometry = fitted_geometry(need, seen, size, pos, area, chrome)
+        layout["capped"] = capped_in(need, area, chrome)
         layout["seen"] = need if seen is None else (max(need[0], seen[0]), max(need[1], seen[1]))
         if geometry is not None:
             root.geometry("%dx%d+%d+%d" % geometry)
@@ -1658,12 +1673,15 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             if not auto and upd["phase"] in ("checking", "checked"):
                 upd["auto"] = False
             return
+        if auto and upd["failed"]:
+            return  # it would wipe the failure, whose text may be the way to recover
         if auto:
             # debounce periodic/focus re-checks; a manual click is never debounced
             if not should_auto_recheck(upd.get("last_auto"), time.monotonic()):
                 return
             upd["last_auto"] = time.monotonic()
         upd["phase"] = "checking"
+        upd["failed"] = False
         upd["info"] = None
         upd["error"] = None
         upd["auto"] = auto
@@ -1790,9 +1808,11 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         elif phase == "error":
             upd["msg"] = "update failed: %s" % (upd["error"] or "")
             upd["phase"] = "idle"
+            upd["failed"] = True
+            controller.record(upd["msg"])
             # Always in a dialog too: the status line is shortened and may be squeezed
             # out, and a long failure ends with the recovery steps (where the backup
-            # went, the manual download link), which nothing else records.
+            # went, the manual download link).
             dialog(messagebox.showerror, "Update failed", upd["error"] or "update failed")
 
         busy = upd["phase"] in ("checking", "applying", "prompting", "quitting")
