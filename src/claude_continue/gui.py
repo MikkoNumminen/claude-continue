@@ -1041,8 +1041,9 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         _seed_offset = 0
     override: dict[str, Any] = {"offset": _seed_offset, "bad": False}
     # "seen": largest content size the window has been fitted to, None until the first
-    # fit; "told": the watch error already offered in a dialog (see tell_if_hidden)
-    layout: dict[str, Any] = {"seen": None, "told": None}
+    # fit; "told"/"warned": the watch error, and whether the current run of warnings,
+    # was already offered in a dialog (see tell_if_hidden)
+    layout: dict[str, Any] = {"seen": None, "told": None, "warned": False}
 
     root = tk.Tk()
     # Hidden until the content is laid out and measured: the height it needs depends on
@@ -1229,15 +1230,17 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
 
     outer.bind("<Configure>", share_height)
 
-    def tell_if_hidden(label, title, text):
+    def tell_if_hidden(label, title, text, *, logged=False):
         # Texts give way when the window is short and long ones are cut, so a label
         # alone can't be trusted to deliver the outcome of something the user did.
         # Call after painting ``label``: opens a dialog unless all of it is in view.
+        # ``logged``: the full text is in gui.log, so being cut short is fine.
         root.update_idletasks()
         share_height()
         root.update_idletasks()
-        if (is_shortened(text) or not label.winfo_ismapped()
-                or label.winfo_height() < label.winfo_reqheight()):
+        if ((is_shortened(text) and not logged) or not label.winfo_ismapped()
+                or label.winfo_height() < label.winfo_reqheight()
+                or label.winfo_width() < label.winfo_reqwidth()):
             messagebox.showwarning(title, str(text), parent=root)
 
     def poll_ccusage():
@@ -1360,7 +1363,10 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # countdown now, so the old "skip the whole repaint while this field has
         # focus" guard froze it at whatever it said when the cursor landed — a cursor
         # merely LEFT in the field was enough to stop the clock.
-        focused = root.focus_get() is reset_entry
+        # Asked of Tcl, not root.focus_get(): that raises KeyError while one of Tk's own
+        # dialogs (X11 draws them as Tcl widgets) has the focus, and an exception here
+        # ends the refresh loop for good.
+        focused = str(root.tk.call("focus")) == str(reset_entry)
         reset_hint.configure(text=hint_text, foreground=palette["faint"])
         # The entry TEXT is what must not move under the user: retyping it mid-edit
         # would stomp a half-typed time.
@@ -1471,6 +1477,11 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             set_buttons(mode)
             text, color = watching_note(controller.last_warning, controller.last_fired, controller.fires)
             note.configure(text=short_message(text), foreground=color or palette["muted"])
+            warned = controller.last_warning is not None
+            if warned and not layout["warned"]:
+                # Once per run of failures (a fire that works clears it), not per retry.
+                root.after(0, lambda: tell_if_hidden(note, "Watch warning", text, logged=True))
+            layout["warned"] = warned
         else:
             set_dot(palette["idle"])
             status.config(text="Idle")
@@ -1534,7 +1545,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             return
         watch_mode["quota"] = quota
         watch_mode["offset"] = override["offset"]  # snapshot the offset the worker runs with
-        layout["told"] = None  # the same failure twice is still news
+        layout["told"], layout["warned"] = None, False  # the same failure twice is news
         controller.start(cfg)
         render_reset_field()  # lock the field NOW, not on the next refresh tick (~1s later)
         poll_ccusage()
