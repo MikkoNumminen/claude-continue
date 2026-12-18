@@ -125,6 +125,30 @@ class TestTrValue(unittest.TestCase):
         self.assertNotIn("-d", tr)
 
 
+class TestWrapperWrite(unittest.TestCase):
+    def test_a_write_that_fails_leaves_the_wrapper_there_whole(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        path = os.path.join(d, "claude-continue", "run.cmd")
+        os.makedirs(os.path.dirname(path))
+        with open(path, "w") as f:
+            f.write("old wrapper")
+        def write_text(self, *a, **k):
+            # as the real one does: the file is opened (emptied), then encoding fails
+            open(str(self), "w").close()
+            raise UnicodeEncodeError("charmap", "\u2733", 0, 1, "can't encode")
+
+        with mock.patch("claude_continue.tasksched.wrapper_path",
+                        return_value=tasksched.Path(path)), \
+             mock.patch.object(tasksched.Path, "write_text", autospec=True,
+                               side_effect=write_text):
+            with self.assertRaises(UnicodeEncodeError):
+                tasksched._write_wrapper(["cc"], ["--filter", "\u2733"])
+        with open(path) as f:
+            self.assertEqual(f.read(), "old wrapper")
+        self.assertEqual(os.listdir(os.path.dirname(path)), ["run.cmd"])
+
+
 class TestInstall(unittest.TestCase):
     def _no_wrapper(self):
         # never the machine's own wrapper: install reads (and may restore or drop) it

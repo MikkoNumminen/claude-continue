@@ -132,9 +132,21 @@ def _write_wrapper(launch_argv, watch_flags) -> str:
     inner = _inner_argv(launch_argv, watch_flags)
     path = wrapper_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(wrapper_body(inner, wsl=osenv.is_wsl()))
-    if osenv.is_wsl():
-        os.chmod(path, 0o755)
+    # Written beside it, then swapped in: write_text empties a file before it
+    # encodes, so a flag the code page can't encode left the wrapper a task runs
+    # empty (and a first install left an empty one that made uninstall refuse).
+    new = path.with_name(path.name + ".new")
+    try:
+        new.write_text(wrapper_body(inner, wsl=osenv.is_wsl()))
+        if osenv.is_wsl():
+            os.chmod(new, 0o755)
+        os.replace(new, path)
+    except BaseException:
+        try:
+            new.unlink()
+        except OSError:
+            pass
+        raise
     return str(path)
 
 
