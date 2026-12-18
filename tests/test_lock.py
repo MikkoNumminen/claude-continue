@@ -115,6 +115,33 @@ class TestPidLock(unittest.TestCase):
         lock.acquire()  # the start time differs: not the holder
         self.assertEqual(self.path.read_text().strip(), str(os.getpid()))
 
+    def test_a_start_file_older_than_the_pidfile_is_ignored(self):
+        # Left by a crashed holder whose pid number a live older build (no start file)
+        # now holds: read as that build's, it made the build look like a reused pid.
+        start = Path(str(self.path) + ".start")
+        start.write_text("4242 1000")
+        os.utime(start, (1000, 1000))
+        self.path.write_text("4242")
+        with self.assertRaises(AlreadyRunning):
+            PidLock(self.path, alive=lambda pid: True, started=lambda pid: 2000).acquire()
+
+    def test_release_takes_its_start_file_along(self):
+        lock = PidLock(self.path, started=lambda pid: 1234)
+        lock.acquire()
+        lock.release()
+        self.assertFalse(Path(str(self.path) + ".start").exists())
+
+    @unittest.skipUnless(hasattr(os, "symlink") and os.name != "nt", "a POSIX link")
+    def test_the_start_file_is_not_written_through_a_link(self):
+        target = Path(self.dir) / "someone-elses"
+        target.write_text("keep")
+        self.addCleanup(lambda: target.exists() and target.unlink())
+        os.symlink(target, str(self.path) + ".start")
+        lock = PidLock(self.path, started=lambda pid: 1234)
+        lock.acquire()
+        self.addCleanup(lock.release)
+        self.assertEqual(target.read_text(), "keep")
+
     def test_a_start_file_left_by_another_pid_is_ignored(self):
         self.path.write_text("4242")
         Path(str(self.path) + ".start").write_text("777 1000")

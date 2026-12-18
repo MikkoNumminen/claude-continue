@@ -944,11 +944,13 @@ def _reap_backup_under_swap_lock(install: str, old: str, done: str) -> None:
         if os.path.isfile(done):  # re-read under the lock
             shutil.rmtree(old, ignore_errors=True)
     finally:
-        try:
-            os.remove(os.path.join(lock, "owner"))
-            os.rmdir(lock)
-        except OSError:
-            pass  # left with our owner note: Update says what it is
+        # each on its own: a note that was never written must not keep the lock
+        for undo in (lambda: os.remove(os.path.join(lock, "owner")),
+                     lambda: os.rmdir(lock)):
+            try:
+                undo()
+            except OSError:
+                pass  # left with our owner note: Update says what it is
 
 
 def cleanup_stale_update() -> str | None:

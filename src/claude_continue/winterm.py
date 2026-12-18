@@ -34,6 +34,13 @@ def _ps_quote(s: str) -> str:
     return s.replace("'", "''")
 
 
+def _ps_string(s: str) -> str:
+    """``s`` as a PowerShell expression with no double quote in it (see
+    ``_helper_member``): single-quoted pieces joined by ``[char]34``."""
+    return "(%s)" % " + [string][char]34 + ".join(
+        "'%s'" % _ps_quote(part) for part in s.split('"'))
+
+
 # Compiled by Add-Type in build_script and in the doctor's window lister: lists the
 # visible top-level windows, finds those whose title AppActivate would take for the
 # target (equal, starts with, ends with) together with the titles they had at that
@@ -49,10 +56,13 @@ _FG_HELPER = (
     "[DllImport(\"user32.dll\", CharSet=CharSet.Unicode)] static extern int "
     "GetWindowTextLength(IntPtr h); "
     # the whole title: a fixed buffer cut long ones, and two tabs sharing their first
-    # 511 characters passed the exact-title check for each other
+    # 511 characters passed the exact-title check for each other. A read that fills
+    # the buffer may be cut (the title grew after it was measured): read again with
+    # more room, and give "" (no title, which matches nothing) if it keeps growing.
     "public static string Title(IntPtr h) { int n = GetWindowTextLength(h) + 2; "
-    "var s = new System.Text.StringBuilder(n); GetWindowText(h, s, n); "
-    "return s.ToString(); } "
+    "for (int i = 0; i < 4; i++) { var s = new System.Text.StringBuilder(n); "
+    "if (GetWindowText(h, s, n) < n - 1) return s.ToString(); n = n * 2; } "
+    "return String.Empty; } "
     "public static bool Match(string t, string w) { return t.Length > 0 && "
     "(t.Equals(w, StringComparison.OrdinalIgnoreCase) || "
     "t.StartsWith(w, StringComparison.OrdinalIgnoreCase) || "
@@ -82,7 +92,7 @@ def _helper_member() -> str:
 def build_script(text: str, window_title: str) -> str:
     """The PowerShell one-liner that focuses the window and types ``text``+Enter."""
     keys = _escape_sendkeys(text) + "{ENTER}"
-    title = _ps_quote(window_title)
+    title = _ps_string(window_title)
     # SendKeys types into whatever window is in front when it runs. AppActivate takes
     # any window whose title equals, starts with or ends with the target; Windows'
     # foreground lock can refuse to bring it forward; the user can click elsewhere
@@ -96,7 +106,7 @@ def build_script(text: str, window_title: str) -> str:
     return (
         "$ErrorActionPreference='Stop'; "
         "Add-Type -Namespace CC -Name Fg -MemberDefinition %s; "
-        "$want = '%s'; "
+        "$want = %s; "
         # an empty title "starts" every title: never let it pick one
         "if ($want.Length -eq 0) { [Console]::Error.WriteLine('no window title; typed nothing'); exit 3 }; "
         "$hits = @([CC.Fg]::Find($want)); "
@@ -113,8 +123,8 @@ def build_script(text: str, window_title: str) -> str:
         "if ($fg -ne $hits[0] -or [CC.Fg]::Title($fg) -cne $seen "
         "-or -not [CC.Fg]::Match($seen, $want)) "
         "{ [Console]::Error.WriteLine('the target window is not in front; typed nothing'); exit 4 }; "
-        "$w.SendKeys('%s')"
-        % (_helper_member(), title, _ps_quote(keys))
+        "$w.SendKeys(%s)"
+        % (_helper_member(), title, _ps_string(keys))
     )
 
 

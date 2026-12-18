@@ -115,7 +115,8 @@ def _load_file(path: Path = CONFIG_PATH) -> dict:
             data = json.load(f)
     except FileNotFoundError:
         return {}
-    except (json.JSONDecodeError, UnicodeDecodeError, OSError):
+    except (ValueError, OSError):  # incl. JSONDecodeError, UnicodeDecodeError, and
+        # an int literal past Python's digit limit (a ValueError of its own)
         # UnicodeDecodeError matters because of the explicit encoding above: the
         # platform default this replaced was cp1252 on Windows, which decodes any
         # byte sequence, so a config saved in a legacy encoding used to load (or at
@@ -130,12 +131,16 @@ def _load_file(path: Path = CONFIG_PATH) -> dict:
 # killed the loop. Seconds up to about 31 years, hours to the same span.
 _MAX_SECONDS = 10**9
 _MAX_HOURS = _MAX_SECONDS / 3600
+# A repeat interval must be a real one: zero or less raised at the first plan, and a
+# tiny one (1e-310) overflowed it or kept it stepping for ever. One minute at least.
+_MIN_HOURS = 1 / 60
 
 
 def _in_range(name: str, number) -> bool:
-    limit = _MAX_HOURS if name in _FLOAT_FIELDS else _MAX_SECONDS
     try:
-        return math.isfinite(number) and abs(number) <= limit
+        if name in _FLOAT_FIELDS:
+            return math.isfinite(number) and _MIN_HOURS <= number <= _MAX_HOURS
+        return math.isfinite(number) and abs(number) <= _MAX_SECONDS
     except OverflowError:  # an int of hundreds of digits is past any float
         return False
 

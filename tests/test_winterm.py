@@ -27,7 +27,7 @@ class TestSendKeysEscaping(unittest.TestCase):
 class TestBuildScript(unittest.TestCase):
     def test_targets_window_and_sends_enter(self):
         s = winterm.build_script("continue", "My Term")
-        self.assertIn("$want = 'My Term'", s)
+        self.assertIn("$want = ('My Term')", s)
         self.assertIn("AppActivate($want)", s)
         self.assertIn("continue{ENTER}", s)
         self.assertIn("SendKeys", s)
@@ -634,11 +634,20 @@ class TestSendKeysTypesOnlyIntoTheTarget(unittest.TestCase):
         # check for each other when every read stopped there.
         helper = winterm._FG_HELPER
         self.assertIn("GetWindowTextLength(h) + 2", helper)
+        # a read that fills the buffer may be cut: read again, else no title at all
+        self.assertIn("if (GetWindowText(h, s, n) < n - 1) return s.ToString();", helper)
+        self.assertIn("return String.Empty;", helper)
         self.assertNotIn("StringBuilder(512)", helper)
 
     def test_the_title_in_the_check_is_quoted_like_the_activation(self):
         script = winterm.build_script("continue", "it's mine")
-        self.assertIn("$want = 'it''s mine'", script)
+        self.assertIn("$want = ('it''s mine')", script)
+
+    def test_double_quotes_in_a_title_or_the_text_stay_off_the_command_line(self):
+        script = winterm.build_script('say "go"', 'the "main" tab')
+        self.assertNotIn('"', script)
+        self.assertIn("$want = ('the ' + [string][char]34 + 'main' + [string][char]34 + ' tab')",
+                      script)
 
     def test_doctor_probe_matches_a_title_ending_with_the_target(self):
         self.assertEqual(winterm.count_matching_windows(

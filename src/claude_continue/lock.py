@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import IO, Optional
@@ -175,18 +176,46 @@ class PidLock:
                 continue
             with os.fdopen(fd, "w") as f:
                 f.write(str(os.getpid()))
-            start = self._started(os.getpid())
-            if start is not None:
-                try:
-                    self.start_path.write_text("%d %d" % (os.getpid(), start))
-                except OSError:
-                    pass  # then the pid alone is trusted, as for an older build
+            self._note_start(self._started(os.getpid()))
             self._acquired = True
             return
 
+    def _note_start(self, start) -> None:
+        """Write the start file after the pidfile (so it is never older than the one
+        it describes), through a file of its own replaced into place: a link at that
+        name is replaced, not written through. With no start time, an old start file
+        is removed. Best effort: without it the pid alone is trusted."""
+        try:
+            if start is None:
+                self._drop_start_file()
+                return
+            fd, tmp = tempfile.mkstemp(prefix=self.start_path.name + ".",
+                                       dir=str(self.start_path.parent))
+            try:
+                with os.fdopen(fd, "w") as f:
+                    f.write("%d %d" % (os.getpid(), start))
+                os.replace(tmp, self.start_path)
+            except OSError:
+                os.unlink(tmp)
+                raise
+        except OSError:
+            pass
+
+    def _drop_start_file(self) -> None:
+        try:
+            self.start_path.unlink()
+        except FileNotFoundError:
+            pass
+
     def _recorded_start(self, pid):
+        """The start time noted for ``pid``, only from a start file at least as new as
+        the pidfile: one left behind by an earlier holder of that pid number (a
+        crash) would make a live older build, which writes no start file, look like
+        a reused pid, and a second watch would start."""
         try:
             noted_pid, start = _parse(self.start_path.read_text())
+            if os.stat(self.start_path).st_mtime_ns < os.stat(self.path).st_mtime_ns:
+                return None
         except OSError:
             return None
         return start if noted_pid == pid else None
@@ -197,6 +226,8 @@ class PidLock:
         try:
             if self.path.exists() and _parse(self.path.read_text())[0] == os.getpid():
                 self.path.unlink()
+            if _parse(self.start_path.read_text())[0] == os.getpid():
+                self._drop_start_file()
         except OSError:
             pass
         self._acquired = False

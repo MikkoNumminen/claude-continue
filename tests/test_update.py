@@ -1168,6 +1168,16 @@ class TestCleanupStaleUpdate(unittest.TestCase):
         self.assertTrue(os.path.isdir(old))
         self.assertTrue(os.path.isdir(install + update._SWAP_LOCK_SUFFIX))  # not ours
 
+    def test_a_note_that_cannot_be_written_leaves_no_lock(self):
+        # mkdir took the lock, the owner note failed (disk full): an empty .swap
+        # left behind would refuse every Update.
+        install, exe, old = self._marked_backup()
+        with mock.patch("claude_continue.update.open", side_effect=OSError("full"),
+                        create=True):
+            self._cleanup_frozen(exe)
+        self.assertFalse(os.path.exists(install + update._SWAP_LOCK_SUFFIX))
+        self.assertTrue(os.path.isdir(old))  # not removed without the lock's note
+
     def test_reaping_a_backup_leaves_no_lock_behind(self):
         install, exe, old = self._marked_backup()
         self._cleanup_frozen(exe)

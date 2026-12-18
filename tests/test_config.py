@@ -213,6 +213,21 @@ class TestResolveRefusesUnusableValues(unittest.TestCase):
             self.assertEqual((cfg.buffer, cfg.every_hours), (Config().buffer, Config().every_hours))
         self.assertEqual(self._resolve({"buffer": 3600}).buffer, 3600)
 
+    def test_a_repeat_interval_must_be_a_minute_or_more(self):
+        # 0 or less raised at the first plan; 1e-310 overflowed it.
+        for text in ('{"every_hours": 0}', '{"every_hours": -2}', '{"every_hours": 1e-310}'):
+            self.path.write_text(text, encoding="utf-8")
+            self.assertIsNone(config.resolve(config_path=self.path).every_hours)
+        with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_EVERY_HOURS": "1e-310"}):
+            self.assertIsNone(config.resolve(config_path=self.path).every_hours)
+        self.assertEqual(self._resolve({"every_hours": 0.5}).every_hours, 0.5)
+
+    def test_an_int_too_long_to_read_does_not_crash(self):
+        # Python 3.11+ refuses int literals past 4300 digits with a ValueError that
+        # isn't a JSONDecodeError.
+        self.path.write_text('{"buffer": %s}' % ("9" * 5000), encoding="utf-8")
+        self.assertEqual(config.resolve(config_path=self.path).buffer, Config().buffer)
+
     def test_a_huge_environment_number_keeps_the_setting_below_it(self):
         with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_BUFFER": "1" + "0" * 400,
                                           "CLAUDE_CONTINUE_EVERY_HOURS": "1e300"}):
