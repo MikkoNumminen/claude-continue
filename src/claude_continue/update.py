@@ -668,8 +668,10 @@ def windows_dir_swap_script(install_dir: str, new_tree: str, relaunch: bool, *,
         # killed helper left from a stranger's folder.
         'mkdir "%s" >NUL 2>&1 || goto ccend' % lock,
         "set _cclock=1",
-        # no note, no swap: a lock with no note would read as a stranger's
-        '(echo %s> "%s\\owner") || goto ccend' % (_SWAP_LOCK_OWNER, lock),
+        # A folder next to the install that refuses a small file (disk full, an
+        # antivirus hold, a locked-down ACL) would fail the swap partway, so don't
+        # start one. The app has exited by now: start it again, untouched.
+        '(echo %s> "%s\\owner") || goto ccrelaunch' % (_SWAP_LOCK_OWNER, lock),
         # A backup an earlier update kept (no completion marker) may be the only
         # intact copy: never clear it to make room (assert_no_unresolved_backup
         # refuses before this script is written; this covers a race with it).
@@ -797,35 +799,48 @@ def swap_lock_left_by_us(lock: str) -> bool:
         owner = os.path.join(lock, "owner")
         if held != ["owner"] or _is_link(owner):
             return False
-        with open(owner, encoding="utf-8", errors="replace") as f:
-            return f.read().strip() == _SWAP_LOCK_OWNER
+        with open(owner, "rb") as f:
+            head = f.read(len(_SWAP_LOCK_OWNER) + 8)  # bounded: it may not be ours
+        return head.decode("utf-8", "replace").strip() == _SWAP_LOCK_OWNER
     except OSError:
         return False
 
 
+def _refuse_for_swap_lock(lock: str) -> None:
+    """Raise UpdateError saying what ``<install>.swap`` is: an update helper would
+    find it taken and quietly do nothing. Never removed here: every way of removing
+    it that was tried could race a helper taking it, and two swaps at once can clear
+    the backup. Returns if it was gone by the time it was looked at."""
+    try:
+        stamp = os.path.getmtime(lock)
+    except OSError:
+        stamp = time.time()
+    ours = swap_lock_left_by_us(lock)
+    if not os.path.lexists(lock):
+        return  # its helper just finished
+    if not ours:
+        raise UpdateError("%s is in the way of the update, and it isn't one this app "
+                          "left. Look at what it holds and move it elsewhere, then try "
+                          "again" % lock)
+    if time.time() - stamp < _SWAP_LOCK_STALE_S:
+        raise UpdateError("another update of this app is in progress, or one stopped "
+                          "recently (%s). Try again in a few minutes; after %s it "
+                          "counts as stopped" % (
+                              lock, time.strftime("%H:%M", time.localtime(
+                                  stamp + _SWAP_LOCK_STALE_S))))
+    raise UpdateError("an update that didn't finish left %s. Restart Windows so no "
+                      "update helper can still be running, then delete that folder "
+                      "and try again" % lock)
+
+
 def assert_no_unresolved_backup(install: str) -> None:
-    """Refuse to update while a backup an earlier update kept is still there: the
-    swap clears ``<install>.old`` to make room for the new backup, and one without
-    a completion marker may be the only intact copy of the app."""
+    """Refuse to update while another update's lock is there (_refuse_for_swap_lock),
+    or while a backup an earlier update kept is still there: the swap clears
+    ``<install>.old`` to make room for the new backup, and one without a completion
+    marker may be the only intact copy of the app."""
     lock = install + _SWAP_LOCK_SUFFIX
     if os.path.lexists(lock):
-        # The helper would find it taken and quietly do nothing. Never removed here:
-        # every way of removing it that was tried could race a helper taking it, and
-        # two swaps at once can clear the backup. Saying so is safe.
-        try:
-            age = time.time() - os.path.getmtime(lock)
-        except OSError:
-            age = 0.0
-        if not swap_lock_left_by_us(lock):
-            raise UpdateError("%s is in the way of the update, and it isn't one this "
-                              "app left. Look at what it holds and move it elsewhere, "
-                              "then try again" % lock)
-        if age < _SWAP_LOCK_STALE_S:
-            raise UpdateError("another update of this app is in progress; try again "
-                              "in a few minutes")
-        raise UpdateError("an update that didn't finish left %s. If no other "
-                          "claude-continue window is updating, delete that folder "
-                          "and try again" % lock)
+        _refuse_for_swap_lock(lock)
     old = install + ".old"
     if os.path.isdir(old) and not os.path.isfile(old + _OLD_DONE_SUFFIX):
         raise UpdateError(

@@ -347,6 +347,27 @@ class TestWindowsDirSwapScript(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "nt", "exercises the real Windows swap .cmd via cmd.exe")
 class TestWindowsDirSwapScriptLive(unittest.TestCase):
+    def test_a_refused_note_skips_the_swap_and_relaunches(self):
+        # the generated note line, run by cmd.exe against a note that can't be
+        # written (a folder sits at its path): the swap after it must not run
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "app")
+        lock = install + update._SWAP_LOCK_SUFFIX
+        os.makedirs(os.path.join(lock, "owner"))
+        script = update.windows_dir_swap_script(install, os.path.join(d, "new"), True, pid=1)
+        line = [ln for ln in script.split("\r\n") if ln.startswith("(echo")][0]
+        swapped, relaunched = os.path.join(d, "swapped"), os.path.join(d, "relaunched")
+        sp = os.path.join(d, "t.cmd")
+        with open(sp, "w") as f:
+            f.write("\r\n".join(["@echo off", line, 'echo x> "%s"' % swapped,
+                                  "goto :eof", ":ccrelaunch", 'echo x> "%s"' % relaunched,
+                                  ""]))
+        subprocess.run(["cmd", "/c", sp], cwd=d, timeout=60, capture_output=True)
+        self.assertFalse(os.path.exists(swapped))
+        self.assertTrue(os.path.exists(relaunched))
+
+
     """Run the actual generated .cmd against real temp dirs: the rename path on a free
     install dir, and the in-place fallback on a HELD-open one (a process whose CWD is
     the install dir blocks the rename exactly as an Explorer window or AV scan would).
@@ -486,7 +507,7 @@ class TestWindowsDirSwapScriptLive(unittest.TestCase):
         lines = update.windows_dir_swap_script(r"C:\app", r"C:\new", True, pid=1).split("\r\n")
         note = [i for i, ln in enumerate(lines) if "\\owner\")" in ln and ln.startswith("(echo")]
         self.assertEqual(len(note), 1)
-        self.assertTrue(lines[note[0]].endswith("|| goto ccend"))
+        self.assertTrue(lines[note[0]].endswith("|| goto ccrelaunch"))
         swap = [i for i, ln in enumerate(lines) if ln.startswith('move /Y "C:\\app" ')]
         self.assertTrue(swap and note[0] < swap[0], swap)
 
@@ -872,6 +893,48 @@ class TestUpdateMovesOnlyTheAppsOwnFolder(unittest.TestCase):
             self.assertIn(says, self._refusal(install), name)
             self.assertTrue(os.path.isdir(lock), name)
             self.assertEqual(os.path.exists(os.path.join(lock, "owner")), owner is not None, name)
+
+    def test_a_huge_note_is_not_read_whole(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "app")
+        lock = self._lock_with(install, update._SWAP_LOCK_OWNER + "x" * 100000, 7200)
+        reads = []
+        real_open = open
+
+        def spy(path, *a, **k):
+            f = real_open(path, *a, **k)
+            real_read = f.read
+            f.read = lambda n=-1: reads.append(n) or real_read(n)
+            return f
+
+        with mock.patch("builtins.open", spy):
+            self.assertFalse(update.swap_lock_left_by_us(lock))
+        self.assertTrue(reads and all(0 < n < 100 for n in reads), reads)
+
+    def test_a_lock_gone_while_being_looked_at_lets_the_update_go_on(self):
+        # its helper finished just then: not "a stranger's folder in the way"
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "app")
+        lock = self._lock_with(install, update._SWAP_LOCK_OWNER, 10)
+
+        def finished(path):
+            shutil.rmtree(path)
+            return False
+
+        with mock.patch("claude_continue.update.swap_lock_left_by_us", finished):
+            update.assert_no_unresolved_backup(install)
+        self.assertFalse(os.path.exists(lock))
+
+    def test_in_progress_names_the_lock_and_when_it_counts_as_stopped(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "app")
+        lock = self._lock_with(install, None, 10)
+        said = self._refusal(install)
+        self.assertIn(lock, said)
+        self.assertIn("counts as stopped", said)
 
     def test_a_file_in_the_way_is_not_ours(self):
         d = tempfile.mkdtemp()
