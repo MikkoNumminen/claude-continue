@@ -44,11 +44,18 @@ def fixed_target(
         # Naive wall-clock arithmetic, localized at the end (as the every_hours branch
         # does): local_now carries a FIXED offset, so a replace() on it kept the
         # pre-seam offset and fired an hour off on the day the clocks change.
-        now_naive = local_now.replace(tzinfo=None)
-        target = now_naive.replace(hour=hh, minute=mm, second=0, microsecond=0)
-        if target <= now_naive:
-            target += timedelta(days=1)
-        return target.astimezone()
+        # On the night the clocks go back the hour repeats, and the wall-clock time
+        # names two instants: take the first one still ahead (fold 0 is the earlier).
+        # Compared as instants, so in the second pass through the hour a time that
+        # the naive clock calls "later" but whose first occurrence is gone isn't
+        # answered with a moment that has already passed.
+        day = local_now.replace(tzinfo=None, hour=hh, minute=mm, second=0, microsecond=0)
+        while True:
+            for fold in (0, 1):
+                target = day.replace(fold=fold).astimezone()
+                if target > local_now:
+                    return target
+            day += timedelta(days=1)
 
     if every_hours is not None:
         if every_hours <= 0:

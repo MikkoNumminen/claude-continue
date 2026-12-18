@@ -124,15 +124,16 @@ class TestParseHhmm(unittest.TestCase):
                 schedule.parse_hhmm(bad)
 
 
-def _local_dst_change(year=2026):
-    """A UTC instant where the machine's local offset changes, or None."""
+def _local_dst_change(year=2026, back=False):
+    """A UTC instant where the machine's local offset changes (``back``: where it
+    goes back, so an hour repeats), or None."""
     from datetime import timezone as _tz
     t = datetime(year, 1, 1, tzinfo=_tz.utc)
     prev = t.astimezone().utcoffset()
     while t.year == year:
         t2 = t + timedelta(hours=1)
         off = t2.astimezone().utcoffset()
-        if off != prev:
+        if off != prev and (not back or off < prev):
             return t2
         t, prev = t2, off
     return None
@@ -152,6 +153,26 @@ class TestFixedAtAcrossTheLocalClockChange(unittest.TestCase):
         got = schedule.fixed_target(now, at=at)
         self.assertEqual(got, want)
         self.assertEqual(got.astimezone().strftime("%H:%M"), at)
+
+    def test_in_the_repeated_hour_at_is_the_next_instant_not_a_past_one(self):
+        # Clocks went back at `seam`: the hour before it repeats. A quarter past into
+        # the second pass, the time a quarter later names a past instant (first pass)
+        # and one 15 minutes ahead (second pass).
+        seam = _local_dst_change(back=True)
+        if seam is None:
+            self.skipTest("the local zone has no clock change")
+        now = seam + timedelta(minutes=15)
+        want = seam + timedelta(minutes=30)
+        at = want.astimezone().strftime("%H:%M")
+        self.assertEqual(schedule.fixed_target(now, at=at), want)
+
+    def test_the_first_pass_through_the_repeated_hour_comes_first(self):
+        seam = _local_dst_change(back=True)
+        if seam is None:
+            self.skipTest("the local zone has no clock change")
+        first = seam - timedelta(minutes=30)
+        at = first.astimezone().strftime("%H:%M")
+        self.assertEqual(schedule.fixed_target(seam - timedelta(hours=2), at=at), first)
 
 
 if __name__ == "__main__":
