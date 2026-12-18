@@ -497,6 +497,32 @@ def _assert_swap_safe_path(path: str, label: str) -> None:
 _WIN_EXE_NAME = "claude-continue.exe"
 
 
+def foreign_entries(install_dir: str) -> list:
+    """Names in ``install_dir`` that are not part of the app, sorted.
+
+    Update moves this whole folder aside and drops the backup; Remove deletes it with
+    ``rmdir /S /Q``. Both used to trust that the exe's folder holds nothing else. An
+    exe and ``_internal`` unpacked straight into Downloads, the Desktop or a tools
+    folder took every other file there with them. Raises OSError when the folder
+    can't be listed (treat that as "not ours to touch")."""
+    ours = {_WIN_EXE_NAME.lower(), "_internal", (_WIN_EXE_NAME + _PENDING_SUFFIX).lower()}
+    return sorted(name for name in os.listdir(install_dir) if name.lower() not in ours)
+
+
+def assert_app_only_folder(install_dir: str) -> None:
+    """Raise UpdateError unless ``install_dir`` holds the app and nothing else."""
+    try:
+        extra = foreign_entries(install_dir)
+    except OSError as e:
+        raise UpdateError("couldn't check the app folder %s: %s" % (install_dir, e)) from e
+    if extra:
+        shown = ", ".join(extra[:5]) + (" …" if len(extra) > 5 else "")
+        raise UpdateError(
+            "the app folder %s also holds other files (%s); to keep them safe, this "
+            "won't move or delete that folder — put claude-continue in a folder of its "
+            "own and try again" % (install_dir, shown))
+
+
 def _install_dir() -> str:
     """The directory the one-dir Windows build lives in (the exe's parent).
 
@@ -712,6 +738,7 @@ def _apply_windows_dir(zip_path: str, tmp: str, relaunch: bool, target_version: 
     # Refuse to build a malformed .cmd (which could fail mid-swap) — fail the
     # update cleanly instead, leaving the running app intact.
     _assert_swap_safe_path(install, "the app folder")
+    assert_app_only_folder(install)
     # Extract in-process (stdlib zipfile, no shell-out) so we can validate the tree
     # before touching the install. The release zip wraps a top-level claude-continue/.
     extract_to = os.path.join(tmp, "extracted")

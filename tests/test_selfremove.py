@@ -52,11 +52,55 @@ class TestSelfDeleteScripts(unittest.TestCase):
         # the rmdir of that very directory -> spawn it with cwd=%TEMP%.
         with mock.patch.object(selfremove.osenv, "is_macos", return_value=False), \
              mock.patch.object(selfremove.osenv, "no_window_kwargs", return_value={}), \
+             mock.patch.object(selfremove.update, "assert_app_only_folder"), \
              mock.patch("claude_continue.selfremove.subprocess.Popen") as popen:
             selfremove._spawn_self_delete(r"C:\app")
         argv, kwargs = popen.call_args
         self.assertEqual(argv[0][:2], ["cmd", "/c"])
         self.assertEqual(kwargs.get("cwd"), tempfile.gettempdir())
+
+
+class TestOnlyTheAppsOwnFolderIsDeleted(unittest.TestCase):
+    """The helper runs rmdir /S /Q on the exe's folder. An exe unpacked into
+    Downloads or the Desktop took every other file there with it."""
+
+    def _folder(self, *extra):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        open(os.path.join(d, "claude-continue.exe"), "w").close()
+        os.mkdir(os.path.join(d, "_internal"))
+        for name in extra:
+            open(os.path.join(d, name), "w").close()
+        return d
+
+    def _spawn(self, folder):
+        with mock.patch.object(selfremove.osenv, "is_macos", return_value=False), \
+             mock.patch.object(selfremove.osenv, "no_window_kwargs", return_value={}), \
+             mock.patch("claude_continue.selfremove.subprocess.Popen") as popen:
+            selfremove._spawn_self_delete(folder)
+        return popen
+
+    def test_a_folder_shared_with_other_files_is_refused(self):
+        folder = self._folder("notes.txt")
+        with self.assertRaises(selfremove.update.UpdateError) as caught:
+            self._spawn(folder)
+        self.assertIn("notes.txt", str(caught.exception))
+
+    def test_the_apps_own_folder_is_scheduled(self):
+        self.assertTrue(self._spawn(self._folder()).called)
+
+    def test_remove_reports_the_bundle_as_not_scheduled(self):
+        folder = self._folder("notes.txt")
+        with mock.patch("claude_continue.winshortcut.unregister"), \
+             mock.patch.object(selfremove.scheduler, "uninstall", return_value=True), \
+             mock.patch.object(selfremove, "leftover_paths", return_value=[]), \
+             mock.patch.object(selfremove, "removal_target", return_value=folder), \
+             mock.patch.object(selfremove.osenv, "is_macos", return_value=False), \
+             mock.patch("claude_continue.selfremove.subprocess.Popen") as popen:
+            summary = selfremove.remove(purge_config=False)
+        self.assertFalse(summary["bundle_scheduled"])
+        popen.assert_not_called()
+        self.assertTrue(os.path.exists(os.path.join(folder, "notes.txt")))
 
 
 class TestRemovalTarget(unittest.TestCase):

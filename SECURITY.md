@@ -47,9 +47,11 @@ install folder. Only Authenticode signing (Windows) + Developer-ID notarization
 **Remove app… / `uninstall --app`** deletes your config, logs, and the app
 itself (via a detached helper that waits for the process to exit). The deletion
 target is derived from `sys.executable` — the macOS `.app` bundle, or the Windows
-one-dir install **folder** (the exe's parent); it is never a shallow/`/`-style
-path, and a `%`-bearing (cmd-unsafe) path is refused rather than scripted. A
-failed self-delete is surfaced, not hidden.
+one-dir install **folder** (the exe's parent). On Windows that folder is deleted
+— and, by Update, moved aside — only when it holds the app and nothing else
+(`claude-continue.exe`, `_internal\`, the update stamp); a folder shared with
+other files is refused, and so is a `%`-bearing (cmd-unsafe) path. A failed
+self-delete is surfaced, not hidden.
 
 ## Supported versions
 

@@ -650,6 +650,7 @@ class TestPrivateHelperScripts(unittest.TestCase):
         from claude_continue import selfremove
         with mock.patch.object(selfremove.osenv, "is_macos", return_value=False), \
              mock.patch.object(selfremove.osenv, "no_window_kwargs", return_value={}), \
+             mock.patch.object(update, "assert_app_only_folder"), \
              mock.patch("claude_continue.selfremove.subprocess.Popen") as popen:
             selfremove._spawn_self_delete(r"C:\app")
             selfremove._spawn_self_delete(r"C:\app")
@@ -671,6 +672,33 @@ class TestPrivateHelperScripts(unittest.TestCase):
              mock.patch("claude_continue.update.osenv.detect", return_value="windows"):
             update.cleanup_stale_update()
         self.assertFalse(os.path.exists(helper))
+
+
+class TestUpdateMovesOnlyTheAppsOwnFolder(unittest.TestCase):
+    def test_foreign_entries_names_what_is_not_ours(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        for name in ("claude-continue.exe", "claude-continue.exe" + update._PENDING_SUFFIX,
+                     "report.docx"):
+            open(os.path.join(d, name), "w").close()
+        os.mkdir(os.path.join(d, "_internal"))
+        os.mkdir(os.path.join(d, "photos"))
+        self.assertEqual(update.foreign_entries(d), ["photos", "report.docx"])
+
+    def test_apply_refuses_before_touching_a_shared_folder(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "Downloads")
+        os.makedirs(os.path.join(install, "_internal"))
+        exe = os.path.join(install, "claude-continue.exe")
+        open(exe, "w").close()
+        open(os.path.join(install, "tax-return.pdf"), "w").close()
+        with mock.patch("claude_continue.update.sys.executable", exe), \
+             mock.patch("claude_continue.update.subprocess.Popen") as popen:
+            with self.assertRaises(update.UpdateError) as caught:
+                update._apply_windows_dir(os.path.join(d, "none.zip"), d, True, "9.9.9")
+        self.assertIn("tax-return.pdf", str(caught.exception))
+        popen.assert_not_called()
 
 
 class TestCleanupStaleUpdate(unittest.TestCase):

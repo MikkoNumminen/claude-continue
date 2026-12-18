@@ -105,6 +105,8 @@ def _spawn_self_delete(target: str) -> None:
         # in a Windows path but would corrupt the emitted .cmd. Refuse rather than
         # spawn a malformed helper that could `del` an unintended path.
         update._assert_swap_safe_path(target, "the bundle path")
+        # The helper runs rmdir /S /Q on the whole folder: only if it is the app's own.
+        update.assert_app_only_folder(target)
         script = windows_self_delete_script(target, pid=os.getpid())
         path = update.private_script_path("claude-continue-remove.cmd")
         # newline="" so \r\n isn't doubled; CREATE_NO_WINDOW (not DETACHED) so the
