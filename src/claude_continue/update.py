@@ -665,8 +665,12 @@ def windows_dir_swap_script(install_dir: str, new_tree: str, relaunch: bool, *,
         # updating) would clear the backup the first had just made. mkdir is atomic;
         # the folder is removed at :ccend by the helper that made it. The owner note
         # inside lets a later Update click (assert_no_unresolved_backup) tell one a
-        # killed helper left from a stranger's folder.
-        'mkdir "%s" >NUL 2>&1 || goto ccend' % lock,
+        # killed helper left from a stranger's folder. When it can't be made and isn't
+        # there (the folder beside the install refuses writes), no update is under way:
+        # start the app again, untouched, rather than leave it closed. When it is
+        # there, another helper may be swapping: starting the app could hold its files.
+        'mkdir "%s" >NUL 2>&1 || if exist "%s\\" (goto ccend) else (goto ccrelaunch)'
+        % (lock, lock),
         "set _cclock=1",
         # A folder next to the install that refuses a small file (disk full, an
         # antivirus hold, a locked-down ACL) would fail the swap partway, so don't
@@ -784,6 +788,9 @@ _OLD_TOLD_SUFFIX = ".told"  # the "kept the backup" warning was shown
 # <install>.swap: a folder a swap helper holds while it works (see the script).
 _SWAP_LOCK_SUFFIX = ".swap"
 _SWAP_LOCK_STALE_S = 3600
+# How far ahead of now a lock's date may be and still be a fresh one (coarse file
+# times, a share's clock); further ahead, it is a leftover dated wrong.
+_LOCK_CLOCK_SKEW_S = 300
 _SWAP_LOCK_OWNER = "claude-continue update"
 
 
@@ -827,7 +834,7 @@ def _refuse_for_swap_lock(lock: str) -> None:
     now = time.time()
     # A lock dated in the future (a clock that was ahead, copied timestamps) would
     # read as in progress until that date: treat it as one that didn't finish.
-    if stamp <= now + 300 and now - stamp < _SWAP_LOCK_STALE_S:
+    if stamp <= now + _LOCK_CLOCK_SKEW_S and now - stamp < _SWAP_LOCK_STALE_S:
         try:
             when = "after %s" % time.strftime(
                 "%H:%M", time.localtime(stamp + _SWAP_LOCK_STALE_S))

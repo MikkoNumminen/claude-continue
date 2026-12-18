@@ -352,6 +352,34 @@ class TestWindowsDirSwapScriptLive(unittest.TestCase):
     the install dir blocks the rename exactly as an Explorer window or AV scan would).
     Validates the swap end-to-end, not just the script text."""
 
+    def test_a_lock_that_cant_be_made_relaunches_one_held_does_not(self):
+        # The generated mkdir line, run by cmd.exe: a lock that can't be made because
+        # its folder refuses it starts the app again; one another helper holds doesn't.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        for case in ("refused", "held"):
+            base = os.path.join(d, case)
+            os.makedirs(base)
+            if case == "refused":
+                open(os.path.join(base, "parent"), "w").close()  # a file, not a folder
+                install = os.path.join(base, "parent", "app")
+            else:
+                install = os.path.join(base, "app")
+                os.makedirs(install + update._SWAP_LOCK_SUFFIX)
+            script = update.windows_dir_swap_script(install, os.path.join(d, "new"), True,
+                                                    pid=1)
+            line = [ln for ln in script.split("\r\n") if ln.startswith("mkdir")][0]
+            ended, relaunched = os.path.join(base, "ended"), os.path.join(base, "relaunched")
+            sp = os.path.join(base, "t.cmd")
+            with open(sp, "w") as f:
+                f.write("\r\n".join(["@echo off", line, "goto :eof",
+                                      ":ccend", 'echo x> "%s"' % ended, "goto :eof",
+                                      ":ccrelaunch", 'echo x> "%s"' % relaunched, ""]))
+            subprocess.run(["cmd", "/c", sp], cwd=base, timeout=60, stdin=subprocess.DEVNULL,
+                           capture_output=True)
+            self.assertEqual((os.path.exists(relaunched), os.path.exists(ended)),
+                             (case == "refused", case == "held"), case)
+
     def test_a_refused_note_skips_the_swap_and_relaunches(self):
         # The real script, with two lines swapped out: its mkdir (the lock is made
         # beforehand, with a folder where the note goes, so the note can't be written)
@@ -954,6 +982,15 @@ class TestUpdateMovesOnlyTheAppsOwnFolder(unittest.TestCase):
         lock = self._lock_with(os.path.join(d, "app"),
                                update._SWAP_LOCK_OWNER + " " * 8 + "my notes", 7200)
         self.assertFalse(update.swap_lock_left_by_us(lock))
+
+    def test_a_lock_dated_a_little_ahead_is_still_in_progress(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        near, far = os.path.join(d, "near"), os.path.join(d, "far")
+        self._lock_with(near, None, -60)
+        self._lock_with(far, None, -(update._LOCK_CLOCK_SKEW_S + 100))
+        self.assertIn("in progress", self._refusal(near))
+        self.assertIn("didn't finish", self._refusal(far))
 
     def test_a_lock_dated_in_the_future_is_one_that_did_not_finish(self):
         # it would otherwise read as in progress until that date
