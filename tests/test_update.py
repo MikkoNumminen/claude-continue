@@ -347,31 +347,39 @@ class TestWindowsDirSwapScript(unittest.TestCase):
 
 @unittest.skipUnless(os.name == "nt", "exercises the real Windows swap .cmd via cmd.exe")
 class TestWindowsDirSwapScriptLive(unittest.TestCase):
-    def test_a_refused_note_skips_the_swap_and_relaunches(self):
-        # the generated note line, run by cmd.exe against a note that can't be
-        # written (a folder sits at its path): the swap after it must not run
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d, True)
-        install = os.path.join(d, "app")
-        lock = install + update._SWAP_LOCK_SUFFIX
-        os.makedirs(os.path.join(lock, "owner"))
-        script = update.windows_dir_swap_script(install, os.path.join(d, "new"), True, pid=1)
-        line = [ln for ln in script.split("\r\n") if ln.startswith("(echo")][0]
-        swapped, relaunched = os.path.join(d, "swapped"), os.path.join(d, "relaunched")
-        sp = os.path.join(d, "t.cmd")
-        with open(sp, "w") as f:
-            f.write("\r\n".join(["@echo off", line, 'echo x> "%s"' % swapped,
-                                  "goto :eof", ":ccrelaunch", 'echo x> "%s"' % relaunched,
-                                  ""]))
-        subprocess.run(["cmd", "/c", sp], cwd=d, timeout=60, capture_output=True)
-        self.assertFalse(os.path.exists(swapped))
-        self.assertTrue(os.path.exists(relaunched))
-
-
     """Run the actual generated .cmd against real temp dirs: the rename path on a free
     install dir, and the in-place fallback on a HELD-open one (a process whose CWD is
     the install dir blocks the rename exactly as an Explorer window or AV scan would).
     Validates the swap end-to-end, not just the script text."""
+
+    def test_a_refused_note_skips_the_swap_and_relaunches(self):
+        # The real script, with two lines swapped out: its mkdir (the lock is made
+        # beforehand, with a folder where the note goes, so the note can't be written)
+        # and the relaunch's `start` (writes a marker instead of running anything).
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install, new = self._make_trees(d)
+        lock = install + update._SWAP_LOCK_SUFFIX
+        os.makedirs(os.path.join(lock, "owner"))
+        relaunched = os.path.join(d, "relaunched")
+        script = update.windows_dir_swap_script(install, new, relaunch=True, pid=999999,
+                                                wait_s=5)
+        lines = script.split("\r\n")
+        made = [k for k, ln in enumerate(lines) if ln.startswith('mkdir "%s"' % lock)]
+        start = [k for k, ln in enumerate(lines) if ln.startswith("if exist") and "start" in ln]
+        self.assertEqual((len(made), len(start)), (1, 1))
+        lines[made[0]] = "rem lock made by the test"
+        lines[start[0]] = 'echo x> "%s"' % relaunched
+        sp = os.path.join(d, "swap.cmd")
+        with open(sp, "w", newline="") as f:
+            f.write("\r\n".join(lines))
+        # stdin closed: the script's `del` of the note asks "Are you sure?" when a
+        # folder sits there, and would otherwise wait on whatever stdin the suite has
+        subprocess.run(["cmd", "/c", sp], cwd=d, timeout=90, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.assertTrue(os.path.exists(relaunched))
+        self.assertEqual(self._read(install, "claude-continue.exe"), "OLD")
+        self.assertFalse(os.path.exists(install + ".old"))
 
     def _make_trees(self, d):
         install = os.path.join(d, "app")
@@ -934,7 +942,25 @@ class TestUpdateMovesOnlyTheAppsOwnFolder(unittest.TestCase):
         lock = self._lock_with(install, None, 10)
         said = self._refusal(install)
         self.assertIn(lock, said)
-        self.assertIn("counts as stopped", said)
+        stale_at = os.path.getmtime(lock) + update._SWAP_LOCK_STALE_S
+        self.assertIn("after %s it counts as stopped"
+                      % time.strftime("%H:%M", time.localtime(stale_at)), said)
+
+    def test_a_note_that_only_starts_like_ours_is_not_ours(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        lock = self._lock_with(os.path.join(d, "app"),
+                               update._SWAP_LOCK_OWNER + " " * 8 + "my notes", 7200)
+        self.assertFalse(update.swap_lock_left_by_us(lock))
+
+    def test_a_lock_dated_out_of_range_still_gets_a_message(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "app")
+        self._lock_with(install, None, 10)
+        with mock.patch("claude_continue.update.time.localtime",
+                        side_effect=OverflowError("out of range")):
+            self.assertIn("an hour after it was made", self._refusal(install))
 
     def test_a_file_in_the_way_is_not_ours(self):
         d = tempfile.mkdtemp()
@@ -1077,6 +1103,7 @@ class TestCleanupStaleUpdate(unittest.TestCase):
             warn = update.cleanup_stale_update()
         self.assertIsNotNone(warn)
         self.assertIn("9.9.9", warn)
+        self.assertIn("can be written to", warn)  # a retry alone may keep failing
         self.assertFalse(os.path.exists(pending))  # cleared so it warns at most once
 
     def test_pending_stamp_silent_when_version_advanced(self):

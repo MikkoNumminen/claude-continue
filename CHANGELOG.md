@@ -38,7 +38,7 @@ built as separate commits the owner may leave out.
   stopped mid-way is never removed by the app; Update says what it is and what to do.
 - **Remove also deletes the watch lock's guard file and the update's notes**, and only
   when each is a plain file.
-- **`doctor` counts the windows SendKeys will count**, reading titles as UTF-8, so it
+- *(decision)* **`doctor` counts the windows SendKeys will count**, reading titles as UTF-8, so it
   no longer says OK for a target two windows match.
 - *(decision)* **Resume mode reads the transcripts when ccusage sees no window**, so a
   watch started after the floored estimate expired still resumes parked sessions.

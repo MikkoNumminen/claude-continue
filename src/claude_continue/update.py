@@ -799,9 +799,11 @@ def swap_lock_left_by_us(lock: str) -> bool:
         owner = os.path.join(lock, "owner")
         if held != ["owner"] or _is_link(owner):
             return False
+        limit = len(_SWAP_LOCK_OWNER) + 8  # ours is the marker and a line end
         with open(owner, "rb") as f:
-            head = f.read(len(_SWAP_LOCK_OWNER) + 8)  # bounded: it may not be ours
-        return head.decode("utf-8", "replace").strip() == _SWAP_LOCK_OWNER
+            head = f.read(limit + 1)  # bounded: it may not be ours
+        return (len(head) <= limit
+                and head.decode("utf-8", "replace").strip() == _SWAP_LOCK_OWNER)
     except OSError:
         return False
 
@@ -823,11 +825,14 @@ def _refuse_for_swap_lock(lock: str) -> None:
                           "left. Look at what it holds and move it elsewhere, then try "
                           "again" % lock)
     if time.time() - stamp < _SWAP_LOCK_STALE_S:
+        try:
+            when = "after %s" % time.strftime(
+                "%H:%M", time.localtime(stamp + _SWAP_LOCK_STALE_S))
+        except (OSError, OverflowError, ValueError):
+            when = "an hour after it was made"
         raise UpdateError("another update of this app is in progress, or one stopped "
-                          "recently (%s). Try again in a few minutes; after %s it "
-                          "counts as stopped" % (
-                              lock, time.strftime("%H:%M", time.localtime(
-                                  stamp + _SWAP_LOCK_STALE_S))))
+                          "recently (%s). Try again in a few minutes; %s it counts as "
+                          "stopped" % (lock, when))
     raise UpdateError("an update that didn't finish left %s. Restart Windows so no "
                       "update helper can still be running, then delete that folder "
                       "and try again" % lock)
@@ -960,7 +965,9 @@ def cleanup_stale_update() -> str | None:
                 failed = "the last update to %s didn't complete" % want
                 # Together with the kept-backup note, which is shown only once: one
                 # replacing the other lost the way back.
-                warning = (failed + "; " + warning) if warning else failed + " — try Update again"
+                warning = ((failed + "; " + warning) if warning else failed
+                           + " — try Update again. If it keeps failing, check that the "
+                           "folder %s is in can be written to" % os.path.dirname(install))
     except OSError:
         pass
     # reap leaked temp dirs from apply_update's mkdtemp(prefix="cc-update-"), but ONLY
