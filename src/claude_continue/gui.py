@@ -1103,7 +1103,9 @@ def take_resume_note(path, *, now: float, version: str, fingerprint: str):
 
     if not isinstance(note, dict):
         return None
-    written, clock, offset = note.get("written"), note.get("clock"), note.get("offset")
+    written: Any = note.get("written")
+    offset: Any = note.get("offset")
+    clock: Any = note.get("clock")
     if not (note.get("version") == _plain_version(version)
             and note.get("fingerprint") == fingerprint
             and isinstance(note.get("quota"), bool)
