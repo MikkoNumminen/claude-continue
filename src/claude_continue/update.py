@@ -668,7 +668,8 @@ def windows_dir_swap_script(install_dir: str, new_tree: str, relaunch: bool, *,
         # killed helper left from a stranger's folder.
         'mkdir "%s" >NUL 2>&1 || goto ccend' % lock,
         "set _cclock=1",
-        'echo %s> "%s\\owner"' % (_SWAP_LOCK_OWNER, lock),
+        # no note, no swap: a lock with no note would read as a stranger's
+        '(echo %s> "%s\\owner") || goto ccend' % (_SWAP_LOCK_OWNER, lock),
         # A backup an earlier update kept (no completion marker) may be the only
         # intact copy: never clear it to make room (assert_no_unresolved_backup
         # refuses before this script is written; this covers a race with it).

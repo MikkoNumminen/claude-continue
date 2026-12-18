@@ -482,6 +482,14 @@ class TestWindowsDirSwapScriptLive(unittest.TestCase):
         self.assertTrue(os.path.isdir(lock))
         self.assertEqual(self._read(install, "claude-continue.exe"), "OLD")
 
+    def test_the_swap_stops_if_its_note_cant_be_written(self):
+        lines = update.windows_dir_swap_script(r"C:\app", r"C:\new", True, pid=1).split("\r\n")
+        note = [i for i, ln in enumerate(lines) if "\\owner\")" in ln and ln.startswith("(echo")]
+        self.assertEqual(len(note), 1)
+        self.assertTrue(lines[note[0]].endswith("|| goto ccend"))
+        swap = [i for i, ln in enumerate(lines) if ln.startswith('move /Y "C:\\app" ')]
+        self.assertTrue(swap and note[0] < swap[0], swap)
+
     def test_a_swap_removes_its_own_lock(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
