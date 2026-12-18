@@ -1366,6 +1366,24 @@ class TestATypedTimeWithSessionsParked(unittest.TestCase):
                                 fire_clock=(local.hour, local.minute), fire_at=typed_at)
         self.assertEqual(plan.target, typed_at)
 
+    def test_a_sessions_fire_raised_to_the_typed_time_is_marked_as_it(self):
+        # no window, a session parked: its fire is raised to the typed 07:00, and the
+        # armed record must say it is the typed time's (only it labels it so)
+        fc, fired, logger = FakeClock(utc(2026, 6, 14, 6)), [], mock.Mock()
+        typed_at = utc(2026, 6, 14, 7)
+        local = typed_at.astimezone()
+        with mock.patch("claude_continue.osenv.detect", return_value="windows"):
+            watch.run(cfg(keystroke_all=True, require_limit=True), logger=logger,
+                      clock=fc.now, sleep=fc.sleep, get_block=lambda t: None,
+                      perform=lambda c, dry_run=False: fired.append(fc.now()) or ["s"],
+                      snapshot=lambda: action_mod.Snapshot(known=True, ready=0 if fired else 1),
+                      stop=lambda: fc.now() >= utc(2026, 6, 14, 7, 30), use_lock=False,
+                      fire_clock=(local.hour, local.minute), fire_at=typed_at)
+        armed = [c.kwargs["extra"] for c in logger.info.call_args_list
+                 if "cc_fire_at" in (c.kwargs.get("extra") or {})]
+        self.assertEqual(fired[:1], [typed_at])
+        self.assertEqual(armed[0], {"cc_fire_at": typed_at, "cc_typed_fire": True})
+
     def test_a_stop_before_the_typed_time_keeps_it(self):
         # Stopped at 07:00: the typed 08:00 hasn't been used, so it isn't reported as
         # settled (the window would drop it, and a restart would continue at once).
