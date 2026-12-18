@@ -494,7 +494,8 @@ def limit_mode_hint(require_limit: bool, text: str = "continue",
     """
     text = short_message(text, _MAX_PROMPT_CHARS)  # a whole prompt is a valid setting
     if exec_cmd:  # exec runs before any gate (action.perform)
-        hint = "changes nothing that is sent: your settings run a command at each reset."
+        hint = ("changes nothing that is sent: your settings run a command at each "
+                "reset, and again if no new usage window shows.")
     elif require_limit:
         hint = ("“%s” goes out only while a session Claude has cut off is waiting; "
                 "which sessions get it depends on the mode%s."
@@ -1126,7 +1127,8 @@ def gate_explanation(cfg) -> str:
     (``cfg``). Pure."""
     if cfg.exec_cmd:
         return ("Only continue sessions that hit the limit: changes nothing that is "
-                "sent here. Your settings name a command (exec) that runs at each reset "
+                "sent here. Your settings name a command (exec) that runs at each reset, "
+                "and again (up to the retry limit) when no new usage window shows, "
                 "without any check of the limits; what it does, typing into a terminal "
                 "included, is up to that command.")
     return ("Only continue sessions that hit the limit: when on, "
@@ -1134,8 +1136,8 @@ def gate_explanation(cfg) -> str:
             + gate_detail(cfg)
             + "A session counts as cut off by Claude's last reply or error in its "
               "transcript, so one resumed by hand reads as cut off until Claude "
-              "answers, and a session or weekly limit whose reset time can't be read "
-              "counts as reset (a model's cap never does). When off, " + limit_mode_hint(False, cfg.text))
+              "answers, and a limit whose reset time can't be read counts as reset, "
+              "unless it is a model's cap. When off, " + limit_mode_hint(False, cfg.text))
 
 
 def help_text_height(lines: int, screen_h: int, line_h: int, reserve: int):
@@ -1148,19 +1150,38 @@ def help_text_height(lines: int, screen_h: int, line_h: int, reserve: int):
 
 def wrapped_lines(text: str, width: int, measure) -> int:
     """How many lines ``text`` takes wrapped at word breaks into ``width`` (as
-    ``measure`` sizes a string; a blank line counts as one). Pure: Tk's own count of
-    display lines needs the widget on screen, and the window must be sized first."""
+    ``measure`` sizes a string; a blank line counts as one), the way Tk's word wrap
+    does: a word with another after it stays on a line only if its space leaves a
+    pixel free (one ending on the edge moves down), and a word wider than the line
+    is broken across lines. Pure: Tk's own count of display lines needs the widget
+    on screen, and the window must be sized first."""
+    width = max(1, width)
     total = 0
     for para in text.split("\n"):
+        words = para.split(" ")
         line, count = "", 1
-        for word in para.split(" "):
+        for i, word in enumerate(words):
+            last = i == len(words) - 1
             candidate = word if not line else line + " " + word
-            if line and measure(candidate) > width:
+            fits = measure(candidate) <= width if last else measure(candidate) < width
+            if line and not fits:
                 count, line = count + 1, word
             else:
                 line = candidate
+            wide = measure(word)
+            if wide > width:  # broken between characters: the extra lines it fills
+                # (its last piece is taken as a full line: the next word starts a new
+                # one, which may count a row more than Tk needs, never one less)
+                count += -(-wide // width) - 1
         total += count
     return total
+
+
+def help_window_x(root_x: int, req_width: int, area) -> int:
+    """The help window's left edge: beside the main window, kept inside the work
+    area ``area`` (left, top, right, bottom) on both sides, so its scroll bar isn't
+    off the right edge when the main window sits there. Pure."""
+    return max(area[0], min(root_x, area[2] - req_width))
 
 
 def gate_detail(cfg) -> str:
@@ -2191,22 +2212,37 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                        highlightthickness=px(2), highlightcolor=palette["text"],
                        highlightbackground=palette["bg"])
         text.insert("1.0", how_it_works(app_cfg, limit_state["on"]))
+        text.mark_set("insert", "1.0")  # the view starts at the top, not the end
         text.config(state="disabled")  # read-only; PageUp/PageDown and arrows scroll it
         text.pack(side="left", fill="both", expand=True)
+
+        def scroll(lines):
+            text.yview_scroll(lines, "units")
+            return "break"  # a line at a time, not a hidden caret jumping
+
+        def back_to_close(_e=None):
+            close.focus_set()
+            return "break"  # Text's class binding swallows Shift-Tab
+
+        text.bind("<Up>", lambda _e: scroll(-1))
+        text.bind("<Down>", lambda _e: scroll(1))
+        text.bind("<Shift-Tab>", back_to_close)
         # Sized to the work area (as the main window is), and placed at its top, so
         # Close never sits under the task bar or below the screen
         area = work_area((root.winfo_x(), root.winfo_y()), _BASE_SIZE[0])
         lines = wrapped_lines(how_it_works(app_cfg, limit_state["on"]),
                               int(text.cget("width")) * body_font.measure("0"),
                               body_font.measure)
-        rows, scrolls = help_text_height(lines, area[3] - area[1],
+        rows, scrolls = help_text_height(lines + 1, area[3] - area[1],  # a spare row
                                          body_font.metrics("linespace"), px(200))
         text.config(height=rows)
-        win.geometry("+%d+%d" % (max(area[0], root.winfo_x()), area[1]))
         if scrolls:
             bar = ttk.Scrollbar(frame, orient="vertical", command=text.yview)
             bar.pack(side="right", fill="y")
             text.config(yscrollcommand=bar.set)
+        win.update_idletasks()  # its width, scroll bar included, before placing it
+        win.geometry("+%d+%d" % (help_window_x(root.winfo_x(), win.winfo_reqwidth(), area),
+                                 area[1]))
         win.bind("<Escape>", lambda _e: win.destroy())
         close.focus_set()
 

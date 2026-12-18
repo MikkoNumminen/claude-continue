@@ -49,6 +49,7 @@ from claude_continue.gui import (
     settled_field_text,
     dropped_field_text,
     help_text_height,
+    help_window_x,
     wrapped_lines,
     timing_explanation,
     recheck_field,
@@ -1148,8 +1149,8 @@ class TestLimitModeSwitch(unittest.TestCase):
             self.assertIn("recorded for its working folder", text)
             self.assertIn("give the same transcript folder name", text)
             self.assertIn("resumed by hand reads as cut off", text)
-            self.assertIn("reset time can't be read counts as reset (a model's cap never "
-                          "does)", text)
+            self.assertIn("reset time can't be read counts as reset, unless it is a model's "
+                          "cap", text)
             # tmux runs first, with the gate for any session (action._resume)
             self.assertIn("can't tell sessions apart",
                           how_it_works(Config(keystroke_all=True, tmux=True), True))
@@ -1167,10 +1168,12 @@ class TestLimitModeSwitch(unittest.TestCase):
         text = how_it_works(Config(exec_cmd="x"), True)
         self.assertNotIn("tell sessions apart", text)
         self.assertIn("changes nothing that is sent here", text)
+        self.assertIn("again (up to the retry limit) when no new usage window shows", text)
         # the switch's tooltip says the same, not a gate that isn't asked
         for on in (True, False):
             tip = limit_mode_hint(on, exec_cmd="x")
             self.assertIn("changes nothing that is sent", tip)
+            self.assertIn("again if no new usage window shows", tip)
             self.assertNotIn("session", tip)
         self.assertIn("up to that command", text)  # it may type into a terminal itself
         self.assertNotIn("types into no terminal", text.split("\n\n")[1])
@@ -1615,9 +1618,29 @@ class TestUpdateWaitsForTheWatch(unittest.TestCase):
 
 class TestWrappedLines(unittest.TestCase):
     def test_words_wrap_at_the_width_and_blank_lines_count(self):
-        self.assertEqual(wrapped_lines("aaa bbb ccc", 7, len), 2)  # "aaa bbb" / "ccc"
+        self.assertEqual(wrapped_lines("aaa bbb ccc", 8, len), 2)  # "aaa bbb" / "ccc"
         self.assertEqual(wrapped_lines("aaa\n\nbbb", 7, len), 3)
-        self.assertEqual(wrapped_lines("averylongword", 4, len), 1)  # never split
+
+    def test_a_word_ending_on_the_edge_moves_down_as_in_tk(self):
+        # Tk keeps a word with another after it only if a pixel is left after its
+        # space: counted as fitting, the help was a row short and hid its last line
+        self.assertEqual(wrapped_lines("aaa bbb ccc ddd", 7, len), 3)  # aaa/bbb/ccc ddd
+        self.assertEqual(wrapped_lines("aaa bbb", 7, len), 1)  # the last word may touch
+
+    def test_a_word_wider_than_the_line_fills_more_lines(self):
+        # a long unspaced prompt (a URL) wraps between characters in Tk
+        self.assertEqual(wrapped_lines("averylongword", 4, len), 4)
+        self.assertEqual(wrapped_lines("go averylongword now", 4, len), 6)
+
+
+class TestHelpWindowX(unittest.TestCase):
+    def test_kept_inside_the_work_area_on_both_sides(self):
+        area = (0, 0, 1920, 1040)
+        self.assertEqual(help_window_x(100, 520, area), 100)
+        # main window at the right edge: the help ran off the screen
+        self.assertEqual(help_window_x(1700, 520, area), 1400)
+        self.assertEqual(help_window_x(-50, 520, area), 0)
+        self.assertEqual(help_window_x(-1900, 520, (-1920, 0, 0, 1040)), -1900)
 
 
 class TestHelpTextHeight(unittest.TestCase):
