@@ -1000,9 +1000,10 @@ def reset_commit_state(raw_reset, text: str, current_offset: int, current_clock=
     return (offset, None, None)
 
 
-# With no estimate a typed time means its nearest occurrence. One that came up to
-# twelve hours ago has passed ("That time has passed"); it is never read as the same
-# time tomorrow, which the field couldn't show and the sessions would wait a day for.
+# With no estimate a typed time means its nearest occurrence. One that came less than
+# twelve hours ago, on the clock, has passed ("That time has passed"); it is never
+# read as the same time tomorrow, which the field couldn't show and the sessions
+# would wait a day for.
 _TYPED_NEAREST = timedelta(hours=12)
 
 
@@ -1016,17 +1017,26 @@ def typed_instant(clock, old_clock, old_at, now: datetime):
     return schedule.next_clock(now, clock[0], clock[1])
 
 
-def commit_typed(clock, old_clock, old_at, now: datetime):
-    """``(clock, clock_at, error)`` for a typed time read with no estimate: the
-    pending time, the instant it names, and ``HINT_PAST_TIME`` (with nothing pending)
-    when that instant has passed or is its nearest occurrence's tomorrow, i.e. the
-    time came less than twelve hours ago. Pure."""
+def commit_typed(offset, clock, old_clock, old_at, now: datetime):
+    """``(offset, clock, clock_at, error)`` for a typed time read with no estimate:
+    the correction, the pending time, the instant it names, and ``HINT_PAST_TIME``
+    when that instant has passed or the time came less than twelve hours ago by the
+    clock (its next occurrence more than twelve hours of clock time ahead).
+
+    Refused like every other refusal: a newly typed time that has passed leaves the
+    pending time and the correction as they were (a half-typed 10:3 on the way to
+    another time mustn't wipe a good 11:00). Only the pending time's own instant
+    passing drops it, and its correction with it, as the loop drops it then. Pure."""
     at = typed_instant(clock, old_clock, old_at, now)
     if at is None:
-        return (None, None, None)
-    if at <= now or at - now > _TYPED_NEAREST:
-        return (None, None, HINT_PAST_TIME)
-    return (clock, at, None)
+        return (offset, None, None, None)
+    ahead = (at.astimezone().replace(tzinfo=None)
+             - now.astimezone().replace(tzinfo=None))
+    if at <= now or ahead > _TYPED_NEAREST:
+        if clock == old_clock:
+            return (0, None, None, HINT_PAST_TIME)
+        return (offset, old_clock, old_at, HINT_PAST_TIME)
+    return (offset, clock, at, None)
 
 
 def typed_time_fate(bad: bool, clock, clock_at, now: datetime, *, focused: bool) -> str:
@@ -1987,10 +1997,9 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                                                   now=datetime.now(timezone.utc),
                                                   in_force=override["entered"])
         if error is None and clock is not None:
-            clock, override["clock_at"], error = commit_typed(
-                clock, override["clock"], override["clock_at"], datetime.now(timezone.utc))
-            if error is not None:
-                offset = 0  # nothing pending: a time that has passed
+            offset, clock, override["clock_at"], error = commit_typed(
+                offset, clock, override["clock"], override["clock_at"],
+                datetime.now(timezone.utc))
         elif error is None:
             override["clock_at"] = None
         override["offset"], override["clock"] = offset, clock
