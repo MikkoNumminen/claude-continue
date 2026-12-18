@@ -415,9 +415,11 @@ class TestWindowTitles(unittest.TestCase):
         self.assertTrue(winterm.window_match("windows terminal", ["Windows Terminal - claude"]))
         self.assertTrue(winterm.window_match("WT", ["wt: a job"]))
 
-    def test_match_is_prefix_not_substring(self):
-        # AppActivate matches the START of a title, not a mid-string occurrence.
-        self.assertFalse(winterm.window_match("Terminal", ["Windows Terminal"]))
+    def test_match_is_prefix_or_suffix_not_substring(self):
+        # AppActivate tries an exact title, then one that starts with the text, then
+        # one that ends with it (WScript.Shell docs) — never a mid-string occurrence.
+        self.assertTrue(winterm.window_match("Terminal", ["Windows Terminal"]))
+        self.assertFalse(winterm.window_match("Term", ["Windows Terminal"]))
 
     def test_match_empty_target_is_false(self):
         self.assertFalse(winterm.window_match("", ["anything"]))
@@ -554,6 +556,26 @@ class TestContinueInstances(unittest.TestCase):
             "continue", instances=[("claude", "1", "D:\\koodaamista\\HRManager\\")],
             inject=lambda pid, keys: None, is_alive=self._ALIVE)
         self.assertIn("HRManager", out[0])
+
+
+class TestSendKeysTypesOnlyIntoTheTarget(unittest.TestCase):
+    """SendKeys types into whatever window is in front; AppActivate can pick another
+    window, be refused the foreground, or lose it to a click during the pause."""
+
+    def test_the_foreground_title_is_checked_right_before_typing(self):
+        script = winterm.build_script("continue", "Windows Terminal")
+        check = script.index("GetForegroundWindow()")
+        self.assertLess(script.index("AppActivate"), check)
+        self.assertLess(check, script.index("$w.SendKeys("))
+        self.assertIn("exit 4", script[check:script.index("$w.SendKeys(")])
+
+    def test_the_title_in_the_check_is_quoted_like_the_activation(self):
+        script = winterm.build_script("continue", "it's mine")
+        self.assertIn("$want = 'it''s mine'", script)
+
+    def test_doctor_probe_matches_a_title_ending_with_the_target(self):
+        self.assertTrue(winterm.window_match("Windows Terminal", ["proj - Windows Terminal"]))
+        self.assertFalse(winterm.window_match("Windows Terminal", ["Notepad"]))
 
 
 class TestSendKeystroke(unittest.TestCase):

@@ -37,13 +37,30 @@ def _ps_quote(s: str) -> str:
 def build_script(text: str, window_title: str) -> str:
     """The PowerShell one-liner that focuses the window and types ``text``+Enter."""
     keys = _escape_sendkeys(text) + "{ENTER}"
+    title = _ps_quote(window_title)
+    # SendKeys types into whatever window is in front when it runs. AppActivate can
+    # pick another window whose title merely starts or ends with the target, Windows'
+    # foreground lock can refuse to bring it forward, and the user can click
+    # elsewhere during the pause. So read the foreground window's title right before
+    # typing, and type only if it is still the target (the same exact / starts-with /
+    # ends-with rule AppActivate uses); otherwise exit 4 and type nothing.
     return (
         "$ErrorActionPreference='Stop'; "
         "$w = New-Object -ComObject WScript.Shell; "
-        "if (-not $w.AppActivate('%s')) { Write-Error 'window not found: %s'; exit 3 }; "
+        "if (-not $w.AppActivate('%s')) { [Console]::Error.WriteLine('window not found: %s'); exit 3 }; "
         "Start-Sleep -Milliseconds 250; "
+        "Add-Type -Namespace CC -Name Fg -MemberDefinition '"
+        "[DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); "
+        "[DllImport(\"user32.dll\", CharSet=CharSet.Unicode)] public static extern int "
+        "GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);'; "
+        "$sb = New-Object System.Text.StringBuilder 512; "
+        "[void][CC.Fg]::GetWindowText([CC.Fg]::GetForegroundWindow(), $sb, 512); "
+        "$t = $sb.ToString(); $want = '%s'; "
+        "if (-not ($t -eq $want -or $t.StartsWith($want, 'OrdinalIgnoreCase') -or "
+        "$t.EndsWith($want, 'OrdinalIgnoreCase'))) "
+        "{ [Console]::Error.WriteLine('the target window is not in front; typed nothing'); exit 4 }; "
         "$w.SendKeys('%s')"
-        % (_ps_quote(window_title), _ps_quote(window_title), _ps_quote(keys))
+        % (title, title, title, _ps_quote(keys))
     )
 
 
@@ -569,13 +586,15 @@ def parse_window_titles(stdout: str) -> list:
 
 def window_match(target: str, titles) -> bool:
     """True if ``AppActivate(target)`` would plausibly find one of ``titles``.
-    AppActivate matches a title that equals ``target`` or begins with it (and is
-    case-insensitive in practice); mirror that so the doctor's keystroke check is
-    a faithful probe, not a guess. ``startswith`` covers the equality case too."""
+    AppActivate matches a title that equals ``target``, begins with it, or ends with
+    it (case-insensitive in practice); mirror that so the doctor's keystroke check is
+    a faithful probe, not a guess, and agrees with the foreground check in
+    ``build_script``. ``startswith`` covers the equality case too."""
     t = (target or "").strip().lower()
     if not t:
         return False
-    return any((title or "").strip().lower().startswith(t) for title in titles)
+    return any((title or "").strip().lower().startswith(t)
+               or (title or "").strip().lower().endswith(t) for title in titles)
 
 
 def list_window_titles(*, timeout: float = 30.0, run=None) -> list:
