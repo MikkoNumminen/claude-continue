@@ -72,6 +72,9 @@ class WatchController:
         self._last_fired = None
         self._last_warning = None  # (datetime, message) of the latest watch warning
         self._next_fire = None  # tz-aware UTC instant the loop is armed for, or None
+        # The correction the loop settled a typed time into (watch.run's fire_clock),
+        # or None: the window takes it over, so it shows and keeps what the loop uses.
+        self._settled_offset = None
         # A per-instance Logger (not via getLogger) so multiple controllers don't
         # share handlers. propagate=False keeps watch logs out of the root logger.
         self._logger = logging.Logger("claude_continue.gui")
@@ -137,6 +140,13 @@ class WatchController:
         estimate-plus-offset arithmetic the window used to do could know."""
         return self._next_fire if self.is_watching() else None
 
+    def take_settled_offset(self):
+        """The correction the loop settled a typed time into since last asked, or
+        None. Read once: the window then owns it."""
+        with self._lock:
+            settled, self._settled_offset = self._settled_offset, None
+        return settled
+
     # --- control ---
     def start(self, cfg, fire_clock=None) -> None:
         with self._lock:
@@ -147,6 +157,7 @@ class WatchController:
             self._error = None
             self._last_warning = None  # a previous run's; this one has none yet
             self._next_fire = None
+            self._settled_offset = None
             thread = threading.Thread(target=self._run, args=(cfg, fire_clock), daemon=True)
             self._thread = thread
             thread.start()
@@ -194,6 +205,10 @@ class WatchController:
 
     def _on_log(self, record) -> None:
         message = record.getMessage()
+        settled = getattr(record, "cc_settled_offset", None)
+        if settled is not None:
+            with self._lock:
+                self._settled_offset = settled
         armed = getattr(record, "cc_fire_at", None)
         if armed is not None:
             self._next_fire = armed
@@ -670,7 +685,8 @@ def _build_style(root, fonts, p):  # pragma: no cover - needs a display
                     darkcolor=p["border"], borderwidth=1, focuscolor=p["text"],
                     focusthickness=1, relief="solid", padding=(10, 5))
     style.map("Update.TButton",
-              background=[("active", p["sec_hi"]), ("disabled", p["bg"])],
+              # white, not sec_hi: the muted and green labels fall under 4.5:1 on that
+              background=[("active", p["surface"]), ("disabled", p["bg"])],
               foreground=[("disabled", p["disabled_fg"])])
     # foreground-only variants (inherit Update.TButton's box) for the up-to-date /
     # update-available signal — green when installable, grey when current.
@@ -736,12 +752,9 @@ def format_countdown(seconds: int) -> str:
 
 
 def _next_local(clock, now: datetime) -> datetime:
-    """The next local instant showing ``clock`` (hour, minute) after ``now``."""
-    local = now.astimezone()
-    at = local.replace(hour=clock[0], minute=clock[1], second=0, microsecond=0)
-    if at <= local:
-        at = (at + timedelta(days=1)).replace(hour=clock[0], minute=clock[1])
-    return at
+    """The next local instant showing ``clock`` (hour, minute) after ``now``, right
+    across a change of the clocks (a replace() on a fixed offset was an hour off)."""
+    return schedule.next_clock(now, *clock)
 
 
 # The fire time's one-line hints. Short on purpose: the window shows at most 25
@@ -750,7 +763,7 @@ def _next_local(clock, now: datetime) -> datetime:
 HINT_ESTIMATE = "Estimated from your usage"
 HINT_SET = "Set by you"
 HINT_CHECKING = "Checking your usage…"
-HINT_UNKNOWN = "Usage unknown: type a time"
+HINT_UNKNOWN = "Can't read your usage yet"
 HINT_NO_WINDOW = "No usage window yet"
 HINT_NEXT_WINDOW = "At your next usage window"
 HINT_OPENING = "Opening a usage window now"
@@ -758,6 +771,7 @@ HINT_BAD_TIME = "Enter a time like 17:42"
 HINT_FAR_TIME = "Over 5 hours from the estimate"
 _MAX_CORRECTION_S = 5 * 3600
 NOTE_IDLE = "Sends nothing until then."
+LIMIT_NOT_SAVED = "Not saved for next time"  # under the switch when saving fails
 # Every hint the fire time can show, and the note under the action: one of each is
 # on screen at a time, and the budget test adds the longest of each.
 HELPER_LINES = (HINT_ESTIMATE, HINT_SET, HINT_CHECKING, HINT_UNKNOWN, HINT_NO_WINDOW,
@@ -790,8 +804,17 @@ def fire_view(raw_reset, offset_seconds: int, *, watching: bool = False,
     mins = int(round(offset_seconds / 60.0))
     by_user = clock is not None or mins != 0
     if corrected is not None:
+        shown = corrected.strftime("%H:%M")
+        # No countdown where nothing is scheduled for that time: a watch that isn't
+        # armed (polling, or between fires), or a typed time with no usage reading to
+        # measure it against — the loop waits for one. The primary button and the
+        # watch panel name a time only when there is a countdown to it.
+        if watching and armed is None:
+            return (shown, "", HINT_OPENING if quota else HINT_NEXT_WINDOW)
+        if raw_reset is None and source == "unavailable":
+            return (shown, "", HINT_UNKNOWN)
         left = format_countdown(int((corrected - now).total_seconds()))
-        return (corrected.strftime("%H:%M"), left, HINT_SET if by_user else HINT_ESTIMATE)
+        return (shown, left, HINT_SET if by_user else HINT_ESTIMATE)
     kept = (" · %+d min kept" % mins) if mins else ""
     if watching:
         return ("", "", (HINT_OPENING if quota else HINT_NEXT_WINDOW) + kept)
@@ -834,18 +857,50 @@ def watch_panel_text(*, quota: bool, time_text: str, stopping: bool) -> str:
     return "Watching · continues %s" % when
 
 
+def watch_commands(controller, watch_mode, start_watch):
+    """What the primary, quota and "Stop watching" buttons do. Stop stops a watch of
+    either kind (the panel replaces the primary button while watching, so a stop that
+    only the start buttons could give left the panel's Stop doing nothing)."""
+    def busy():
+        return controller.is_watching() or controller.is_stopping()
+
+    def primary():
+        if busy():
+            if not watch_mode["quota"]:
+                controller.request_stop()  # non-blocking
+        else:
+            start_watch(quota=False)
+
+    def quota():
+        if busy():
+            if watch_mode["quota"]:
+                controller.request_stop()
+        else:
+            start_watch(quota=True)
+
+    def stop():
+        if busy():
+            controller.request_stop()
+
+    return {"primary": primary, "quota": quota, "stop": stop}
+
+
 def how_it_works(cfg, require_limit: bool) -> str:
     """The text behind "How it works": everything the window used to say in grey."""
+    # What the main button does: terminal mode, with the switch as it is now (a
+    # configured start_window is the quota button's, not this one's).
     return "\n\n".join((
-        watch_explanation(cfg),
+        watch_explanation(replace(cfg, start_window=False, require_limit=require_limit)),
         "Only continue sessions that hit the limit: when on, " + limit_mode_hint(
             True, cfg.text).rstrip(".") + ". When off, " + limit_mode_hint(False, cfg.text),
         "The time: estimated from your Claude usage. If it lands early or late, type "
         "the real time; the difference is kept for later windows. “Use estimate” "
         "drops it. The time can be changed only while not watching.",
         "Keep a usage window open: opens a fresh usage window at each reset, so your "
-        "5-hour windows run back to back. It types into no terminal.",
-        "Nothing is sent when you press a button: the app waits for the time shown.",
+        "5-hour windows run back to back, and one at once if none is open. It sends a "
+        "short headless request and types into no terminal.",
+        "Nothing is typed into a terminal before the time shown. The time is the reset; "
+        "the app continues a minute or two after it, as set by the buffer.",
     ))
 
 
@@ -905,12 +960,17 @@ def reset_commit_state(raw_reset, text: str, current_offset: int, current_clock=
     return (offset, None, None)
 
 
-def settle_clock(raw_reset, offset: int, clock):
+def settle_clock(raw_reset, offset: int, clock, now: datetime | None = None):
     """``(offset, clock)`` once an estimate is known: a pending typed time becomes
-    the offset from that estimate. Unchanged while there is none. Pure."""
+    the offset from that estimate, by the rule the loop uses
+    (:func:`schedule.settle_typed_time`): never a moment already past, and not one
+    more than five hours from the estimate — that one is dropped for the estimate.
+    Unchanged while there is no estimate. Pure."""
     if clock is None or raw_reset is None:
         return (offset, clock)
-    return (offset_from_clock(raw_reset, *clock), None)
+    settled = schedule.settle_typed_time(raw_reset, clock[0], clock[1],
+                                         now or datetime.now(timezone.utc))
+    return (offset if settled is None else settled, None)
 
 
 def reset_controls_state(*, watching: bool, offset: int, pending: bool = False):
@@ -1385,7 +1445,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     limit_check.config(command=on_limit_toggle)
 
     def render_limit_mode():
-        limit_hint.config(text="Not saved: applies until you close the app"
+        limit_hint.config(text=LIMIT_NOT_SAVED
                           if limit_state["save_failed"] else "")
         tips[limit_check] = limit_mode_hint(limit_state["on"], app_cfg.text)
         watching = controller.is_watching() or controller.is_stopping()
@@ -1398,10 +1458,13 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     action_cell = ttk.Frame(outer, style="App.TFrame")
     button = ttk.Button(action_cell, text=primary_label(""), style="Primary.TButton")
     watch_panel = ttk.Frame(action_cell, style="App.TFrame")
-    panel_text = ttk.Label(watch_panel, text="", style="Status.TLabel")
-    panel_text.pack(side="left")
+    # Stop packed first: pack hands out width in packing order, so a long state line
+    # wraps rather than squeezing the control out.
     stop_button = ttk.Button(watch_panel, text=STOP_LABEL, style="Secondary.TButton")
     stop_button.pack(side="right")
+    panel_text = ttk.Label(watch_panel, text="", style="Status.TLabel", justify="left",
+                           anchor="w", wraplength=px(280))
+    panel_text.pack(side="left", fill="x", expand=True)
     button.pack(fill="x")
     note = ttk.Label(outer, text="", style="Note.TLabel", wraplength=px(400),
                      justify="left", anchor="w")
@@ -1440,19 +1503,24 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     update_status = ttk.Label(outer, text="", style="Hint.TLabel",
                               anchor="w", justify="left", wraplength=px(400))
     footer = ttk.Frame(outer, style="App.TFrame")
-    help_button = ttk.Button(footer, text="How it works", style="Link.TButton")
-    help_button.pack(side="left")
+    # The right-hand controls are packed first, so they keep their width (see above).
     remove_button = ttk.Button(footer, text="Remove app…", style="Link.TButton")
     remove_button.pack(side="right")
     update_button = ttk.Button(footer, text="⟳  Update", width=14, style="Update.TButton")
     update_button.pack(side="right", padx=(0, px(8)))
+    help_button = ttk.Button(footer, text="How it works", style="Link.TButton")
+    help_button.pack(side="left")
 
     # Tooltips: on hover AND on keyboard focus, so they reach the keyboard too.
-    tips: dict[Any, str] = {
+    def primary_tip():
+        return watch_explanation(replace(app_cfg, start_window=False,
+                                         require_limit=limit_state["on"]))
+
+    tips: dict[Any, Any] = {
         reset_entry: "A 24-hour time. It is kept as a difference from the estimate "
                      "and used for later windows too.",
         reset_estimate_btn: "Drop your time and fire at the estimate.",
-        button: watch_explanation(app_cfg),
+        button: primary_tip,  # read when shown: it follows the limit switch
         quota_button: "Opens a fresh usage window at each reset. Types into no terminal.",
         stop_button: "Stops waiting. Nothing is sent.",
         help_button: "What the app does, in full.",
@@ -1471,6 +1539,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     def show_tip(widget):
         tip_state["job"] = None
         text = tips.get(widget)
+        if callable(text):
+            text = text()
         if not text or not widget.winfo_ismapped():
             return
         win = tk.Toplevel(root)
@@ -1768,7 +1838,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                 reset_entry.focus_set()  # don't strand the keyboard on a hidden control
             reset_estimate_btn.pack_forget()
         render_action(watching, controller.is_stopping(),
-                      entry_text if not override["bad"] else "")
+                      entry_text if left and not override["bad"] else "")
 
     def commit_reset_time(*_):
         # Resolve the typed time via the pure reset_commit_state. Invalid input flags
@@ -1792,6 +1862,13 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         override["offset"] = 0
         override["clock"] = None
         override["bad"] = False
+        # Put the estimate in the field before focus leaves it: its FocusOut commits
+        # what the field holds, and the old text would bring the old time back (and
+        # the start button commits the field too).
+        reset_entry.config(state="normal")
+        reset_entry.delete(0, "end")
+        reset_entry.insert(0, fire_view(poll["reset_at"], 0, source=poll["source"])[0])
+        root.focus_set()
         render_reset_field()
 
     def commit_on_return(_e):
@@ -1802,6 +1879,9 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
 
     reset_entry.bind("<Return>", commit_on_return)
     reset_entry.bind("<FocusOut>", commit_reset_time)
+    # Checked as it is typed: the error, the countdown and the button's time follow
+    # the field, not the last time it was left.
+    reset_entry.bind("<KeyRelease>", commit_reset_time)
     reset_estimate_btn.config(command=use_estimate)
 
     def work_area(pos, width):
@@ -1844,6 +1924,12 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
 
     def refresh():
         watching, stopping = controller.is_watching(), controller.is_stopping()
+        settled = controller.take_settled_offset()
+        if settled is not None:
+            # The loop turned a typed time into a correction: show it, and keep it for
+            # the next start and an update's note, as the loop does.
+            override["offset"], override["clock"] = settled, None
+            watch_mode["offset"], watch_mode["clock"] = settled, None
         status.config(text=status_text(watching=watching, stopping=stopping,
                                        error=bool(controller.error)))
         if controller.error:
@@ -1937,22 +2023,9 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         render_reset_field()  # lock the field NOW, not on the next refresh tick (~1s later)
         poll_ccusage()
 
-    def toggle_continue():
-        if controller.is_watching() or controller.is_stopping():
-            if not watch_mode["quota"]:
-                controller.request_stop()  # non-blocking
-        else:
-            start_watch(quota=False)
-
-    def toggle_quota():
-        if controller.is_watching() or controller.is_stopping():
-            if watch_mode["quota"]:
-                controller.request_stop()
-        else:
-            start_watch(quota=True)
-
-    button.config(command=toggle_continue)
-    quota_button.config(command=toggle_quota)
+    commands = watch_commands(controller, watch_mode, start_watch)
+    for widget, key in ((button, "primary"), (quota_button, "quota"), (stop_button, "stop")):
+        widget.config(command=commands[key])
 
     def check_for_update(auto=False):
         if not begin_update_check(upd, auto=auto, now=time.monotonic()):

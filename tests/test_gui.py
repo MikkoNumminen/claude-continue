@@ -1,9 +1,11 @@
+import logging
 import os
 import shutil
 import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 
 import _support  # noqa: F401
@@ -24,6 +26,7 @@ from claude_continue.gui import (
     format_countdown,
     format_instances,
     HELPER_LINES,
+    LIMIT_NOT_SAVED,
     HINT_CHECKING,
     HINT_ESTIMATE,
     HINT_FAR_TIME,
@@ -36,6 +39,7 @@ from claude_continue.gui import (
     fire_view,
     how_it_works,
     primary_label,
+    watch_commands,
     take_resume_note,
     write_resume_note,
     update_prompt_text,
@@ -713,7 +717,14 @@ class TestRowTintContrast(unittest.TestCase):
                  ("secondary", P["sec_text"], P["bg"]), ("warning", _NOTE_WARN, P["bg"]),
                  ("fired", _NOTE_OK, P["bg"]), ("up to date", _BTN_UP_TO_DATE, P["bg"]),
                  ("update ready", _BTN_UPDATE_AVAILABLE, P["bg"]),
-                 ("tooltip", P["text"], P["surface"])]
+                 ("tooltip", P["text"], P["surface"]),
+                 # hover and pressed states: what the label sits on then
+                 ("secondary hovered", P["sec_text"], P["sec_hi"]),
+                 ("update hovered", P["muted"], P["surface"]),
+                 ("up to date hovered", _BTN_UP_TO_DATE, P["surface"]),
+                 ("update ready hovered", _BTN_UPDATE_AVAILABLE, P["surface"]),
+                 ("limited row", P["row_limited"], P["surface"]),
+                 ("covered row", P["row_covered"], P["surface"])]
         for name, fg, bg in pairs:
             fg = "#" + "".join(c * 2 for c in fg[1:]) if len(fg) == 4 else fg
             ratio = _contrast(fg, bg)
@@ -1162,6 +1173,35 @@ class TestFormatCountdown(unittest.TestCase):
 class TestFireView(unittest.TestCase):
     """The fire time block: (time, time left, hint)."""
 
+    def test_no_countdown_while_the_watch_is_not_armed(self):
+        # Polling, or between fires: nothing is scheduled for the shown time, so no
+        # countdown, and the button and panel name no time.
+        raw = _local_raw(17, 0)
+        time_text, left, hint = fire_view(raw, 0, watching=True, armed=None,
+                                          now=raw - timedelta(hours=1))
+        self.assertEqual((left, hint), ("", HINT_NEXT_WINDOW))
+
+    def test_no_countdown_to_a_typed_time_while_usage_cant_be_read(self):
+        # The loop waits for a usage reading to measure the time against; a countdown
+        # to it promised a send that never came.
+        time_text, left, hint = fire_view(None, 0, clock=(17, 42), source="unavailable")
+        self.assertEqual((time_text, left, hint), ("17:42", "", HINT_UNKNOWN))
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset to pin the timezone")
+    def test_the_countdown_to_a_typed_time_is_real_time_across_spring_forward(self):
+        old_tz = os.environ.get("TZ")
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+        try:
+            now = datetime(2026, 3, 8, 1, 30).astimezone()
+            self.assertEqual(fire_view(None, 0, clock=(3, 30), now=now)[1], "in 1h 00m")
+        finally:
+            if old_tz is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = old_tz
+            time.tzset()
+
     def test_the_estimate(self):
         raw = _local_raw(17, 0)
         time_text, left, hint = fire_view(raw, 0, now=raw - timedelta(hours=2, minutes=9))
@@ -1211,6 +1251,38 @@ class TestFireView(unittest.TestCase):
     def test_a_passed_time_is_due_now(self):
         raw = _local_raw(17, 0)
         self.assertEqual(fire_view(raw, 0, now=raw + timedelta(minutes=5))[1], "due now")
+
+
+class TestWatchCommands(unittest.TestCase):
+    def _controller(self, watching):
+        c = mock.Mock()
+        c.is_watching.return_value = watching
+        c.is_stopping.return_value = False
+        return c
+
+    def test_stop_watching_stops_either_kind_of_watch(self):
+        # The panel's Stop had no command: pressing it left the watch running.
+        for quota in (False, True):
+            c = self._controller(True)
+            watch_commands(c, {"quota": quota}, mock.Mock())["stop"]()
+            c.request_stop.assert_called_once_with()
+
+    def test_the_start_buttons_start_their_own_kind(self):
+        start = mock.Mock()
+        cmds = watch_commands(self._controller(False), {"quota": False}, start)
+        cmds["primary"]()
+        cmds["quota"]()
+        self.assertEqual(start.call_args_list, [mock.call(quota=False), mock.call(quota=True)])
+
+
+class TestTheLoopsCorrectionReachesTheWindow(unittest.TestCase):
+    def test_taken_once(self):
+        c = WatchController(runner=_blocking_runner)
+        record = logging.LogRecord("x", logging.INFO, "f", 1, "settled", (), None)
+        record.cc_settled_offset = 1500
+        c._on_log(record)
+        self.assertEqual(c.take_settled_offset(), 1500)
+        self.assertIsNone(c.take_settled_offset())
 
 
 class TestUpdatePrompt(unittest.TestCase):
@@ -1280,17 +1352,30 @@ class TestWindowWords(unittest.TestCase):
         self.assertEqual(status_text(watching=False, stopping=False, error=True), "Stopped")
 
     def test_the_helper_text_stays_within_25_words(self):
-        # One hint line under the time, one note under the action, the session card's
-        # heading and the update line are the helper text the main view can show at
-        # once; the longest of each must fit the budget together.
-        longest_hint = max(len(h.split()) for h in HELPER_LINES)
-        update_line = len("up to date (v0.15.2)".split())
-        card_heading = len("Claude instances (3):".split())
-        total = longest_hint + len(NOTE_IDLE.split()) + update_line + card_heading
+        # What the main view can show at once: the line under the time (any of its
+        # hints, with a kept correction's suffix), the line under the switch when it
+        # couldn't be saved, the note under the action, the session card's heading
+        # and the update line. The longest of each must fit the budget together.
+        # Status and error reports (a failed update, a watch warning) are the state,
+        # not helper text, and are left out.
+        def words(text):
+            return len([w for w in text.split() if any(c.isalnum() for c in w)])
+
+        hints = list(HELPER_LINES)
+        for kwargs in ({}, {"watching": True}, {"watching": True, "quota": True}):
+            hints.append(fire_view(None, 42 * 60, **kwargs)[2])  # "… · +42 min kept"
+        total = (max(words(h) for h in hints) + words(LIMIT_NOT_SAVED) + words(NOTE_IDLE)
+                 + words("Claude instances (3):") + words("up to date (v0.15.2)"))
         self.assertLessEqual(total, 25)
         # and each is one short line, not a paragraph
-        for line in HELPER_LINES + (NOTE_IDLE,):
-            self.assertLessEqual(len(line.split()), 6, line)
+        for line in hints + [LIMIT_NOT_SAVED, NOTE_IDLE]:
+            self.assertLessEqual(words(line), 8, line)
+
+    def test_how_it_works_describes_the_main_button_not_a_configured_quota_mode(self):
+        # start_window in the config is the quota button's; the main button starts a
+        # terminal watch, and the text must not say it touches no terminal.
+        text = how_it_works(Config(keystroke_all=True, start_window=True), True)
+        self.assertNotIn("headlessly (no terminals touched)", text.split("\n\n")[0])
 
     def test_how_it_works_carries_what_moved_out_of_the_window(self):
         text = how_it_works(Config(keystroke_all=True), True)
@@ -1391,7 +1476,24 @@ class TestResetControlsState(unittest.TestCase):
 
 class TestSettleClock(unittest.TestCase):
     def test_a_typed_time_becomes_an_offset_when_the_estimate_comes(self):
-        self.assertEqual(settle_clock(_local_raw(17, 0), 0, (17, 42)), (42 * 60, None))
+        raw = _local_raw(17, 0)
+        self.assertEqual(settle_clock(raw, 0, (17, 42), raw - timedelta(hours=3)),
+                         (42 * 60, None))
+
+    def test_a_typed_time_never_settles_into_the_past(self):
+        # At 14:00, 13:00 typed (for tomorrow) measured against a 17:00 estimate: the
+        # nearest 13:00 is today's, already gone, and a past target fires at once.
+        raw = _local_raw(17, 0)
+        now = raw - timedelta(hours=3)
+        offset, clock = settle_clock(raw, 0, (13, 0), now)
+        self.assertIsNone(clock)
+        self.assertGreaterEqual(raw + timedelta(seconds=offset), now)
+
+    def test_a_typed_time_far_from_the_window_keeps_the_estimate(self):
+        # 08:00 typed at 14:00 (meaning tomorrow), then a 19:00 window: -11 h today is
+        # past, +13 h tomorrow is no correction of this window. The estimate stands.
+        raw = _local_raw(19, 0)
+        self.assertEqual(settle_clock(raw, 0, (8, 0), raw - timedelta(hours=5)), (0, None))
 
     def test_unchanged_while_there_is_no_estimate(self):
         self.assertEqual(settle_clock(None, 0, (17, 42)), (0, (17, 42)))

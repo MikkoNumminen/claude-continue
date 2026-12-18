@@ -39,17 +39,30 @@ way; an empty label takes no space (`grid_remove`).
 - **One primary action**, the only element in the accent colour. Secondary buttons are
   quiet (no fill); the footer link has no colour until hovered (then the text colour).
 - **Text budget**: at most 25 words of helper text in the main view
-  (`TestWindowWords`). No paragraph. At most one short line per control. The rest is
-  behind "How it works" (`how_it_works`) or in tooltips (shown on hover and on
-  keyboard focus).
+  (`TestWindowWords`): the line under the time (with a kept correction's suffix),
+  the line under the switch when it couldn't be saved, the note under the action,
+  the session card's heading and the update line, the longest of each together.
+  Status and error reports (a failed update, a watch warning) are the state, not
+  helper text. No paragraph. At most one short line per control. The rest is behind
+  "How it works" (`how_it_works`) or in tooltips (shown on hover and on keyboard
+  focus; the main button's follows the limit switch).
 - **The time field is editable whenever not watching** (`reset_controls_state`), with
   or without an estimate. A time typed before the estimate arrives is kept and turned
   into the correction when it does (`reset_commit_state`, `settle_clock`).
-- **A typed time is checked as you type.** The error replaces the hint, in the warning
-  colour; the time left is blanked and the main button is disabled until it is fixed.
+- **A typed time is checked as you type** (on every key, on Enter and on leaving the
+  field). The error replaces the hint, in the warning colour; the time left is
+  blanked and the main button is disabled until it is fixed.
+- **A time is named only when something is scheduled for it.** No countdown, and no
+  time on the main button or the watch panel, while a watch is not armed (polling,
+  between fires) or while a typed time waits for a usage reading to be measured
+  against. A typed time settles, in the window and in the loop alike, by
+  `schedule.settle_typed_time`: never onto a moment already past, and not more than
+  five hours from the estimate (then the estimate stands). The loop reports what it
+  settled on, and the window keeps that.
   *(Decision T12:)* a time more than five hours from the estimate is refused.
-- **Contrast** at least 4.5:1 for every text colour on the background it is drawn on
-  (`test_every_text_colour_clears_aa_where_it_is_drawn`).
+- **Contrast** at least 4.5:1 for every text colour on the background it is drawn on,
+  hover states included (`test_every_text_colour_clears_aa_where_it_is_drawn`).
+  Disabled controls are exempt, as in WCAG.
 - **Keyboard**: every control is reachable with Tab and has a visible focus ring
   (text colour, 1 px; the accent foreground on the main button). Escape closes
   "How it works".
@@ -57,6 +70,8 @@ way; an empty label takes no space (`grid_remove`).
   4 inside a group, 16 between groups, 24 before the sessions card), multiplied by the display scale
   (`ui_scale` from `winfo_fpixels("1i") / 96`, at least 1). Wrap lengths, the status dot
   and the checkbox indicator scale with it, so rows don't wrap at 150–200 %.
+- **Width**: in a row with a control and text, the control is packed first, so the
+  text wraps or narrows and the control keeps its width.
 - **Fitting** (kept from 0.15.2): the window opens tall enough for every control and is
   measured before it is shown (`opening_size`); on a short work area, text gives way
   before controls.

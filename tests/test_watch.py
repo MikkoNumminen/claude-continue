@@ -739,7 +739,7 @@ class TestNoWindowButSessionsParked(unittest.TestCase):
     forever while the sessions sat parked."""
 
     def _run(self, snap_fn, *, max_fires=None, stops_after=None, platform="windows",
-             fail=False, **cfgkw):
+             fail=False, fire_clock=None, **cfgkw):
         T0 = utc(2026, 6, 14, 6)
         fc = FakeClock(T0)
         fired = []
@@ -759,7 +759,7 @@ class TestNoWindowButSessionsParked(unittest.TestCase):
         with mock.patch("claude_continue.osenv.detect", return_value=platform):
             watch.run(cfg(**cfgkw), clock=fc.now, sleep=fc.sleep, get_block=lambda t: None,
                       perform=perform, snapshot=lambda: snap_fn(fc.now()), stop=stop,
-                      use_lock=False, max_fires=max_fires)
+                      use_lock=False, max_fires=max_fires, fire_clock=fire_clock)
         return T0, fired
 
     def test_never_with_the_limit_gate_off(self):
@@ -814,6 +814,15 @@ class TestNoWindowButSessionsParked(unittest.TestCase):
                               poll_interval=600)
         self.assertEqual(len(fired), 2)
 
+    def test_a_typed_time_holds_a_parked_session_until_then(self):
+        # "Wait until 08:00, then continue" pressed at 06:00 with no window: the
+        # parked session is continued at 08:00, not at once.
+        at = (utc(2026, 6, 14, 8)).astimezone()
+        T0, fired = self._run(lambda now: action_mod.Snapshot(known=True, ready=1),
+                              max_fires=1, stops_after=400,
+                              fire_clock=(at.hour, at.minute))
+        self.assertEqual(fired, [utc(2026, 6, 14, 8)])
+
     def test_a_parked_session_is_resumed_without_a_window(self):
         T0, fired = self._run(lambda now: action_mod.Snapshot(known=True, ready=1),
                               max_fires=1, stops_after=200)
@@ -861,6 +870,45 @@ class TestAFireTimeTypedBeforeAnyWindow(unittest.TestCase):
                   stop=lambda: len(fired) >= 1, use_lock=False, max_fires=1,
                   fire_clock=(local.hour, local.minute))
         self.assertEqual(fired[0], (reset + timedelta(minutes=25), 25 * 60))
+
+    def _first_fire(self, typed_local, reset, T0):
+        fc = FakeClock(T0)
+        blk = block(1, reset)
+        fired = []
+
+        def perform(c, dry_run=False):
+            fired.append(fc.now())
+            return ["s"]
+
+        watch.run(cfg(buffer=0), clock=fc.now, sleep=fc.sleep, get_block=lambda t: blk,
+                  perform=perform, snapshot=lambda: action_mod.Snapshot(known=False),
+                  stop=lambda: len(fired) >= 1, use_lock=False, max_fires=1,
+                  fire_clock=(typed_local.hour, typed_local.minute))
+        return fired[0]
+
+    def test_a_time_typed_for_tomorrow_never_fires_at_once(self):
+        # At 06:00, 05:00 typed (for tomorrow) and a window resetting at 08:00: today's
+        # 05:00, nearest the estimate, is past and fired at once. Tomorrow's is no
+        # correction of this window (over 5 h), so the estimate stands.
+        T0, reset = utc(2026, 6, 14, 6), utc(2026, 6, 14, 8)
+        typed = (T0 - timedelta(hours=1)).astimezone()
+        self.assertEqual(self._first_fire(typed, reset, T0), reset)
+
+    def test_the_settled_correction_is_reported_for_the_window(self):
+        T0, reset = utc(2026, 6, 14, 6), utc(2026, 6, 14, 8)
+        logger = mock.Mock()
+        fc = FakeClock(T0)
+        fired = []
+        local = (reset + timedelta(minutes=25)).astimezone()
+        watch.run(cfg(buffer=0), logger=logger, clock=fc.now, sleep=fc.sleep,
+                  get_block=lambda t: block(1, reset),
+                  perform=lambda c, dry_run=False: fired.append(1) or ["s"],
+                  snapshot=lambda: action_mod.Snapshot(known=False),
+                  stop=lambda: len(fired) >= 1, use_lock=False, max_fires=1,
+                  fire_clock=(local.hour, local.minute))
+        settled = [c.kwargs.get("extra", {}).get("cc_settled_offset")
+                   for c in logger.info.call_args_list]
+        self.assertIn(25 * 60, settled)
 
 
 if __name__ == "__main__":

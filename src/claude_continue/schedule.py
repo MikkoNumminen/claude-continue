@@ -107,6 +107,37 @@ def offset_from_clock(raw_reset, hh: int, mm: int) -> int:
     return int(round((best - raw_reset).total_seconds()))
 
 
+# A usage window is five hours long: a typed time further than that from the
+# estimate isn't a correction of it.
+MAX_CORRECTION_S = 5 * 3600
+
+
+def next_clock(now: datetime, hh: int, mm: int) -> datetime:
+    """The next instant after ``now`` that the local clock shows HH:MM, right across
+    a change of the clocks (the ``at`` rule of :func:`fixed_target`)."""
+    return fixed_target(now, at="%02d:%02d" % (hh, mm))
+
+
+def settle_typed_time(raw_reset, hh: int, mm: int, now: datetime) -> int | None:
+    """The correction (seconds added to the estimate ``raw_reset``) that makes a fire
+    land on the local time HH:MM a user typed before the estimate was known, or None
+    when no such correction is sensible.
+
+    Of the HH:MM instants still ahead of ``now``, the one nearest the estimate: never
+    one already past, which would fire at once. None when even that one is more than
+    :data:`MAX_CORRECTION_S` from the estimate (07:00 typed for a 17:00 reset), since
+    it would be kept for every later window too. Pure."""
+    local = raw_reset.astimezone()
+    naive = local.replace(hour=hh, minute=mm, second=0, microsecond=0, tzinfo=None)
+    ahead = [c for c in ((naive + timedelta(days=d)).astimezone() for d in (-1, 0, 1, 2))
+             if c > now]
+    if not ahead:
+        return None
+    best = min(ahead, key=lambda c: abs((c - raw_reset).total_seconds()))
+    offset = int(round((best - raw_reset).total_seconds()))
+    return offset if abs(offset) <= MAX_CORRECTION_S else None
+
+
 def parse_hhmm(s: str) -> tuple[int, int]:
     parts = s.strip().split(":")
     if len(parts) != 2:

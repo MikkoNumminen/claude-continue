@@ -116,7 +116,12 @@ def _next_plan(cfg: Config, now: datetime, get_block: BlockGetter, logger,
 
     settled = None
     if fire_clock is not None:
-        settled = schedule.offset_from_clock(block.reset_at, *fire_clock)
+        settled = schedule.settle_typed_time(block.reset_at, fire_clock[0], fire_clock[1], now)
+        if settled is None:
+            logger.warning("the typed time %02d:%02d is more than 5 h from this window's "
+                           "reset (%s); using the estimate", fire_clock[0], fire_clock[1],
+                           _fmt(block.reset_at))
+            settled = cfg.reset_offset
         cfg = replace(cfg, reset_offset=settled)
     already = (fired or {}).get(block.id, ())
     target = schedule.next_target(block, cfg.buffer, cfg.reset_offset)
@@ -457,9 +462,11 @@ def run(
                                   fire_clock=fire_clock)
                 if plan.settled_offset is not None:
                     cfg = replace(cfg, reset_offset=plan.settled_offset)
-                    logger.info("fire time %02d:%02d is %+d min from this window's estimate; "
-                                "kept for later windows", fire_clock[0], fire_clock[1],
-                                round(plan.settled_offset / 60))
+                    # cc_settled_offset lets a GUI show, and keep, what the loop runs on
+                    logger.info("fire time %02d:%02d settled at %+d min from this window's "
+                                "estimate; kept for later windows", fire_clock[0],
+                                fire_clock[1], round(plan.settled_offset / 60),
+                                extra={"cc_settled_offset": plan.settled_offset})
                     fire_clock = None
 
             if plan.kind == "poll" and plan.block is None and snapshot is not None \
@@ -482,6 +489,12 @@ def run(
                                    "window ccusage can see; leaving them to the next window",
                                    snap.ready, orphan_fires)
                 plan = _plan_from_sessions(snap, clock(), orphan_fires, cfg, logger) or plan
+                if fire_clock is not None and plan.kind == "fire" and plan.target is not None:
+                    # A time the user typed is a promise not to continue before it.
+                    typed = schedule.next_clock(clock(), *fire_clock)
+                    if plan.target < typed:
+                        plan = replace(plan, target=typed, reason="%s; not before the "
+                                       "typed %02d:%02d" % (plan.reason, *fire_clock))
 
             if plan.kind == "poll":
                 logger.info("%s; polling in %ds", plan.reason, cfg.poll_interval)
