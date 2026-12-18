@@ -460,6 +460,9 @@ class TestWindowsDirSwapScriptLive(unittest.TestCase):
         subprocess.run(update.cmd_script_command(sp), cwd=tempfile.gettempdir(), timeout=90,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        env=None if env is None else dict(os.environ, **env))
+        # Every path of the script ends by deleting itself and its folder: gone, the
+        # script ran to its end and its own %~f0 and %~dp0 held under that name.
+        self.assertFalse(os.path.exists(folder), "the swap script did not reach its end")
 
     def _read(self, *parts):
         with open(os.path.join(*parts)) as f:
@@ -1762,7 +1765,10 @@ class TestTheCmdHelperCommandLine(unittest.TestCase):
     def test_a_helper_under_a_profile_folder_cmd_would_split_still_runs(self):
         # ["cmd", "/c", path]: cmd dropped the quotes around a path with a space and
         # ( ) @, ran other commands, and never the helper (Update and Remove said
-        # they were under way). The helper here only writes a file.
+        # they were under way). The helper here only writes a file. (The "!" is kept
+        # whole by /v:off only where delayed expansion is on in the registry, which a
+        # test can't set without changing the machine: test_the_path_is_one_quoted_word
+        # pins /v:off.)
         base = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, base, True)
         folder = os.path.join(base, "John (Work) @x!")
@@ -1863,6 +1869,22 @@ class TestTlsTransportHint(unittest.TestCase):
             with self.assertRaises(update.UpdateError) as cm:
                 update.apply_update(info, relaunch=False)
         self.assertIn("antivirus", str(cm.exception))
+
+
+class TestATempFolderTheHelperCantRunFrom(unittest.TestCase):
+    def test_update_refuses_it_before_downloading(self):
+        info = update.UpdateInfo(current="0.14.0", latest="v0.14.1", newer=True,
+                                 asset_name="claude-continue-windows-x64.zip",
+                                 asset_url=_OK_URL, asset_digest="sha256:" + "0" * 64)
+        with mock.patch("claude_continue.update.is_frozen", return_value=True), \
+             mock.patch("claude_continue.update.osenv.detect", return_value="windows"), \
+             mock.patch("claude_continue.update.tempfile.gettempdir",
+                        return_value=r"C:\Users\50%\AppData\Local\Temp"), \
+             mock.patch("claude_continue.update._download") as download:
+            with self.assertRaises(update.UpdateError) as cm:
+                update.apply_update(info, relaunch=False)
+        download.assert_not_called()
+        self.assertIn("temp folder", str(cm.exception))
 
 
 class TestUnverifiableAssetIsRefused(unittest.TestCase):

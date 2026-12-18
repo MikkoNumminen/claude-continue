@@ -375,6 +375,10 @@ def apply_update(info: UpdateInfo, *, timeout: float = 180.0, relaunch: bool = T
         raise UpdateError("running from source — update with `git pull` (or pip), not the button")
 
     plat = osenv.detect()
+    if plat == "windows":
+        # The download lands under it and the helper runs from it: refused now, not
+        # after the whole build has been fetched and unpacked.
+        _assert_swap_safe_path(tempfile.gettempdir(), "the temp folder")
     tmp = tempfile.mkdtemp(prefix="cc-update-")
     # Use a self-chosen filename, never the (attacker-influenceable) asset name,
     # so it can't traverse paths or inject into the Windows helper script. Both
@@ -511,8 +515,10 @@ _SH_DELETE_SELF_AND_FOLDER = 'rm -f "$0"; rmdir "$(dirname "$0")" 2>/dev/null\n'
 # path. ``"`` ends the quoted token; ``%`` triggers cmd variable expansion even
 # inside quotes; ``& < > | ^`` are cmd operators/escape; CR/LF end a statement.
 # ``% & ^`` are legal in Windows names (an account called A&B has such a profile
-# folder); ``< > | "`` and CR/LF are not. All are refused rather than emit a
-# malformed script.
+# folder); ``< > | "`` and CR/LF are not. Every path in the scripts is quoted and
+# the helper's command line keeps its path one quoted word (cmd_script_command),
+# so of the legal ones only ``%`` actually breaks them; ``& ^`` are refused as a
+# precaution, like the rest, rather than emit a script one unquoted use would break.
 _BAT_UNSAFE_CHARS = set('%&<>|^"') | {"\r", "\n"}
 
 
