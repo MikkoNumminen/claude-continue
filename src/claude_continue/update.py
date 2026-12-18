@@ -545,7 +545,7 @@ def _assert_swap_safe_path(path: str, label: str) -> None:
     bad = sorted(_BAT_UNSAFE_CHARS & set(path))
     if bad:
         raise UpdateError(
-            "%s contains characters that would break the helper script (%s): %r"
+            "%s contains characters the helper scripts don't accept (%s): %r"
             % (label, " ".join(repr(c) for c in bad), path)
         )
 

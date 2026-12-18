@@ -12,7 +12,8 @@ from claude_continue.action import ActionError
 from claude_continue.config import Config
 from claude_continue.gui import (
     WatchController,
-    remove_failure_text,
+    remove_outcome,
+    begin_apply,
     capped_in,
     dialog_text,
     effective_cfg,
@@ -1670,16 +1671,44 @@ class TestBeginUpdateCheck(unittest.TestCase):
         self.assertFalse(gui.begin_update_check(upd, auto=True, now=1001.0))
 
 
+class TestRemoveOutcome(unittest.TestCase):
+    def test_it_says_why_the_app_stayed(self):
+        # The reasons Remove logged were collected and never shown.
+        summary = {"frozen": True, "bundle_scheduled": False, "bundle": r"C:\app"}
+        phase, text = remove_outcome(summary, ["agent removal failed: denied"])
+        self.assertEqual(phase, "error")
+        self.assertIn(r"C:\app", text)
+        self.assertIn("agent removal failed: denied", text)
+        # with errors it doesn't claim the agent and the settings went
+        self.assertTrue(text.startswith("Removed what it could"))
+        phase, text = remove_outcome(summary, [])
+        self.assertTrue(text.startswith("Removed your settings and the background agent"))
+
+    def test_done_when_the_app_goes_or_isnt_frozen(self):
+        self.assertEqual(remove_outcome({"frozen": True, "bundle_scheduled": True}, ["x"]),
+                         ("done", None))
+        self.assertEqual(remove_outcome({"frozen": False, "bundle_scheduled": False}, []),
+                         ("done", None))
+
+
+class TestBeginApply(unittest.TestCase):
+    def test_a_refusal_is_said_before_downloading(self):
+        info = type("Info", (), {"latest": "v0.16.0"})()
+        upd = {"phase": "prompting", "msg": ""}
+
+        def refuse():
+            raise RuntimeError("the temp folder contains characters")
+
+        # any exception, not only UpdateError: on the UI thread it ended the poll
+        self.assertFalse(begin_apply(upd, info, refuse))
+        self.assertEqual(upd["phase"], "error")
+        self.assertIn("temp folder", upd["error"])
+        self.assertNotIn("downloading", upd["msg"])
+        upd = {"phase": "prompting", "msg": ""}
+        self.assertTrue(begin_apply(upd, info, lambda: None))
+        self.assertEqual((upd["phase"], upd["msg"]), ("applying", "downloading v0.16.0…"))
+
+
 if __name__ == "__main__":
     unittest.main()
 
-
-class TestRemoveFailureText(unittest.TestCase):
-    def test_it_says_why_the_app_stayed(self):
-        # The reasons Remove logged were collected and never shown: a user whose
-        # temp folder was refused had no way to find out why.
-        text = remove_failure_text(r"C:\app", ["the temp folder contains characters"])
-        self.assertIn("delete it manually", text)
-        self.assertIn(r"C:\app", text)
-        self.assertIn("the temp folder contains characters", text)
-        self.assertNotIn("\n\n", remove_failure_text(None, []))

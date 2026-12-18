@@ -844,16 +844,39 @@ def reset_controls_state(*, watching: bool, has_estimate: bool, offset: int):
     return (entry_enabled, btn_enabled)
 
 
-def remove_failure_text(bundle, errs) -> str:
-    """What Remove says when the app itself couldn't be deleted: that, where it is,
-    and why (the reasons it logged, which the window used to drop). Pure."""
-    text = ("Removed your settings and the background agent, but couldn't "
-            "delete the app itself — please delete it manually.")
-    if bundle:
-        text += "\n%s" % bundle
+def remove_outcome(summary, errs):
+    """``(phase, error)`` for the window after Remove: "done", or "error" with what
+    happened when the app itself survives (frozen, but its deletion not scheduled),
+    and why (the reasons Remove logged, which the window used to drop). Pure."""
+    if not (summary["frozen"] and not summary["bundle_scheduled"]):
+        return ("done", None)
+    if errs:
+        text = ("Removed what it could, but couldn't delete the app itself — "
+                "please delete it manually.")
+    else:
+        text = ("Removed your settings and the background agent, but couldn't "
+                "delete the app itself — please delete it manually.")
+    if summary.get("bundle"):
+        text += "\n%s" % summary["bundle"]
     if errs:
         text += "\n\n" + "\n".join(errs)
-    return text
+    return ("error", text)
+
+
+def begin_apply(upd, info, preflight) -> bool:
+    """Start an update in the window's state ``upd``: ``preflight`` first, so what
+    would stop it after the download is said before "downloading…" (any exception
+    becomes the error shown, not a dead update poll). True when the download may
+    begin."""
+    try:
+        preflight()
+    except Exception as e:  # noqa: BLE001 - surfaced in the UI
+        upd["error"] = str(e)
+        upd["phase"] = "error"
+        return False
+    upd["phase"] = "applying"
+    upd["msg"] = "downloading %s…" % info.latest
+    return True
 
 
 def begin_update_check(upd, *, auto: bool, now: float) -> bool:
@@ -1738,14 +1761,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         threading.Thread(target=work, daemon=True).start()
 
     def _start_apply(info):
-        try:
-            update.preflight()  # what would stop it after the download, said first
-        except update.UpdateError as e:
-            upd["error"] = str(e)
-            upd["phase"] = "error"
+        if not begin_apply(upd, info, update.preflight):
             return
-        upd["phase"] = "applying"
-        upd["msg"] = "downloading %s…" % info.latest
 
         def work():
             try:
@@ -1784,11 +1801,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                 # (couldn't locate it, or the helper failed to spawn): config and
                 # the agent are gone but the app survives — surface that, don't
                 # report a clean "done" and quit.
-                if summary["frozen"] and not summary["bundle_scheduled"]:
-                    rem["error"] = remove_failure_text(summary["bundle"], errs)
-                    rem["phase"] = "error"
-                else:
-                    rem["phase"] = "done"
+                rem["phase"], rem["error"] = remove_outcome(summary, errs)
             except Exception as e:  # noqa: BLE001 - surfaced in the UI
                 rem["error"] = str(e)
                 rem["phase"] = "error"
