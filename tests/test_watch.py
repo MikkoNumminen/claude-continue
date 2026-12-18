@@ -839,5 +839,29 @@ class TestNoWindowButSessionsParked(unittest.TestCase):
         self.assertTrue(all(g >= 120 for g in gaps), gaps)  # never back to back
 
 
+
+class TestAFireTimeTypedBeforeAnyWindow(unittest.TestCase):
+    """The GUI's "Fire at" typed with no estimate: the loop measures it against the
+    first window it sees, and keeps that correction for later windows."""
+
+    def test_the_first_window_turns_the_time_into_the_offset(self):
+        T0 = utc(2026, 6, 14, 6)
+        fc = FakeClock(T0)
+        reset = utc(2026, 6, 14, 8)
+        local = (reset + timedelta(minutes=25)).astimezone()
+        blk = block(1, reset)
+        fired = []
+
+        def perform(c, dry_run=False):
+            fired.append((fc.now(), c.reset_offset))
+            return ["s"]
+
+        watch.run(cfg(buffer=0), clock=fc.now, sleep=fc.sleep, get_block=lambda t: blk,
+                  perform=perform, snapshot=lambda: action_mod.Snapshot(known=False),
+                  stop=lambda: len(fired) >= 1, use_lock=False, max_fires=1,
+                  fire_clock=(local.hour, local.minute))
+        self.assertEqual(fired[0], (reset + timedelta(minutes=25), 25 * 60))
+
+
 if __name__ == "__main__":
     unittest.main()

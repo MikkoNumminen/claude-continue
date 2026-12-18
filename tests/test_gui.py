@@ -35,6 +35,7 @@ from claude_continue.gui import (
     parse_reset_input,
     reset_commit_state,
     reset_controls_state,
+    settle_clock,
     should_annotate_continue,
     should_auto_recheck,
     short_message,
@@ -1164,6 +1165,18 @@ class TestFormatResetField(unittest.TestCase):
         self.assertIn("-20", idle_hint)
         self.assertIn("kept", idle_hint)
 
+    def test_a_typed_time_shows_with_no_estimate(self):
+        entry, hint = format_reset_field(None, 0, clock=(9, 5))
+        self.assertEqual(entry, "09:05")
+        self.assertIn("applies once", hint)
+
+    def test_the_hint_says_why_there_is_no_estimate(self):
+        # Every start used to say "waiting for an active window" even while ccusage
+        # was still being asked, and when it was missing altogether.
+        self.assertIn("checking", format_reset_field(None, 0, source="checking")[1])
+        self.assertIn("type the time", format_reset_field(None, 0, source="unavailable")[1])
+        self.assertIn("waiting", format_reset_field(None, 0, source="none")[1])
+
     def test_none_with_sub_minute_offset_reads_as_no_correction(self):
         # a stray sub-minute offset (e.g. a 20s CLI --reset-offset) is not a set time
         _, hint = format_reset_field(None, 20, watching=True)
@@ -1341,24 +1354,32 @@ class TestOffsetFromClockDST(unittest.TestCase):
 
 
 class TestResetControlsState(unittest.TestCase):
-    def test_idle_with_estimate_and_offset_enables_both(self):
-        self.assertEqual(reset_controls_state(watching=False, has_estimate=True, offset=42 * 60),
+    def test_the_field_takes_a_time_at_every_start(self):
+        # The cause of "Fire at isn't editable when I start the app": the field opened
+        # only once ccusage had answered (seconds at every start), and never when
+        # there was no window or no ccusage. It now opens whenever no watch runs.
+        self.assertEqual(reset_controls_state(watching=False, offset=0), (True, False))
+
+    def test_idle_with_a_correction_enables_both(self):
+        self.assertEqual(reset_controls_state(watching=False, offset=42 * 60), (True, True))
+
+    def test_a_time_waiting_for_an_estimate_can_be_dropped(self):
+        self.assertEqual(reset_controls_state(watching=False, offset=0, pending=True),
                          (True, True))
 
     def test_watching_locks_everything(self):
         # settings apply at start, so the field + button are dead while watching
-        self.assertEqual(reset_controls_state(watching=True, has_estimate=True, offset=42 * 60),
+        self.assertEqual(reset_controls_state(watching=True, offset=42 * 60, pending=True),
                          (False, False))
 
-    def test_no_estimate_disables_the_field(self):
-        # nothing to correct against yet -> field locked (button also dead at offset 0)
-        self.assertEqual(reset_controls_state(watching=False, has_estimate=False, offset=0),
-                         (False, False))
 
-    def test_zero_offset_disables_only_the_use_estimate_button(self):
-        # already on the estimate -> "use estimate" is a no-op, but the field stays open
-        self.assertEqual(reset_controls_state(watching=False, has_estimate=True, offset=0),
-                         (True, False))
+class TestSettleClock(unittest.TestCase):
+    def test_a_typed_time_becomes_an_offset_when_the_estimate_comes(self):
+        self.assertEqual(settle_clock(_local_raw(17, 0), 0, (17, 42)), (42 * 60, None))
+
+    def test_unchanged_while_there_is_no_estimate(self):
+        self.assertEqual(settle_clock(None, 0, (17, 42)), (0, (17, 42)))
+        self.assertEqual(settle_clock(_local_raw(17, 0), 600, None), (600, None))
 
 
 class TestPickFamily(unittest.TestCase):
@@ -1405,28 +1426,30 @@ class TestParseResetInput(unittest.TestCase):
 
 class TestResetCommitState(unittest.TestCase):
     def test_valid_sets_new_offset_no_error(self):
-        offset, error = reset_commit_state(_local_raw(17, 0), "17:42", 0)
-        self.assertEqual(offset, 42 * 60)
-        self.assertIsNone(error)
+        self.assertEqual(reset_commit_state(_local_raw(17, 0), "17:42", 0), (42 * 60, None, None))
 
     def test_invalid_keeps_offset_and_reports_error(self):
         # a bad time keeps the current offset (doesn't wipe a good correction) and
         # surfaces the error message that blocks starting.
-        offset, error = reset_commit_state(_local_raw(17, 0), "99:99", 1234)
-        self.assertEqual(offset, 1234)
+        offset, clock, error = reset_commit_state(_local_raw(17, 0), "99:99", 1234)
+        self.assertEqual((offset, clock), (1234, None))
         self.assertIsNotNone(error)
 
     def test_empty_field_clears_error_and_keeps_offset(self):
-        # the regression guard: clearing the field after a typo must NOT carry a stale
-        # error (which would dead-end the Start button) — it's a clean no-op.
-        offset, error = reset_commit_state(_local_raw(17, 0), "", 1234)
-        self.assertEqual(offset, 1234)   # current offset preserved
-        self.assertIsNone(error)         # error cleared -> Start is unblocked
+        # clearing the field after a typo must NOT carry a stale error (which would
+        # dead-end the Start button) — it's a clean no-op.
+        self.assertEqual(reset_commit_state(_local_raw(17, 0), "", 1234), (1234, None, None))
+        self.assertEqual(reset_commit_state(None, " ", 0, (9, 5)), (0, (9, 5), None))
 
-    def test_no_estimate_is_a_clean_noop(self):
-        offset, error = reset_commit_state(None, "17:42", 555)
-        self.assertEqual(offset, 555)
-        self.assertIsNone(error)
+    def test_a_time_typed_with_no_estimate_is_kept(self):
+        # It used to be dropped: with ccusage still being asked, unavailable or
+        # showing no window, a typed time went nowhere.
+        self.assertEqual(reset_commit_state(None, "17:42", 555), (555, (17, 42), None))
+
+    def test_an_invalid_time_with_no_estimate_is_still_an_error(self):
+        offset, clock, error = reset_commit_state(None, "25:00", 0, (9, 5))
+        self.assertEqual((offset, clock), (0, (9, 5)))
+        self.assertIsNotNone(error)
 
 
 class TestFittedGeometry(unittest.TestCase):

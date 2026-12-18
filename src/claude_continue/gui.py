@@ -138,7 +138,7 @@ class WatchController:
         return self._next_fire if self.is_watching() else None
 
     # --- control ---
-    def start(self, cfg) -> None:
+    def start(self, cfg, fire_clock=None) -> None:
         with self._lock:
             if self.is_watching():
                 return
@@ -147,7 +147,7 @@ class WatchController:
             self._error = None
             self._last_warning = None  # a previous run's; this one has none yet
             self._next_fire = None
-            thread = threading.Thread(target=self._run, args=(cfg,), daemon=True)
+            thread = threading.Thread(target=self._run, args=(cfg, fire_clock), daemon=True)
             self._thread = thread
             thread.start()
 
@@ -171,15 +171,17 @@ class WatchController:
         self._logger.info("%s", message)
 
     # --- internals ---
-    def _run(self, cfg) -> None:
+    def _run(self, cfg, fire_clock=None) -> None:
         try:
             # stop=Event.is_set + sleep=Event.wait => Stop interrupts the sleep at once
+            extra = {} if fire_clock is None else {"fire_clock": fire_clock}
             self._runner(
                 cfg,
                 logger=self._logger,
                 stop=self._stop.is_set,
                 sleep=self._stop.wait,
                 use_lock=True,
+                **extra,
             )
         except AlreadyRunning as e:
             self._error = str(e)
@@ -687,25 +689,8 @@ def should_annotate_continue(watching, quota, keystroke_all):
     return bool(watching and not quota and keystroke_all)
 
 
-def offset_from_clock(raw_reset, hh: int, mm: int) -> int:
-    """Seconds to add to the ccusage estimate ``raw_reset`` (tz-aware UTC) so firing
-    lands on the local wall-clock time HH:MM the user typed in the "Fire at" field.
-
-    Picks the HH:MM occurrence NEAREST the estimate (within ±1 day), so a late-evening
-    estimate corrected to an after-midnight time resolves to "20 min later", not "23h
-    earlier" — the flooring error is under an hour, so nearest is unambiguous. Pure
-    and testable. Returns a signed second count (negative if the real reset is earlier
-    than the estimate).
-
-    DST-correct: each candidate is built as a NAIVE local wall-clock time and localized
-    with ``.astimezone()`` (which reads the OS zone, DST and all), so a target on the
-    far side of a spring-forward / fall-back seam gets the offset actually in effect at
-    that wall-clock time — not the estimate's offset. (A plain ``.replace(hour=...)`` on
-    the estimate would pin the wrong offset and schedule the fire up to an hour off.)"""
-    naive = raw_reset.astimezone().replace(hour=hh, minute=mm, second=0, microsecond=0, tzinfo=None)
-    candidates = [(naive + timedelta(days=d)).astimezone() for d in (-1, 0, 1)]
-    best = min(candidates, key=lambda c: abs((c - raw_reset).total_seconds()))
-    return int(round((best - raw_reset).total_seconds()))
+# Moved to schedule (the watch loop needs it too); the name stays here for callers.
+offset_from_clock = schedule.offset_from_clock
 
 
 def format_countdown(seconds: int) -> str:
@@ -733,7 +718,8 @@ def format_countdown(seconds: int) -> str:
 
 
 def format_reset_field(raw_reset, offset_seconds: int, *, watching: bool = False,
-                       quota: bool = False, now: datetime | None = None):
+                       quota: bool = False, now: datetime | None = None,
+                       clock=None, source: str = "none"):
     """Render the GUI "Fire at" control as ``(entry_text, hint_text)``.
 
     ``entry_text`` is the time the watcher will actually fire (the ccusage estimate
@@ -764,6 +750,15 @@ def format_reset_field(raw_reset, offset_seconds: int, *, watching: bool = False
     idle), so it must not claim to be waiting for the user; a resume watch really
     does wait for the next Claude message to open one."""
     if raw_reset is None:
+        if clock is not None:
+            typed = "%02d:%02d" % clock
+            if watching:
+                return (typed, "fires at %s once Claude reports the window" % typed)
+            return (typed, "your time · applies once Claude reports the window")
+        if not watching and source == "checking":
+            return ("", "checking your usage…")
+        if not watching and source == "unavailable":
+            return ("", "usage unknown — type the time yourself")
         mins = int(round(offset_seconds / 60.0))
         kept = (" · your %+d min correction is kept" % mins) if mins else ""
         if watching and quota:
@@ -813,34 +808,53 @@ def parse_reset_input(raw_reset, text: str):
     return (offset_from_clock(raw_reset, hh, mm), None)
 
 
-def reset_commit_state(raw_reset, text: str, current_offset: int):
-    """Pure decision for committing the "Fire at" field: ``(offset, error)``.
+def reset_commit_state(raw_reset, text: str, current_offset: int, current_clock=None):
+    """Pure decision for committing the "Fire at" field: ``(offset, clock, error)``.
 
-    - valid HH:MM        -> ``(new_offset, None)``
-    - EMPTY / no estimate -> ``(current_offset, None)`` — a clean no-op that keeps the
-      current offset AND carries NO error. Critically, an emptied field must CLEAR any
-      prior invalid-input flag: a user who types a bad time and then clears the field
-      has to be able to start again (the start path refuses to run while the flag is
-      set). It still doesn't wipe a good correction (the offset is unchanged).
-    - invalid time       -> ``(current_offset, msg)`` — keep the offset, surface ``msg``.
+    ``clock`` is an ``(hour, minute)`` typed while there is no estimate to measure
+    it against (ccusage still being asked, unavailable, or no window open): it is
+    kept as typed and becomes an offset when an estimate arrives (see
+    ``settle_clock``) or, if a watch starts first, on the first window the loop
+    sees. It used to be dropped: the field was locked until an estimate came, and a
+    time typed anyway went nowhere.
 
-    The caller stores the offset and treats ``error is not None`` as the "bad" flag.
+    - valid HH:MM, estimate   -> ``(new_offset, None, None)``
+    - valid HH:MM, none       -> ``(current_offset, (hh, mm), None)``
+    - EMPTY                   -> no change and NO error. An emptied field must clear
+      a prior invalid-input flag (the start path refuses while it is set), and must
+      not wipe a good time: clearing is the explicit "use estimate".
+    - invalid time            -> no change, ``msg``.
+
     Kept Tk-free so this (the branch the start-watch gate depends on) is unit-tested."""
-    offset, error = parse_reset_input(raw_reset, text)
-    if error is not None:
-        return (current_offset, error)
-    if offset is None:
-        return (current_offset, None)
-    return (offset, None)
+    if not text.strip():
+        return (current_offset, current_clock, None)
+    try:
+        hh, mm = schedule.parse_hhmm(text)
+    except ValueError:
+        return (current_offset, current_clock, "enter a 24-hour time like 17:42")
+    if raw_reset is None:
+        return (current_offset, (hh, mm), None)
+    return (offset_from_clock(raw_reset, hh, mm), None, None)
 
 
-def reset_controls_state(*, watching: bool, has_estimate: bool, offset: int):
+def settle_clock(raw_reset, offset: int, clock):
+    """``(offset, clock)`` once an estimate is known: a pending typed time becomes
+    the offset from that estimate. Unchanged while there is none. Pure."""
+    if clock is None or raw_reset is None:
+        return (offset, clock)
+    return (offset_from_clock(raw_reset, *clock), None)
+
+
+def reset_controls_state(*, watching: bool, offset: int, pending: bool = False):
     """``(entry_enabled, estimate_btn_enabled)`` for the "Fire at" controls. The field
-    locks while a watch runs (settings apply at start) or before an estimate exists to
-    correct against; the "use estimate" button is dead when already on the estimate
-    (offset 0). Pure, so the lock logic is unit-testable apart from the Tk glue."""
-    entry_enabled = not watching and has_estimate
-    btn_enabled = not watching and offset != 0
+    takes a time whenever no watch runs — with or without an estimate (it used to
+    open only once ccusage had answered, so at every start it was locked for as long
+    as that took, and for good when there was no window or no ccusage). It locks
+    while a watch runs, because settings apply at start. "Use estimate" is live when
+    there is something to go back from: a correction, or a typed time still
+    waiting for an estimate. Pure, so the lock logic is unit-tested apart from Tk."""
+    entry_enabled = not watching
+    btn_enabled = not watching and (offset != 0 or pending)
     return (entry_enabled, btn_enabled)
 
 
@@ -1108,7 +1122,9 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     # instances panel is an independent view of running processes, not the action.)
     app_cfg = effective_cfg(resolve())
     # heterogeneous UI state bags mutated by worker threads, read on the main thread
-    poll: dict[str, Any] = {"reset_at": None, "note": "", "busy": False,
+    # "source": what the estimate is — "checking" until ccusage first answers, then
+    # "window", "none" (no window open) or "unavailable".
+    poll: dict[str, Any] = {"reset_at": None, "note": "", "busy": False, "source": "checking",
                             "sessions": None, "sessions_note": "", "sessions_busy": False,
                             # cwd -> limits.LimitState for the listed instances; None
                             # when the gate is off (nothing to report per session).
@@ -1122,7 +1138,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     # which mode the running watch is in, so the right button shows "Stop"; "offset"
     # is the correction the running worker was started with — the countdown reads this
     # snapshot (not the live field), so a mid-watch edit can't make the label lie.
-    watch_mode: dict[str, Any] = {"quota": False, "offset": 0}
+    watch_mode: dict[str, Any] = {"quota": False, "offset": 0, "clock": None}
     # user override of the fire time: a signed second correction to ccusage's reset
     # estimate (the "Fire at" field). Seeded from config (rounded to whole minutes —
     # the field is minute-granular) so a CLI/env value pre-fills it; a junk config
@@ -1132,7 +1148,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         _seed_offset = int(round(float(app_cfg.reset_offset) / 60.0)) * 60
     except (TypeError, ValueError):
         _seed_offset = 0
-    override: dict[str, Any] = {"offset": _seed_offset, "bad": False}
+    # "clock": an (hour, minute) typed while there was no estimate (reset_commit_state)
+    override: dict[str, Any] = {"offset": _seed_offset, "bad": False, "clock": None}
     # "seen": largest content size the window has been fitted to, None until the first
     # fit; "capped": see capped_in; "told"/"warned": the watch error, and whether the current run of warnings,
     # was already taken care of (see tell_if_hidden)
@@ -1389,9 +1406,11 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                 block = ccusage.get_active_block()
                 poll["reset_at"] = block.reset_at if block else None
                 poll["note"] = "" if block else "no active window yet"
+                poll["source"] = "window" if block else "none"
             except Exception:  # noqa: BLE001
                 poll["reset_at"] = None
                 poll["note"] = "ccusage unavailable"
+                poll["source"] = "unavailable"
             finally:
                 poll["busy"] = False
 
@@ -1489,9 +1508,15 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # The toggle state drives both the hint wording (present tense only while it's
         # actually firing) and the field lock below.
         watching = controller.is_watching() or controller.is_stopping()
+        if not watching:
+            # An estimate has arrived for a time typed before it: measure it now.
+            override["offset"], override["clock"] = settle_clock(
+                poll["reset_at"], override["offset"], override["clock"])
         entry_text, hint_text = format_reset_field(
             poll["reset_at"], override["offset"],
-            watching=watching, quota=watch_mode["quota"])
+            watching=watching, quota=watch_mode["quota"],
+            clock=watch_mode["clock"] if watching else override["clock"],
+            source=poll["source"])
         # The HINT is repainted whatever the cursor is doing. It carries a live
         # countdown now, so the old "skip the whole repaint while this field has
         # focus" guard froze it at whatever it said when the cursor landed — a cursor
@@ -1517,7 +1542,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # An estimate going away mid-edit is the case that must NOT disable it: that
         # would strand a half-typed time behind a dead field.
         entry_enabled, btn_enabled = reset_controls_state(
-            watching=watching, has_estimate=poll["reset_at"] is not None, offset=override["offset"])
+            watching=watching, offset=override["offset"], pending=override["clock"] is not None)
         if watching or not focused:
             reset_entry.config(state="normal" if entry_enabled else "disabled")
         reset_estimate_btn.config(state="normal" if btn_enabled else "disabled")
@@ -1529,8 +1554,9 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # Start button, which refuses to run while "bad" is set.
         if controller.is_watching() or controller.is_stopping():
             return  # settings are locked while watching; ignore a stray late commit
-        offset, error = reset_commit_state(poll["reset_at"], reset_entry.get(), override["offset"])
-        override["offset"] = offset
+        offset, clock, error = reset_commit_state(poll["reset_at"], reset_entry.get(),
+                                                  override["offset"], override["clock"])
+        override["offset"], override["clock"] = offset, clock
         override["bad"] = error is not None
         if error is not None:
             reset_hint.configure(text=error, foreground=_NOTE_WARN)
@@ -1540,6 +1566,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
 
     def use_estimate():
         override["offset"] = 0
+        override["clock"] = None
         override["bad"] = False
         render_reset_field()
 
@@ -1690,8 +1717,11 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             return
         watch_mode["quota"] = quota
         watch_mode["offset"] = override["offset"]  # snapshot the offset the worker runs with
+        watch_mode["clock"] = override["clock"]
         layout["told"], layout["warned"] = None, False  # the same failure twice is news
-        controller.start(cfg)
+        # A time typed with no estimate yet: the loop measures it against the first
+        # window it sees (watch.run's fire_clock).
+        controller.start(cfg, fire_clock=override["clock"])
         render_reset_field()  # lock the field NOW, not on the next refresh tick (~1s later)
         poll_ccusage()
 

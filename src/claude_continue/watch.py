@@ -23,7 +23,7 @@ from __future__ import annotations
 import signal
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
 
@@ -58,6 +58,9 @@ class _Plan:
     target: datetime | None = None
     block: Block | None = None
     reason: str = ""
+    # Set when a wall-clock fire time (see run's fire_clock) was turned into an
+    # offset against this plan's window: the loop keeps it for every later window.
+    settled_offset: int | None = None
 
 
 @dataclass
@@ -90,7 +93,7 @@ def _fire(cfg: Config, perform: Performer, logger) -> _FireResult:
 
 
 def _next_plan(cfg: Config, now: datetime, get_block: BlockGetter, logger,
-               fired: Optional[dict] = None) -> _Plan:
+               fired: Optional[dict] = None, fire_clock=None) -> _Plan:
     # A configured fixed schedule is treated as the primary trigger.
     if cfg.at or cfg.every_hours:
         target = schedule.fixed_target(
@@ -111,6 +114,10 @@ def _next_plan(cfg: Config, now: datetime, get_block: BlockGetter, logger,
             return _Plan("fire", target=now, reason="quota: no active window — opening one")
         return _Plan("poll", reason="idle (no active window)")
 
+    settled = None
+    if fire_clock is not None:
+        settled = schedule.offset_from_clock(block.reset_at, *fire_clock)
+        cfg = replace(cfg, reset_offset=settled)
     already = (fired or {}).get(block.id, ())
     target = schedule.next_target(block, cfg.buffer, cfg.reset_offset)
     if cfg.reset_offset:
@@ -134,9 +141,11 @@ def _next_plan(cfg: Config, now: datetime, get_block: BlockGetter, logger,
         raw = schedule.next_target(block, cfg.buffer, 0)
         if raw > target and raw not in already:
             return _Plan("fire", target=raw, block=block,
-                         reason="%s — retrying at the uncorrected reset" % reason)
-        return _Plan("poll", block=block, reason="window %s already handled" % block.id)
-    return _Plan("fire", target=target, block=block, reason=reason)
+                         reason="%s — retrying at the uncorrected reset" % reason,
+                         settled_offset=settled)
+        return _Plan("poll", block=block, reason="window %s already handled" % block.id,
+                     settled_offset=settled)
+    return _Plan("fire", target=target, block=block, reason=reason, settled_offset=settled)
 
 
 def _sessions_can_drive(cfg: Config) -> bool:
@@ -352,7 +361,12 @@ def run(
     use_lock: bool = True,
     max_fires: Optional[int] = None,
     snapshot: Optional[Callable] = None,
+    fire_clock=None,
 ) -> None:
+    """Run the loop until ``stop``. ``fire_clock`` is an ``(hour, minute)`` the user
+    typed as the fire time before any window was known (the GUI's "Fire at" with
+    no estimate): the first window the loop sees turns it into ``reset_offset``,
+    kept for every window after, as a correction typed against an estimate is."""
     logger = logger or get_logger()
     clock = clock or _utc_now
     get_block = get_block or ccusage_mod.get_active_block
@@ -439,7 +453,14 @@ def run(
                              reason="the sessions' own stated reset")
                 pending = pending_block = None
             else:
-                plan = _next_plan(cfg, clock(), get_block, logger, fired_targets)
+                plan = _next_plan(cfg, clock(), get_block, logger, fired_targets,
+                                  fire_clock=fire_clock)
+                if plan.settled_offset is not None:
+                    cfg = replace(cfg, reset_offset=plan.settled_offset)
+                    logger.info("fire time %02d:%02d is %+d min from this window's estimate; "
+                                "kept for later windows", fire_clock[0], fire_clock[1],
+                                round(plan.settled_offset / 60))
+                    fire_clock = None
 
             if plan.kind == "poll" and plan.block is None and snapshot is not None \
                     and not (cfg.at or cfg.every_hours) and _sessions_can_drive(cfg) \

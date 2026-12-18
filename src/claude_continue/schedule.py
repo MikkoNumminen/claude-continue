@@ -86,6 +86,27 @@ def fixed_target(
     raise ValueError("fixed_target requires either `at` or `every_hours`")
 
 
+def offset_from_clock(raw_reset, hh: int, mm: int) -> int:
+    """Seconds to add to the ccusage estimate ``raw_reset`` (tz-aware UTC) so firing
+    lands on the local wall-clock time HH:MM the user typed in the "Fire at" field.
+
+    Picks the HH:MM occurrence NEAREST the estimate (within ±1 day), so a late-evening
+    estimate corrected to an after-midnight time resolves to "20 min later", not "23h
+    earlier" — the flooring error is under an hour, so nearest is unambiguous. Pure
+    and testable. Returns a signed second count (negative if the real reset is earlier
+    than the estimate).
+
+    DST-correct: each candidate is built as a NAIVE local wall-clock time and localized
+    with ``.astimezone()`` (which reads the OS zone, DST and all), so a target on the
+    far side of a spring-forward / fall-back seam gets the offset actually in effect at
+    that wall-clock time — not the estimate's offset. (A plain ``.replace(hour=...)`` on
+    the estimate would pin the wrong offset and schedule the fire up to an hour off.)"""
+    naive = raw_reset.astimezone().replace(hour=hh, minute=mm, second=0, microsecond=0, tzinfo=None)
+    candidates = [(naive + timedelta(days=d)).astimezone() for d in (-1, 0, 1)]
+    best = min(candidates, key=lambda c: abs((c - raw_reset).total_seconds()))
+    return int(round((best - raw_reset).total_seconds()))
+
+
 def parse_hhmm(s: str) -> tuple[int, int]:
     parts = s.strip().split(":")
     if len(parts) != 2:
