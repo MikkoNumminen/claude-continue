@@ -128,15 +128,10 @@ def _next_plan(cfg: Config, now: datetime, get_block: BlockGetter, logger,
 
     settled = None
     if fire_clock is not None:
-        # The instant the window handed over (``fire_at``) when it is a correction of
-        # this window: re-deriving it from HH:MM picked the other of the two 02:30s on
-        # the night the clocks go back, an hour off what the window showed.
-        if fire_at is not None and fire_at > now and abs(
-                (fire_at - block.reset_at).total_seconds()) <= schedule.MAX_CORRECTION_S:
-            settled = int(round((fire_at - block.reset_at).total_seconds()))
-        else:
-            settled = schedule.settle_typed_time(block.reset_at, fire_clock[0],
-                                                 fire_clock[1], now)
+        # The instant the window handed over (``fire_at``) when it fits, by the rule
+        # the window settles by too (schedule.settle_pending).
+        settled = schedule.settle_pending(block.reset_at, fire_clock[0], fire_clock[1],
+                                          now, at=fire_at)
         if settled is None:
             logger.warning("the typed time %02d:%02d is more than 5 h from this window's "
                            "reset (%s); using the estimate", fire_clock[0], fire_clock[1],

@@ -10,7 +10,9 @@ rules; each has a test or a reason.
 2. **When it continues.** "CONTINUE AT" and the time, the largest text in the window
    (28 pt bold), with the time left beside it ("in 2h 13m").
 3. **What happens then.** The main button says it: "Wait until 19:42, then continue".
-   The line under it says it sends nothing now.
+   The line under it says it sends nothing now, or, when the time shown has
+   passed, that it has ("The time shown has passed."; the button then reads
+   "Continue in a moment").
 
 ## Layout
 
@@ -20,12 +22,12 @@ Top to bottom, left-aligned, one column:
 | --- | --- | --- |
 | header | status dot + status | yes (last) |
 | caption | "CONTINUE AT" | yes |
-| time row | entry · time left · "Use estimate" (only when the time differs from the estimate) | no |
+| time row | entry · time left · "Use estimate" (while not watching, when there is something to go back from: a correction, or a typed time waiting for an estimate) | no |
 | hint | where the time comes from, or the input error | yes (last when it is an error) |
 | limit | "Only continue sessions that hit the limit" checkbox | no |
 | limit hint | only when the setting couldn't be saved | yes |
 | action | the main button, or while watching: "Watching · continues at HH:MM" + "Stop watching" | no |
-| note | "Sends nothing until then." ("Sends at once." when the time shown has passed, and the button reads "Continue now") | yes |
+| note | "Sends nothing until then." ("The time shown has passed." when it has, and the button reads "Continue in a moment") | yes |
 | sessions card | the Claude instances list | yes (first) |
 | quota | "Keep a usage window open" | no |
 | update status | version line | yes |
@@ -56,7 +58,9 @@ way; an empty label takes no space (`grid_remove`).
   time on the main button or the watch panel, while a watch is not armed (polling,
   between fires) or while a typed time waits for a usage reading to be measured
   against. A typed time settles, in the window and in the loop alike, by
-  `schedule.settle_typed_time`: never onto a moment already past, and not more than
+  `schedule.settle_pending`: on the instant the window kept for it when that is
+  still ahead and within five hours of the estimate, else on the nearest HH:MM
+  (`schedule.settle_typed_time`); never onto a moment already past, and not more than
   five hours from the estimate (then the estimate stands). The loop reports what it
   settled on, and the window keeps that. A typed time that no window settles before
   its moment is used up then (it was the floor for the sessions' own continue): the
@@ -97,11 +101,15 @@ way; an empty label takes no space (`grid_remove`).
   press within half a second of a swap is ignored (`swap_settled`), so the second
   click of a double-click never lands on the control that just took the place.
   Stop repaints at once. The field's tooltip is not shown over its error.
-- **What the time means**: before Start it is the reset (estimated, or typed);
-  while watching it is the moment the loop is armed for, the reset plus the buffer,
-  or where a typed time still pending settles on a window that appeared since.
-  When the time shown has passed, the main button reads "Continue now" and the note
-  "Sends at once.": pressing it fires within seconds.
+- **What the time means**: before Start it is the reset (estimated, or typed).
+  While watching, once the loop is armed, it is the moment it is armed for: the
+  reset plus the buffer, so it moves on by the buffer at that point. Until then it
+  is still the reset (with the correction), or where a typed time still pending
+  settles on a window that appeared since.
+  When a time in force has passed, the main button reads "Continue in a moment" and
+  the note "The time shown has passed.": pressing it starts the watch, which
+  continues after the buffer. A typed time not yet in force that passes is refused
+  at once ("That time has passed"), as Start would refuse it.
 - **Spacing**: one scale for the gaps between rows and groups (4, 8, 16, 24 px at 100 %;
   4 inside a group, 16 between groups, 24 before the sessions card), multiplied by the display scale
   (`ui_scale` from `winfo_fpixels("1i") / 96`, at least 1). Wrap lengths, the status dot

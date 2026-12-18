@@ -160,6 +160,21 @@ def settle_typed_time(raw_reset, hh: int, mm: int, now: datetime) -> int | None:
     return offset if abs(offset) <= MAX_CORRECTION_S else None
 
 
+def settle_pending(raw_reset, hh: int, mm: int, now: datetime,
+                   at: datetime | None = None) -> int | None:
+    """:func:`settle_typed_time`, preferring ``at``, the instant the window kept for
+    the typed time, when it is still ahead and a correction of this window: on the
+    night the clocks go back, re-deriving it from HH:MM took the other of the two
+    02:30s, an hour off what the window showed. The window and the loop both settle
+    by this, so the same input fires at the same instant whenever the estimate
+    arrives. Pure."""
+    if at is not None and at > now:
+        offset = int(round((at - raw_reset).total_seconds()))
+        if abs(offset) <= MAX_CORRECTION_S:
+            return offset
+    return settle_typed_time(raw_reset, hh, mm, now)
+
+
 def parse_hhmm(s: str) -> tuple[int, int]:
     parts = s.strip().split(":")
     if len(parts) != 2:

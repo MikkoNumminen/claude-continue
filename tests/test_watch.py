@@ -911,10 +911,30 @@ class TestAFireTimeTypedBeforeAnyWindow(unittest.TestCase):
             plan = watch._next_plan(cfg(buffer=0), T0, lambda t: block(1, reset),
                                     mock.Mock(), fire_clock=(1, 2), fire_at=fire_at)
             self.assertEqual(plan.settled_offset, -40 * 60)
-            # without it (or when it is no correction of this window), as before
+            # without it, as before
             plan = watch._next_plan(cfg(buffer=0), T0, lambda t: block(1, reset),
                                     mock.Mock(), fire_clock=(1, 2))
             self.assertEqual(plan.settled_offset, other)
+            # no correction of this window (over 5 h from it), or already past: as before
+            for at in (reset + timedelta(hours=6), T0 - timedelta(minutes=1), T0):
+                plan = watch._next_plan(cfg(buffer=0), T0, lambda t: block(1, reset),
+                                        mock.Mock(), fire_clock=(1, 2), fire_at=at)
+                self.assertEqual(plan.settled_offset, other, at)
+
+    def test_run_hands_the_kept_instant_to_the_plan(self):
+        # run() must pass the instant on: outside a clocks-change night both ways
+        # agree, so only a differing re-derivation shows it is used.
+        T0, reset = utc(2026, 6, 14, 6), utc(2026, 6, 14, 8)
+        fire_at = reset - timedelta(minutes=40)
+        logger, fc, fired = mock.Mock(), FakeClock(T0), []
+        with mock.patch.object(watch.schedule, "settle_typed_time", return_value=3600):
+            watch.run(cfg(buffer=0), logger=logger, clock=fc.now, sleep=fc.sleep,
+                      get_block=lambda t: block(1, reset),
+                      perform=lambda c, dry_run=False: fired.append(fc.now()) or ["s"],
+                      snapshot=lambda: action_mod.Snapshot(known=False),
+                      stop=lambda: len(fired) >= 1, use_lock=False, max_fires=1,
+                      fire_clock=(1, 2), fire_at=fire_at)
+        self.assertEqual(fired, [fire_at])
 
     def test_the_settled_correction_is_reported_for_the_window(self):
         T0, reset = utc(2026, 6, 14, 6), utc(2026, 6, 14, 8)

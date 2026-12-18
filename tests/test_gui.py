@@ -56,6 +56,8 @@ from claude_continue.gui import (
     HINT_PAST_TIME,
     watch_commands,
     swap_settled,
+    due_in_force,
+    settle_clock as _settle_clock,
     NOTE_NOW,
     DUE_NOW,
     update_prompt_text,
@@ -1327,9 +1329,10 @@ class TestWatchCommands(unittest.TestCase):
         cmds["primary"]()
         cmds["quota"]()
         start.assert_not_called()
+        # Stop is never held back: dropped, the watch would still send
         c = self._controller(True)
         watch_commands(c, {"quota": False}, start, ready=lambda: False)["stop"]()
-        c.request_stop.assert_not_called()
+        c.request_stop.assert_called_once_with()
 
     def test_stop_repaints_at_once(self):
         c, repaint = self._controller(True), mock.Mock()
@@ -1409,8 +1412,11 @@ class TestWindowWords(unittest.TestCase):
         shown, left, _hint = fire_view(now + timedelta(minutes=15), -30 * 60, now=now,
                                        source="ccusage")
         self.assertEqual(left, DUE_NOW)
-        self.assertEqual(primary_label(shown, due=left == DUE_NOW), "Continue now")
-        self.assertLessEqual(len(NOTE_NOW.split()), len(NOTE_IDLE.split()))
+        self.assertTrue(due_in_force(left, bad=False))
+        self.assertFalse(due_in_force(left, bad=True))  # an error: nothing to start on
+        self.assertEqual(primary_label(shown, due=True), "Continue in a moment")
+        self.assertNotIn("nothing", NOTE_NOW)  # it doesn't wait for the time shown
+        self.assertLessEqual(len(NOTE_NOW.split()), 6)
         # ahead of now, it still waits
         later = fire_view(now + timedelta(hours=1), 0, now=now, source="ccusage")
         self.assertNotEqual(later[1], DUE_NOW)
@@ -1425,6 +1431,15 @@ class TestWindowWords(unittest.TestCase):
         shown = fire_view(reset, 0, watching=True, now=now, source="ccusage",
                           clock=(typed.hour, typed.minute))[0]
         self.assertEqual(shown, typed.strftime("%H:%M"))
+        # the instant the window kept wins over a re-derivation, as in the loop
+        kept = now + timedelta(hours=1, minutes=55)
+        with mock.patch.object(gui.schedule, "settle_typed_time", return_value=3600):
+            self.assertEqual(fire_view(reset, 0, watching=True, now=now, source="ccusage",
+                                       clock=(typed.hour, typed.minute), clock_at=kept)[0],
+                             typed.strftime("%H:%M"))
+            # and so does the field before Start
+            self.assertEqual(_settle_clock(reset, 0, (typed.hour, typed.minute), now, kept),
+                             (int((kept - reset).total_seconds()), None))
         # over five hours from the window: the loop fires at the estimate (T12)
         far = (reset + timedelta(hours=6)).astimezone()
         self.assertEqual(fire_view(reset, 600, watching=True, now=now, source="ccusage",

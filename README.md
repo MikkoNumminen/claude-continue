@@ -160,8 +160,8 @@ instead.
   whenever the app isn't watching. ccusage floors the window start to the whole hour,
   so its estimate can run *early*; type the real time and claude-continue reuses that
   same gap on **every** later window. A typed time is checked as you go, and the
-  error shows under the field. **Use estimate** (shown when the time differs from
-  the estimate) goes back to it. An edit here is not saved: it lasts until the app
+  error shows under the field. **Use estimate** (shown while not watching, when you
+  have a correction or a typed time waiting for an estimate) goes back to it. An edit here is not saved: it lasts until the app
   closes. Set `reset_offset` in the config file, or `--reset-offset SECONDS` on the
   CLI, for an unattended `watch`/`install`.
 - **Wait until 19:42, then continue** — the one main button. It starts waiting and

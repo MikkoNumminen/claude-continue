@@ -779,7 +779,7 @@ SESSIONS_NOT_LISTED = "not shown here"
 HINT_FAR_TIME = "Over 5 hours from the estimate"
 _MAX_CORRECTION_S = 5 * 3600
 NOTE_IDLE = "Sends nothing until then."
-NOTE_NOW = "Sends at once."  # the time shown has passed: the button continues now
+NOTE_NOW = "The time shown has passed."  # the button doesn't wait for it
 DUE_NOW = "due now"
 LIMIT_NOT_SAVED = "Not saved"  # under the switch when saving fails
 # Every hint the fire time can show, and the note under the action: one of each is
@@ -791,7 +791,8 @@ HELPER_LINES = (HINT_ESTIMATE, HINT_SET, HINT_CHECKING, HINT_UNKNOWN, HINT_NO_WI
 
 def fire_view(raw_reset, offset_seconds: int, *, watching: bool = False,
               quota: bool = False, now: datetime | None = None, clock=None,
-              source: str = "none", armed: datetime | None = None):
+              source: str = "none", armed: datetime | None = None,
+              clock_at: datetime | None = None):
     """The fire time block as ``(time, left, hint)``: the HH:MM in the big field,
     the time left beside it ("in 2h 09m", or ""), and one short line under it. Pure.
 
@@ -811,7 +812,7 @@ def fire_view(raw_reset, offset_seconds: int, *, watching: bool = False,
             # A typed time still pending: the loop settles it on this window when it
             # next looks (or, over five hours from it, fires at the estimate), not on
             # the correction from before. Shown so until the loop is armed.
-            settled = schedule.settle_typed_time(raw_reset, clock[0], clock[1], now)
+            settled = schedule.settle_pending(raw_reset, clock[0], clock[1], now, at=clock_at)
             offset_seconds = 0 if settled is None else settled
         # The offset goes on the UTC instant and is localised after (see
         # offset_from_clock): a local datetime would keep the pre-DST offset.
@@ -844,13 +845,20 @@ def fire_view(raw_reset, offset_seconds: int, *, watching: bool = False,
     return ("", "", HINT_NO_WINDOW + kept)
 
 
+def due_in_force(left: str, *, bad: bool) -> bool:
+    """Whether the main button has nothing to wait for: the time shown has passed
+    and the field holds no error. (A passed time not yet in force is refused before
+    this is asked; see render_reset_field.) Pure."""
+    return left == DUE_NOW and not bad
+
+
 def primary_label(time_text: str, due: bool = False) -> str:
     """The primary button: what pressing it does. It starts a wait and sends
     nothing now, so it names the time it waits for; when that time has passed
-    (``due``: a correction kept from before, an estimate running early), pressing
-    it continues at once, and it says so."""
+    (``due``: a correction in force from before, an estimate running early), there
+    is nothing left to wait for but the buffer, and it says so."""
     if due:
-        return "Continue now"
+        return "Continue in a moment"
     if time_text:
         return "Wait until %s, then continue" % time_text
     return "Wait for the reset, then continue"
@@ -920,8 +928,9 @@ def watch_commands(controller, watch_mode, start_watch, ready=lambda: True,
             start_watch(quota=True)
 
     def stop():
-        if not ready():
-            return
+        # Never held back by ready(): a Stop dropped is a watch that still sends,
+        # while a Stop that lands from a double-click on Start only stops what was
+        # just started, sending nothing.
         if busy():
             controller.request_stop()
             repaint()
@@ -1129,26 +1138,28 @@ def settled_field_text(typed: str, shown: str):
 
 
 def settle_field(raw_reset, offset: int, clock, entered: int,
-                 now: datetime | None = None):
+                 now: datetime | None = None, clock_at: datetime | None = None):
     """:func:`settle_clock`, and the correction in force with it: a pending time
     settled into a correction is the one a newly typed time is measured from (left
     behind, the old one would let a past time through as "already in force"). Pure."""
-    new_offset, new_clock = settle_clock(raw_reset, offset, clock, now)
+    new_offset, new_clock = settle_clock(raw_reset, offset, clock, now, clock_at)
     if clock is not None and new_clock is None:
         entered = field_anchor("settled", new_offset, entered)
     return new_offset, new_clock, entered
 
 
-def settle_clock(raw_reset, offset: int, clock, now: datetime | None = None):
+def settle_clock(raw_reset, offset: int, clock, now: datetime | None = None,
+                 clock_at: datetime | None = None):
     """``(offset, clock)`` once an estimate is known: a pending typed time becomes
     the offset from that estimate, by the rule the loop uses
-    (:func:`schedule.settle_typed_time`): never a moment already past, and not one
+    (:func:`schedule.settle_pending`: the instant kept for it, ``clock_at``, when it
+    fits; else the nearest HH:MM), never a moment already past, and not one
     more than five hours from the estimate — that one is dropped for the estimate.
     Unchanged while there is no estimate. Pure."""
     if clock is None or raw_reset is None:
         return (offset, clock)
-    settled = schedule.settle_typed_time(raw_reset, clock[0], clock[1],
-                                         now or datetime.now(timezone.utc))
+    settled = schedule.settle_pending(raw_reset, clock[0], clock[1],
+                                      now or datetime.now(timezone.utc), at=clock_at)
     return (0 if settled is None else settled, None)  # 0: the estimate itself
 
 
@@ -1488,7 +1499,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     # which mode the running watch is in, so the right button shows "Stop"; "offset"
     # is the correction the running worker was started with — the countdown reads this
     # snapshot (not the live field), so a mid-watch edit can't make the label lie.
-    watch_mode: dict[str, Any] = {"quota": False, "offset": 0, "clock": None}
+    watch_mode: dict[str, Any] = {"quota": False, "offset": 0, "clock": None,
+                                  "clock_at": None}
     # user override of the fire time: a signed second correction to ccusage's reset
     # estimate (the "Fire at" field). Seeded from config (rounded to whole minutes —
     # the field is minute-granular) so a CLI/env value pre-fills it; a junk config
@@ -1937,6 +1949,17 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     # after is ignored, see swap_settled), and whether the time shown is due now.
     action_place = {"swapped": float("-inf"), "due": False}
 
+    def paint_idle_note():
+        # The line under the main button while idle (a watch's error, when there is
+        # one, is painted by refresh and kept).
+        if controller.error or controller.is_watching() or controller.is_stopping():
+            return
+        if can_start_watch(upd["phase"]):
+            note.configure(text=NOTE_NOW if action_place["due"] else NOTE_IDLE,
+                           foreground=palette["muted"])
+        else:
+            note.configure(text=NOTE_UPDATING, foreground=_NOTE_WARN)  # DECISION U3
+
     def render_action(watching, stopping, time_text, due=False):
         # Idle: the primary button, named after what it does. Watching: in its place,
         # the state, the fire time and Stop watching.
@@ -1949,6 +1972,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                                                     time_text=time_text, stopping=stopping))
             stop_button.config(text="Stopping…" if stopping else STOP_LABEL,
                                state="disabled" if stopping else "normal")
+            action_place["due"] = False
             if not watch_panel.winfo_manager():
                 watch_panel.pack(fill="x")
                 if focus in ("", ".", str(root), str(button), str(quota_button)):
@@ -1963,6 +1987,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             # (DECISION U3), which the note under the button says.
             startable = can_start_watch(upd["phase"])
             action_place["due"] = due
+            paint_idle_note()
             button.config(text=primary_label(time_text, due=due),
                           state="normal" if startable and not override["bad"] else "disabled")
             if not button.winfo_manager():
@@ -1982,7 +2007,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             # An estimate has arrived for a time typed before it: measure it now.
             pending = override["clock"]
             override["offset"], override["clock"], override["entered"] = settle_field(
-                poll["reset_at"], override["offset"], override["clock"], override["entered"])
+                poll["reset_at"], override["offset"], override["clock"], override["entered"],
+                clock_at=override["clock_at"])
             if recheck_field(pending, override["clock"],
                              focused=str(root.tk.call("focus")) == str(reset_entry)):
                 commit_reset_time()  # repaints, or shows why the time can't be taken
@@ -2001,7 +2027,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             poll["reset_at"], watch_mode["offset"] if watching else override["offset"],
             watching=watching, quota=watch_mode["quota"],
             clock=watch_mode["clock"] if watching else override["clock"],
-            source=poll["source"], armed=controller.next_fire if watching else None)
+            source=poll["source"], armed=controller.next_fire if watching else None,
+            clock_at=watch_mode["clock_at"] if watching else None)
         # Asked of Tcl, not root.focus_get(): that raises KeyError while one of Tk's own
         # dialogs (X11 draws them as Tcl widgets) has the focus, and an exception here
         # ends the refresh loop for good.
@@ -2030,9 +2057,16 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             if str(root.tk.call("focus")) == str(reset_estimate_btn):
                 reset_entry.focus_set()  # don't strand the keyboard on a hidden control
             reset_estimate_btn.pack_forget()
+        due = left == DUE_NOW and not override["bad"]
+        if due and not watching and poll["reset_at"] is not None \
+                and override["offset"] != override["entered"]:
+            # A time typed against the estimate, not yet in force, has come: Start
+            # would refuse it ("That time has passed"), so say so now, not on the press.
+            commit_reset_time()
+            return
         render_action(watching, controller.is_stopping(),
                       entry_text if left and not override["bad"] else "",
-                      due=left == DUE_NOW and not override["bad"])
+                      due=due_in_force(left, bad=override["bad"]))
 
     def expire_typed_time():
         # A time typed with no estimate whose moment has passed (a watch stopped
@@ -2050,6 +2084,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             show_field_error(HINT_PAST_TIME)
 
     def show_field_error(error):
+        hide_tip()  # it sits where the error goes
         reset_hint.configure(text=error, foreground=_NOTE_WARN)
         time_left.configure(text="")
         render_action(False, False, "")
@@ -2155,6 +2190,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             override["offset"], override["clock"] = settled, None
             override["entered"] = field_anchor("settled", settled, override["entered"])
             watch_mode["offset"], watch_mode["clock"] = settled, None
+            watch_mode["clock_at"] = None
         status.config(text=status_text(watching=watching, stopping=stopping,
                                        error=bool(controller.error)))
         if controller.error:
@@ -2173,11 +2209,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             note.configure(text=short_message(text), foreground=color or palette["muted"])
         else:
             set_dot(palette["idle"])
-            if can_start_watch(upd["phase"]):
-                note.configure(text=NOTE_NOW if action_place["due"] else NOTE_IDLE,
-                               foreground=palette["muted"])
-            else:
-                note.configure(text=NOTE_UPDATING, foreground=_NOTE_WARN)  # DECISION U3
+            paint_idle_note()
         if win_instances_mode(app_cfg):
             live = should_annotate_continue(watching, watch_mode["quota"], app_cfg.keystroke_all)
             render_panel(instance_rows(
@@ -2253,6 +2285,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         watch_mode["quota"] = quota
         watch_mode["offset"] = override["offset"]  # snapshot the offset the worker runs with
         watch_mode["clock"] = override["clock"]
+        watch_mode["clock_at"] = override["clock_at"] if override["clock"] else None
         layout["told"], layout["warned"] = None, False  # the same failure twice is news
         # A time typed with no estimate yet: the loop measures it against the first
         # window it sees (watch.run's fire_clock).
