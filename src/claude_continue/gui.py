@@ -924,19 +924,33 @@ def focus_after_swap(watching: bool) -> str:
     return "stop" if watching else "field"
 
 
-def field_follows(focused: bool, text: str, painted_text) -> bool:
+def apply_poll(poll) -> bool:
+    """Apply the estimate the poll thread handed over (``poll["incoming"]``) to
+    ``poll``, on the UI thread: whether there was one. The thread never writes
+    ``reset_at`` itself, so it can't change under a handler. Pure."""
+    incoming = poll.pop("incoming", None)
+    if incoming is None:
+        return False
+    poll["reset_at"], poll["note"], poll["source"] = incoming
+    return True
+
+
+def field_follows(focused: bool, text: str, painted_text, edited: bool = False) -> bool:
     """Whether the "Fire at" field is repainted from the estimate: when the cursor
-    is elsewhere, or in it but its text is the one last painted (focus alone, as
-    after Stop, is not an edit). An edited field is left as typed. Pure."""
-    return not focused or text == painted_text
+    is elsewhere, or in it with nothing edited (focus alone, as after Stop, is not
+    an edit). Edited is a key that changed the text since the last paint, or a
+    text other than the one painted (a paste). An edited field is left as typed,
+    even when cleared back to what was painted. Pure."""
+    return not focused or (not edited and text == painted_text)
 
 
-def field_edited(focused: bool, text: str, painted_text, *, bad: bool) -> bool:
+def field_edited(focused: bool, text: str, painted_text, *, bad: bool,
+                 edited: bool = False) -> bool:
     """Whether Start reads the field as typed rather than as painted: it is being
     edited, or shows an error (its text is the user's, and the error path says
     why it can't start; a "time changed" dialog there repeated on every press,
     since nothing is painted over an error). Pure."""
-    return bad or not field_follows(focused, text, painted_text)
+    return bad or not field_follows(focused, text, painted_text, edited)
 
 
 def estimate_moved_under(edited: bool, painted, current) -> bool:
@@ -1936,15 +1950,17 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         poll["busy"] = True
 
         def work():
+            # Handed over, not written into poll: the UI thread applies it at the
+            # top of its tick (apply_poll), so no handler (a Start press, a commit)
+            # sees the estimate change halfway, and the field is repainted in the
+            # tick the estimate changes.
             try:
                 block = ccusage.get_active_block()
-                poll["reset_at"] = block.reset_at if block else None
-                poll["note"] = "" if block else "no active window yet"
-                poll["source"] = "window" if block else "none"
+                poll["incoming"] = (block.reset_at if block else None,
+                                    "" if block else "no active window yet",
+                                    "window" if block else "none")
             except Exception:  # noqa: BLE001
-                poll["reset_at"] = None
-                poll["note"] = "ccusage unavailable"
-                poll["source"] = "unavailable"
+                poll["incoming"] = (None, "ccusage unavailable", "unavailable")
             finally:
                 poll["busy"] = False
 
@@ -2055,6 +2071,17 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                     {"stop": stop_button, "field": reset_entry}[focus_after_swap(False)].focus_set()
             quota_button.config(state="normal" if startable else "disabled")
 
+    def being_edited():
+        # The cursor in the field with something typed: focus alone (as after
+        # Stop) is not an edit (field_follows).
+        return not field_follows(str(root.tk.call("focus")) == str(reset_entry),
+                                 reset_entry.get(), override.get("painted_text"),
+                                 override.get("edited", False))
+
+    def note_edit(_e=None):
+        if reset_entry.get() != override.get("painted_text"):
+            override["edited"] = True
+
     def render_reset_field():
         # Repaint the fire time from the live estimate + current correction. The hint
         # is skipped only while an invalid value is pending: the red error stays up
@@ -2068,8 +2095,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             override["offset"], override["clock"], override["entered"] = settle_field(
                 poll["reset_at"], override["offset"], override["clock"], override["entered"],
                 clock_at=override["clock_at"])
-            if recheck_field(pending, override["clock"],
-                             focused=str(root.tk.call("focus")) == str(reset_entry)):
+            if recheck_field(pending, override["clock"], focused=being_edited()):
                 commit_reset_time()  # repaints, or shows why the time can't be taken
                 if not override["bad"]:
                     shown = fire_view(poll["reset_at"], override["offset"],
@@ -2104,14 +2130,17 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # would stomp a half-typed time. A field with the cursor in it but the text
         # last painted is not being edited: it follows the estimate, or Start
         # would read its old time as one typed.
-        if field_follows(focused, reset_entry.get(), override.get("painted_text")) \
-                and not override["bad"]:
+        if field_follows(focused, reset_entry.get(), override.get("painted_text"),
+                         override.get("edited", False)) and not override["bad"]:
             override["painted_raw"] = raw  # what the field shows is from
             if reset_entry.get() != entry_text:
+                cursor = reset_entry.index("insert")  # kept where it was, as far as it goes
                 reset_entry.config(state="normal")  # an Entry must be enabled to edit it
                 reset_entry.delete(0, "end")
                 reset_entry.insert(0, entry_text)
+                reset_entry.icursor(min(cursor, len(entry_text)))
             override["painted_text"] = entry_text
+            override["edited"] = False
         # Locked only while a watch runs (settings apply at start) — see
         # reset_controls_state. The lock applies with the cursor in the field too,
         # because clicking a button doesn't reliably move focus off a ttk.Entry.
@@ -2141,9 +2170,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # A time typed with no estimate whose moment has passed (a watch stopped
         # before it, started again after): kept, the loop would read it as the same
         # time tomorrow. Gone, as the loop drops it at its moment (typed_time_fate).
-        focused = str(root.tk.call("focus")) == str(reset_entry)
         fate = typed_time_fate(override["bad"], override["clock"], override["clock_at"],
-                               datetime.now(timezone.utc), focused=focused)
+                               datetime.now(timezone.utc), focused=being_edited())
         if fate == "keep":
             return
         override["offset"], override["clock"], override["entered"] = 0, None, 0
@@ -2227,7 +2255,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     reset_entry.bind("<FocusOut>", commit_reset_time)
     # Checked as it is typed: the error, the countdown and the button's time follow
     # the field, not the last time it was left.
-    reset_entry.bind("<KeyRelease>", commit_reset_time)
+    reset_entry.bind("<KeyRelease>", note_edit)  # before the commit reads it
+    reset_entry.bind("<KeyRelease>", commit_reset_time, add="+")
     reset_estimate_btn.config(command=use_estimate)
 
     def work_area(pos, width):
@@ -2269,6 +2298,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             root.geometry("%dx%d+%d+%d" % geometry)
 
     def refresh():
+        apply_poll(poll)  # the estimate the poll thread handed over, if any
         watching, stopping = controller.is_watching(), controller.is_stopping()
         settled = controller.take_settled_offset()
         if settled is not None:
@@ -2330,7 +2360,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         def moved_under(raw):
             edited = field_edited(str(root.tk.call("focus")) == str(reset_entry),
                                   reset_entry.get(), override.get("painted_text"),
-                                  bad=override["bad"])
+                                  bad=override["bad"], edited=override.get("edited", False))
             if not estimate_moved_under(edited, override.get("painted_raw", raw), raw):
                 return False
             render_reset_field()
@@ -2338,8 +2368,9 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                    "The estimate changed as you pressed. Check the time, then start again.")
             return True
 
-        start_raw = poll["reset_at"]  # one read: checked now, and again before the start
-        if moved_under(start_raw):
+        # (The estimate can't change during this press: the poll thread hands it
+        # over, and the UI thread applies it between handlers, apply_poll.)
+        if moved_under(poll["reset_at"]):
             return
         # Commit whatever is currently typed in the "Fire at" field FIRST. The offset
         # is otherwise only updated on the entry's <Return>/<FocusOut>, and clicking a
@@ -2353,8 +2384,6 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         render_reset_field()
         commit_reset_time()
         expire_typed_time()
-        if poll["reset_at"] != start_raw and moved_under(poll["reset_at"]):
-            return  # it changed while this press was being read
         if override["bad"]:
             # Invalid time typed: don't start on a stale value, and say why.
             reset_entry.focus_set()  # back to the field that needs fixing

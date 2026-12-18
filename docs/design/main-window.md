@@ -80,8 +80,9 @@ way; an empty label takes no space (`grid_remove`).
   instant (03:30 typed for a night the clocks skip it is kept, and repainted, as
   04:30). Once it passes, at a tick or at Start, the time is used
   up (`typed_time_fate`), with its correction and the one in force: with the cursor
-  elsewhere it is dropped and the field is repainted (empty until an estimate
-  arrives); with the cursor in the field the text stays and is refused as above;
+  elsewhere, or in a field not edited, it is dropped and the field is repainted
+  (empty until an estimate arrives); in a field being edited the text stays and is
+  refused as above;
   behind an entry with an error, the entry and its error stay and only the time
   goes. A field holding an invalid entry keeps it, with its error and the disabled
   Start. With an estimate, a newly typed time already past is refused too; a
@@ -107,9 +108,13 @@ way; an empty label takes no space (`grid_remove`).
   If the estimate changed in the second before Start was pressed (the field and
   the button showed the old one), Start repaints and asks for another press
   (`estimate_moved_under`) rather than run on a time the button didn't show. The
-  field follows the estimate unless its text was edited (`field_follows`): the
-  cursor in it, as after Stop, is not an edit, and its old time is not read as
-  one typed. Stop repaints at once. The field's tooltip is not shown over its error.
+  field follows the estimate unless it was edited (`field_follows`: a key that
+  changed the text since the last paint, or a text other than the one painted):
+  the cursor in it, as after Stop, is not an edit, and its old time is not read as
+  one typed. The poll thread hands the estimate over and the window applies it at
+  the top of its tick (`apply_poll`), so no handler sees it change halfway and the
+  field is repainted in the tick it changes; a repaint keeps the cursor where it
+  was.
 - **What the time means**: before Start it is the reset (estimated, or typed).
   While watching, once the loop is armed, it is the moment it is armed for: the
   reset plus the buffer, so it moves on by the buffer at that point. Until then it

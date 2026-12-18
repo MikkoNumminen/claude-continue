@@ -59,6 +59,7 @@ from claude_continue.gui import (
     focus_after_swap,
     estimate_moved_under,
     field_follows,
+    apply_poll,
     field_edited,
     due_in_force,
     refusal_on_tick,
@@ -2263,6 +2264,24 @@ class TestStartAndStopSafety(unittest.TestCase):
         self.assertFalse(field_follows(True, "17:05", "17:00"))   # edited
         self.assertTrue(field_follows(False, "17:05", "17:00"))
         self.assertFalse(field_follows(True, "17:00", None))      # never painted
+
+    def test_an_edit_cleared_back_is_still_an_edit(self):
+        # select-all + Backspace before any estimate: "" equals the "" painted,
+        # and the repaint put the old time back under the cursor
+        self.assertFalse(field_follows(True, "", "", edited=True))
+        self.assertTrue(field_follows(False, "", "", edited=True))  # cursor gone
+
+    def test_the_estimate_is_applied_on_the_ui_thread_only(self):
+        # The poll thread wrote reset_at while a Start press was being read: it
+        # hands it over instead, applied between handlers.
+        a = datetime(2026, 12, 18, 17, 0, tzinfo=timezone.utc)
+        poll = {"reset_at": a, "note": "", "source": "window",
+                "incoming": (None, "no active window yet", "none")}
+        self.assertEqual(poll["reset_at"], a)  # untouched until applied
+        self.assertTrue(apply_poll(poll))
+        self.assertEqual((poll["reset_at"], poll["source"]), (None, "none"))
+        self.assertNotIn("incoming", poll)
+        self.assertFalse(apply_poll(poll))
 
     def test_a_field_with_an_error_is_read_as_typed(self):
         # nothing is painted over an error, so the guard would refuse every press
