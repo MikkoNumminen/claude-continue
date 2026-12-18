@@ -118,7 +118,9 @@ way; an empty label takes no space (`grid_remove`).
   an estimate that arrived since the last tick asks for another press. A
   correction being typed when it changes is read again against it, so the
   countdown and the button follow the field (a pending typed time keeps its instant,
-  `recommit_on_estimate`). A Start press reads the clock once, and a typed time used
+  `recommit_on_estimate`). A Start press reads the clock once (settling,
+  committing and using up a typed time see one moment; a dialog lets go of it), and
+  a typed time used
   up at it, dropped or refused, starts nothing (`start_blocked_by`). A repaint keeps the cursor where it was.
 - **What the time means**: before Start it is the reset (estimated, or typed).
   While watching, once the loop is armed, it is the moment it is armed for: the
@@ -166,7 +168,8 @@ it either repeats one or skips one.) Without U3, the update question says the wa
 stops and has to be started again.
 
 While Remove runs, the main button and the quota button are off and the line
-under them says it is removing (`can_start_watch`, `idle_note_kind`): Remove
+under them says it is removing, until Remove's outcome is shown
+(`can_start_watch`, `idle_note_kind`), even over an old watch's error: Remove
 deletes what a watch would use. A Remove that fails says so in its dialog.
 
 ## Open questions for the owner

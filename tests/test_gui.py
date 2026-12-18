@@ -2390,10 +2390,12 @@ class TestStartOnAUsedUpTime(unittest.TestCase):
 
 
 class TestNoStartDuringRemove(unittest.TestCase):
-    def test_the_note_says_removing_only_while_it_runs(self):
-        # a failed Remove waiting for its dialog still read "Removing"
-        self.assertEqual(gui.idle_note_kind("idle", "removing"), "removing")
-        self.assertEqual(gui.idle_note_kind("idle", "error"), "idle")
+    def test_the_note_says_why_start_is_off_until_removes_outcome_is_shown(self):
+        # the buttons are off in every phase but idle: a note that said "Sends
+        # nothing until then" under them gave no reason
+        for phase in ("removing", "error", "done_warn", "closing"):
+            self.assertEqual(gui.idle_note_kind("idle", phase), "removing", phase)
+            self.assertFalse(gui.can_start_watch("idle", phase), phase)
         self.assertEqual(gui.idle_note_kind("idle", "idle"), "idle")
         self.assertEqual(gui.idle_note_kind("applying", "idle"), "updating")
 

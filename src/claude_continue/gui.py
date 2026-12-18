@@ -1435,11 +1435,11 @@ def can_start_watch(update_phase: str, remove_phase: str = "idle") -> bool:
 
 
 def idle_note_kind(update_phase: str, remove_phase: str) -> str:
-    """Which line goes under the main button while idle: "removing" while Remove
-    runs, "updating" while an update installs (DECISION U3), else "idle". A Remove
-    that failed says so in its own dialog: the line isn't "removing" while it
-    waits to be shown. Pure."""
-    if remove_phase in ("removing", "closing"):
+    """Which line goes under the main button while idle: "removing" from Remove's
+    start until its outcome is shown (the buttons are off all that time: the line
+    says why), "updating" while an update installs (DECISION U3), else "idle".
+    Pure."""
+    if remove_phase != "idle":
         return "removing"
     if update_phase in UPDATE_RESTARTING:
         return "updating"
@@ -2238,7 +2238,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             pending = override["clock"]
             override["offset"], override["clock"], override["entered"] = settle_field(
                 poll["reset_at"], override["offset"], override["clock"], override["entered"],
-                clock_at=override["clock_at"])
+                now=moment(), clock_at=override["clock_at"])
             if recheck_field(pending, override["clock"], focused=being_edited()):
                 commit_reset_time()  # repaints, or shows why the time can't be taken
                 if not override["bad"]:
@@ -2314,7 +2314,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # A time typed with no estimate whose moment has passed (a watch stopped
         # before it, started again after): kept, the loop would read it as the same
         # time tomorrow. Gone, as the loop drops it at its moment (typed_time_fate).
-        # One moment for a whole Start press (press_now): its checks can't disagree
+        # One moment for a whole Start press (moment()): its checks can't disagree
         # about whether the minute has passed.
         fate = typed_time_fate(override["bad"], override["clock"], override["clock_at"],
                                moment(), focused=being_edited())
