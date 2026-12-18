@@ -76,10 +76,9 @@ class WatchController:
         # The correction the loop settled a typed time into (watch.run's fire_clock),
         # or None: the window takes it over, so it shows and keeps what the loop uses.
         self._settled_offset = None
-        # The fire the loop was armed for when that record came (a far typed time is
-        # used up a buffer before its fire): read then, as a later "armed" record can
-        # come before the window next looks.
-        self._settled_fire = None
+        # The last fire the loop armed for the user's typed time (its "armed" record
+        # says so): labelled theirs, though the time itself is used up before it.
+        self._typed_fire = None
         # A per-instance Logger (not via getLogger) so multiple controllers don't
         # share handlers. propagate=False keeps watch logs out of the root logger.
         self._logger = logging.Logger("claude_continue.gui")
@@ -153,11 +152,10 @@ class WatchController:
             settled, self._settled_offset = self._settled_offset, None
         return settled
 
-    def settled_fire(self):
-        """The fire the loop was armed for when it last settled or used up a typed
-        time, or None."""
+    def typed_fire(self):
+        """The last fire the loop armed for a typed time, or None."""
         with self._lock:
-            return self._settled_fire
+            return self._typed_fire
 
     # --- control ---
     def start(self, cfg, fire_clock=None, fire_at=None, not_before=None) -> None:
@@ -170,7 +168,7 @@ class WatchController:
             self._last_warning = None  # a previous run's; this one has none yet
             self._next_fire = None
             self._settled_offset = None
-            self._settled_fire = None
+            self._typed_fire = None
             thread = threading.Thread(target=self._run,
                                       args=(cfg, fire_clock, fire_at, not_before),
                                       daemon=True)
@@ -245,10 +243,12 @@ class WatchController:
         if settled is not None:
             with self._lock:
                 self._settled_offset = settled
-                self._settled_fire = self._next_fire
         armed = getattr(record, "cc_fire_at", None)
         if armed is not None:
             self._next_fire = armed
+            if getattr(record, "cc_typed_fire", False):
+                with self._lock:
+                    self._typed_fire = armed
         elif message.startswith(("fired ->", "re-fired ->")) or "polling in" in message:
             self._next_fire = None  # that target is spent, or there is none right now
         if message.startswith("fired ->"):
@@ -870,8 +870,8 @@ def fire_view(raw_reset, offset_seconds: int, *, watching: bool = False,
     elif clock is not None:
         corrected = _next_local(clock, now)
     mins = int(round(offset_seconds / 60.0))
-    # (``typed_armed``: the fire the loop was armed for when it used up a typed time,
-    # a buffer before it; still the user's time, though no correction is left)
+    # (``typed_armed``: the fire the loop armed for a typed time — it says so on its
+    # record — still the user's once the time itself is used up a buffer before it)
     by_user = clock is not None or mins != 0 or (
         watching and armed is not None and armed == typed_armed)
     if corrected is not None:
@@ -1812,7 +1812,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     # is the correction the running worker was started with — the countdown reads this
     # snapshot (not the live field), so a mid-watch edit can't make the label lie.
     watch_mode: dict[str, Any] = {"quota": False, "offset": 0, "clock": None,
-                                  "clock_at": None, "typed_armed": None}
+                                  "clock_at": None}
     # user override of the fire time: a signed second correction to ccusage's reset
     # estimate (the "Fire at" field). Seeded from config (rounded to whole minutes —
     # the field is minute-granular) so a CLI/env value pre-fills it; a junk config
@@ -2377,7 +2377,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             clock=watch_mode["clock"] if watching else override["clock"],
             source=poll["source"], armed=controller.next_fire if watching else None,
             clock_at=watch_mode["clock_at"] if watching else None,
-            typed_armed=watch_mode["typed_armed"] if watching else None)
+            typed_armed=controller.typed_fire() if watching else None)
         # Asked of Tcl, not root.focus_get(): that raises KeyError while one of Tk's own
         # dialogs (X11 draws them as Tcl widgets) has the focus, and an exception here
         # ends the refresh loop for good.
@@ -2568,9 +2568,6 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             # the next start, as the loop does.
             override["offset"], override["clock"] = settled, None
             override["entered"] = field_anchor("settled", settled, override["entered"])
-            if watch_mode["clock"] is not None:
-                # the fire armed as the typed time is used up is still the user's
-                watch_mode["typed_armed"] = controller.settled_fire()
             watch_mode["offset"], watch_mode["clock"] = settled, None
             watch_mode["clock_at"] = None
         status.config(text=status_text(watching=watching, stopping=stopping,
@@ -2721,7 +2718,6 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         watch_mode["offset"] = override["offset"]  # snapshot the offset the worker runs with
         watch_mode["clock"] = override["clock"]
         watch_mode["clock_at"] = override["clock_at"] if override["clock"] else None
-        watch_mode["typed_armed"] = None
         layout["told"], layout["warned"] = None, False  # the same failure twice is news
         # A time typed with no estimate yet: the loop measures it against the first
         # window it sees (watch.run's fire_clock).

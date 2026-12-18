@@ -1330,6 +1330,35 @@ class TestATypedTimeWithSessionsParked(unittest.TestCase):
         self.assertEqual(events, [("settled", 0, typed_at),
                                   ("fired", None, typed_at + timedelta(seconds=90))])
 
+    def test_the_armed_record_says_which_fires_are_the_typed_times(self):
+        typed_at = utc(2026, 6, 15, 7)
+        local = typed_at.astimezone()
+        far = watch._next_plan(cfg(buffer=0), utc(2026, 6, 14, 20),
+                               lambda t: block(1, utc(2026, 6, 15, 1)), mock.Mock(),
+                               fire_clock=(local.hour, local.minute), fire_at=typed_at)
+        self.assertTrue(far.typed)
+        near_at = utc(2026, 6, 15, 1, 30)
+        near_local = near_at.astimezone()
+        near = watch._next_plan(cfg(buffer=0), utc(2026, 6, 14, 20),
+                                lambda t: block(1, utc(2026, 6, 15, 1)), mock.Mock(),
+                                fire_clock=(near_local.hour, near_local.minute),
+                                fire_at=near_at)
+        self.assertEqual((near.target, near.typed), (near_at, True))
+        plain = watch._next_plan(cfg(buffer=0), utc(2026, 6, 14, 20),
+                                 lambda t: block(1, utc(2026, 6, 15, 1)), mock.Mock())
+        self.assertFalse(plain.typed)
+        # and the record carries it
+        fc, logger = FakeClock(utc(2026, 6, 14, 20)), mock.Mock()
+        watch.run(cfg(buffer=0), logger=logger, clock=fc.now, sleep=fc.sleep,
+                  get_block=lambda t: block(1, utc(2026, 6, 15, 1)),
+                  perform=lambda c, dry_run=False: ["s"],
+                  snapshot=lambda: action_mod.Snapshot(known=False),
+                  stop=lambda: fc.now() >= utc(2026, 6, 15, 8), use_lock=False, max_fires=1,
+                  fire_clock=(local.hour, local.minute), fire_at=typed_at)
+        armed = [c.kwargs["extra"] for c in logger.info.call_args_list
+                 if "cc_fire_at" in (c.kwargs.get("extra") or {})]
+        self.assertEqual(armed[0], {"cc_fire_at": typed_at, "cc_typed_fire": True})
+
     def test_a_negative_buffer_never_continues_before_a_far_typed_time(self):
         T0, reset, typed_at = utc(2026, 6, 14, 20), utc(2026, 6, 15, 1), utc(2026, 6, 15, 7)
         local = typed_at.astimezone()

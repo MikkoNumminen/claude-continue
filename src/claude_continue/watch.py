@@ -61,6 +61,9 @@ class _Plan:
     # Set when a wall-clock fire time (see run's fire_clock) was turned into an
     # offset against this plan's window: the loop keeps it for every later window.
     settled_offset: int | None = None
+    # The target is the user's typed time (settled on this window, waited for when
+    # far from it, or a sessions' fire raised to it): told on the "armed" record.
+    typed: bool = False
 
 
 @dataclass
@@ -156,7 +159,7 @@ def _next_plan(cfg: Config, now: datetime, get_block: BlockGetter, logger,
         # path): the estimate is waited past, and the typed time stays pending until
         # it comes (then used up, and later windows run on the estimate). The buffer
         # follows it, as it follows a typed time that settles on a window.
-        return _Plan("fire", target=late, block=block,
+        return _Plan("fire", target=late, block=block, typed=True,
                      reason="%s; not before the typed %02d:%02d" % (reason, *fire_clock))
 
     if target in already:
@@ -177,7 +180,8 @@ def _next_plan(cfg: Config, now: datetime, get_block: BlockGetter, logger,
                          settled_offset=settled)
         return _Plan("poll", block=block, reason="window %s already handled" % block.id,
                      settled_offset=settled)
-    return _Plan("fire", target=target, block=block, reason=reason, settled_offset=settled)
+    return _Plan("fire", target=target, block=block, reason=reason, settled_offset=settled,
+                 typed=settled is not None and not far)
 
 
 def _sessions_can_drive(cfg: Config) -> bool:
@@ -577,7 +581,8 @@ def run(
                     # A time the user typed, or the one the button showed, is a promise
                     # not to continue before it.
                     plan = replace(plan, target=floor, reason="%s; not before %s"
-                                   % (plan.reason, floor.astimezone().strftime("%H:%M")))
+                                   % (plan.reason, floor.astimezone().strftime("%H:%M")),
+                                   typed=fire_clock is not None and floor == typed_floor)
 
             if plan.kind == "poll":
                 logger.info("%s; polling in %ds", plan.reason, cfg.poll_interval)
@@ -590,7 +595,7 @@ def run(
             # loop is really waiting for (buffer, retries and re-arms included)
             # instead of re-deriving one from the estimate.
             logger.info("armed: fire at %s (%s)", _fmt(plan.target), plan.reason,
-                        extra={"cc_fire_at": plan.target})
+                        extra={"cc_fire_at": plan.target, "cc_typed_fire": plan.typed})
             if wait_until(plan.target) == "stopped":
                 break
 
