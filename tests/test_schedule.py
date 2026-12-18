@@ -124,5 +124,35 @@ class TestParseHhmm(unittest.TestCase):
                 schedule.parse_hhmm(bad)
 
 
+def _local_dst_change(year=2026):
+    """A UTC instant where the machine's local offset changes, or None."""
+    from datetime import timezone as _tz
+    t = datetime(year, 1, 1, tzinfo=_tz.utc)
+    prev = t.astimezone().utcoffset()
+    while t.year == year:
+        t2 = t + timedelta(hours=1)
+        off = t2.astimezone().utcoffset()
+        if off != prev:
+            return t2
+        t, prev = t2, off
+    return None
+
+
+class TestFixedAtAcrossTheLocalClockChange(unittest.TestCase):
+    """Runs in the machine's own zone, so it covers Windows too (where the tzset
+    tests are skipped); skipped only in a zone without daylight saving."""
+
+    def test_at_lands_on_the_wall_clock_time_after_the_change(self):
+        seam = _local_dst_change()
+        if seam is None:
+            self.skipTest("the local zone has no clock change")
+        now = seam - timedelta(hours=2)
+        want = seam + timedelta(hours=4)
+        at = want.astimezone().strftime("%H:%M")
+        got = schedule.fixed_target(now, at=at)
+        self.assertEqual(got, want)
+        self.assertEqual(got.astimezone().strftime("%H:%M"), at)
+
+
 if __name__ == "__main__":
     unittest.main()

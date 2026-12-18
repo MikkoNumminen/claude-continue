@@ -41,10 +41,14 @@ def fixed_target(
 
     if at is not None:
         hh, mm = parse_hhmm(at)
-        target = local_now.replace(hour=hh, minute=mm, second=0, microsecond=0)
-        if target <= local_now:
+        # Naive wall-clock arithmetic, localized at the end (as the every_hours branch
+        # does): local_now carries a FIXED offset, so a replace() on it kept the
+        # pre-seam offset and fired an hour off on the day the clocks change.
+        now_naive = local_now.replace(tzinfo=None)
+        target = now_naive.replace(hour=hh, minute=mm, second=0, microsecond=0)
+        if target <= now_naive:
             target += timedelta(days=1)
-        return target
+        return target.astimezone()
 
     if every_hours is not None:
         if every_hours <= 0:
