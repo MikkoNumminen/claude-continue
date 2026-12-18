@@ -552,6 +552,7 @@ def windows_dir_swap_script(install_dir: str, new_tree: str, relaunch: bool, *,
     Validated on real Windows: the rename path against a clean install, and the
     in-place path against a held-open install dir (see the integration tests)."""
     old = install_dir + ".old"
+    done = old + _OLD_DONE_SUFFIX
     exe = install_dir + "\\" + _WIN_EXE_NAME
     wait_file = "%TEMP%\\cc-update-wait.txt"
     lines = [
@@ -599,8 +600,12 @@ def windows_dir_swap_script(install_dir: str, new_tree: str, relaunch: bool, *,
         'move /Y "%s" "%s" >NUL 2>&1' % (old, install_dir),
         ":ccok",
         # drop the backup — reached only on a clean success or a completed restore,
-        # NEVER when <dir>.old is the only surviving copy.
+        # NEVER when <dir>.old is the only surviving copy. The marker says so to the
+        # next launch, which finishes a removal that a still-locked file blocked here;
+        # without it, cleanup_stale_update keeps <dir>.old (see there).
+        'echo ok> "%s"' % done,
         'rmdir /S /Q "%s" >NUL 2>&1' % old,
+        'if not exist "%s" del "%s" >NUL 2>&1' % (old, done),
         ":ccrelaunch",
     ]
     if relaunch:
@@ -639,7 +644,9 @@ def windows_dir_swap_script(install_dir: str, new_tree: str, relaunch: bool, *,
         ":ccindone",
         # drop the backup — reached only when the install has a complete, working tree
         # (new on overwrite success, fully-restored old after a completed restore).
+        'echo ok> "%s"' % done,
         'rmdir /S /Q "%s" >NUL 2>&1' % old,
+        'if not exist "%s" del "%s" >NUL 2>&1' % (old, done),
         "goto ccrelaunch",
         ":ccgiveup",
         # reached only when the wait cap expired with our PID still alive: tidy the wait
@@ -662,6 +669,9 @@ def _allow_foreground_handoff() -> None:
 
 
 _PENDING_SUFFIX = ".cc-update-pending"
+# Written by the swap script beside <install>.old once the install is complete again, so
+# a later launch knows the backup is no longer the only intact copy.
+_OLD_DONE_SUFFIX = ".done"
 
 
 def _apply_windows_dir(zip_path: str, tmp: str, relaunch: bool, target_version: str | None = None) -> str:
@@ -731,14 +741,23 @@ def cleanup_stale_update() -> str | None:
     warning = None
     exe = os.path.realpath(sys.executable)
     install = os.path.dirname(exe)
+    old = install + ".old"
+    done = old + _OLD_DONE_SUFFIX
     try:
-        old = install + ".old"
-        # Only reap the leftover when the live exe is present. If the exe is
-        # missing (a swap rolled back but hasn't been renamed home, or a
-        # half-finished move), the .old dir may be the ONLY surviving copy — never
-        # delete it then.
-        if os.path.isfile(exe) and os.path.isdir(old):
-            shutil.rmtree(old, ignore_errors=True)
+        # Reap the leftover only when the swap script marked it as safe to drop: it
+        # writes the marker on the two paths that end with a complete install. An exe
+        # at the path proves nothing on its own — a robocopy that failed partway
+        # leaves the new exe without its _internal folder (and then relaunches it),
+        # and a restore that stopped partway writes the old exe first — and in both
+        # cases <install>.old is the only intact copy.
+        if os.path.isdir(old):
+            if os.path.isfile(exe) and os.path.isfile(done):
+                shutil.rmtree(old, ignore_errors=True)
+            else:
+                warning = ("an update didn't finish cleanly; the previous version is kept "
+                           "at %s — if this version misbehaves, copy that folder back" % old)
+        if os.path.isfile(done) and not os.path.isdir(old):
+            os.remove(done)
     except OSError:
         pass  # still locked, or vanished — next launch tries again
     # pending stamp: a surviving stamp whose target version is newer than the one

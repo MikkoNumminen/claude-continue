@@ -637,12 +637,46 @@ class TestCleanupStaleUpdate(unittest.TestCase):
         old = install + ".old"            # the swap leaves a <install>.old DIRECTORY
         os.makedirs(old)
         open(os.path.join(old, "marker"), "w").close()
+        open(old + update._OLD_DONE_SUFFIX, "w").close()  # the swap finished cleanly
         with mock.patch("claude_continue.update.is_frozen", return_value=True), \
              mock.patch("claude_continue.update.sys.executable", exe), \
              mock.patch("claude_continue.update.osenv.detect", return_value="windows"):
             update.cleanup_stale_update()
         self.assertFalse(os.path.exists(old))  # leftover dir removed
+        self.assertFalse(os.path.exists(old + update._OLD_DONE_SUFFIX))  # and its marker
         self.assertTrue(os.path.exists(exe))   # the live exe untouched
+
+    def test_keeps_old_dir_without_the_done_marker(self):
+        # A robocopy that failed partway leaves the new exe without its _internal folder
+        # and relaunches it; <install>.old is then the only intact copy. An exe at the
+        # path is not proof of a complete install, so nothing may reap the backup here.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "install")
+        os.makedirs(install)
+        exe = os.path.join(install, "claude-continue.exe")
+        open(exe, "w").close()
+        old = install + ".old"
+        os.makedirs(os.path.join(old, "_internal"))
+        with mock.patch("claude_continue.update.is_frozen", return_value=True), \
+             mock.patch("claude_continue.update.sys.executable", exe), \
+             mock.patch("claude_continue.update.osenv.detect", return_value="windows"):
+            warn = update.cleanup_stale_update()
+        self.assertTrue(os.path.isdir(os.path.join(old, "_internal")))
+        self.assertIn(os.path.realpath(old), warn)
+
+    def test_swap_script_marks_the_backup_safe_only_after_a_complete_install(self):
+        s = update.windows_dir_swap_script(r"C:\app", r"C:\new", True, pid=1)
+        lines = s.split("\r\n")
+        marker = 'echo ok> "C:\\app.old%s"' % update._OLD_DONE_SUFFIX
+        self.assertEqual(lines.count(marker), 2)
+        for label in (":ccok", ":ccindone"):
+            at = lines.index(label)
+            self.assertEqual(lines[at + 1], marker)  # written before the backup is dropped
+            self.assertEqual(lines[at + 2], 'rmdir /S /Q "C:\\app.old" >NUL 2>&1')
+        # never on the failure paths: the rollback that cannot clear a partial tree
+        # jumps past :ccok, and a failed in-place restore ends at :ccend.
+        self.assertLess(lines.index('if exist "C:\\app" goto ccrelaunch'), lines.index(":ccok"))
 
     def test_pending_stamp_warns_when_version_did_not_advance(self):
         d = tempfile.mkdtemp()
