@@ -148,7 +148,7 @@ class WatchController:
         return settled
 
     # --- control ---
-    def start(self, cfg, fire_clock=None) -> None:
+    def start(self, cfg, fire_clock=None, not_before=None) -> None:
         with self._lock:
             if self.is_watching():
                 return
@@ -158,7 +158,8 @@ class WatchController:
             self._last_warning = None  # a previous run's; this one has none yet
             self._next_fire = None
             self._settled_offset = None
-            thread = threading.Thread(target=self._run, args=(cfg, fire_clock), daemon=True)
+            thread = threading.Thread(target=self._run, args=(cfg, fire_clock, not_before),
+                                      daemon=True)
             self._thread = thread
             thread.start()
 
@@ -182,10 +183,12 @@ class WatchController:
         self._logger.info("%s", message)
 
     # --- internals ---
-    def _run(self, cfg, fire_clock=None) -> None:
+    def _run(self, cfg, fire_clock=None, not_before=None) -> None:
         try:
             # stop=Event.is_set + sleep=Event.wait => Stop interrupts the sleep at once
-            extra = {} if fire_clock is None else {"fire_clock": fire_clock}
+            extra: dict = {} if fire_clock is None else {"fire_clock": fire_clock}
+            if not_before is not None:
+                extra["not_before"] = not_before
             self._runner(
                 cfg,
                 logger=self._logger,
@@ -1039,29 +1042,52 @@ RESUME_NOTE = CONFIG_PATH.parent / "resume-watch.json"
 _RESUME_WITHIN_S = 15 * 60
 
 
-def write_resume_note(path, *, quota: bool, offset: int, clock, require_limit: bool,
-                      now: float) -> None:
-    """Note what the running watch was, just before an update restarts the app.
+def config_fingerprint(cfg) -> str:
+    """A digest of every setting that decides what a watch does and where it sends,
+    apart from the two the resume note carries itself (the switch and the
+    correction). A note is honoured only if it matches the settings of the launch
+    that reads it."""
+    import hashlib
+    import json
+    from dataclasses import asdict
+    fields = asdict(replace(cfg, require_limit=False, reset_offset=0))
+    blob = json.dumps(fields, sort_keys=True, default=str)
+    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+
+def _plain_version(version: str) -> str:
+    return version.strip().lstrip("vV")
+
+
+def write_resume_note(path, *, version: str, fingerprint: str, quota: bool, offset: int,
+                      clock, require_limit: bool, now: float) -> None:
+    """Note the running watch at the moment an update hands over to ``version``.
     Best effort: without it the user starts the watch again by hand, as before."""
     import json
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({"quota": bool(quota), "offset": int(offset),
-                                    "clock": list(clock) if clock else None,
-                                    "require_limit": bool(require_limit),
-                                    "written": float(now)}), encoding="utf-8")
-    except (OSError, TypeError, ValueError):
+        path.write_text(json.dumps({
+            "version": _plain_version(version), "fingerprint": fingerprint,
+            "quota": bool(quota), "offset": int(offset),
+            "clock": [int(clock[0]), int(clock[1])] if clock else None,
+            "require_limit": bool(require_limit), "written": float(now)}),
+            encoding="utf-8")
+    except (OSError, TypeError, ValueError, IndexError):
         pass
 
 
-def take_resume_note(path, *, now: float):
-    """The note an update left, read once and removed, or None. Only one written in
-    the last 15 minutes counts: an old one (the update failed, the app was closed)
-    must not start a watch nobody asked for. A malformed one counts as none."""
+def take_resume_note(path, *, now: float, version: str, fingerprint: str):
+    """The note an update left, read once and removed, or None. It counts only if it
+    was written in the last 15 minutes for this very version and these settings,
+    and every field is exactly the type and range it should be: a stale, foreign or
+    malformed note must not start a watch nobody asked for (an unreadable switch
+    must not turn into "off", which sends to every session)."""
     import json
+    import math
     try:
         raw = path.read_text(encoding="utf-8")
-    except OSError:
+    except (OSError, ValueError):  # ValueError: not UTF-8
+        drop_resume_note(path)
         return None
     try:
         path.unlink()
@@ -1069,14 +1095,30 @@ def take_resume_note(path, *, now: float):
         return None  # can't remove it: don't let it start a watch at every launch
     try:
         note = json.loads(raw)
-        age = now - float(note["written"])
-        clock = note.get("clock")
-        clock = (int(clock[0]), int(clock[1])) if clock else None
-        out = {"quota": bool(note["quota"]), "offset": int(note["offset"]), "clock": clock,
-               "require_limit": bool(note["require_limit"])}
-    except (ValueError, KeyError, TypeError, IndexError):
+    except ValueError:
         return None
-    return out if 0 <= age <= _RESUME_WITHIN_S else None
+
+    def is_int(v):
+        return isinstance(v, int) and not isinstance(v, bool)
+
+    if not isinstance(note, dict):
+        return None
+    written, clock, offset = note.get("written"), note.get("clock"), note.get("offset")
+    if not (note.get("version") == _plain_version(version)
+            and note.get("fingerprint") == fingerprint
+            and isinstance(note.get("quota"), bool)
+            and isinstance(note.get("require_limit"), bool)
+            and is_int(offset) and abs(offset) <= 24 * 3600
+            and (is_int(written) or isinstance(written, float)) and math.isfinite(written)
+            and 0 <= now - written <= _RESUME_WITHIN_S):
+        return None
+    if clock is not None:
+        if not (isinstance(clock, list) and len(clock) == 2 and all(map(is_int, clock))
+                and 0 <= clock[0] < 24 and 0 <= clock[1] < 60):
+            return None
+        clock = (clock[0], clock[1])
+    return {"quota": note["quota"], "offset": offset, "clock": clock,
+            "require_limit": note["require_limit"], "written": float(written)}
 
 
 def drop_resume_note(path) -> None:
@@ -1976,7 +2018,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             root.after(0, show_notice, "Watch warning", warning[1])
         root.after(1000, refresh)
 
-    def start_watch(quota):
+    def start_watch(quota, not_before=None):
         if controller.is_watching() or controller.is_stopping():
             return
         # Commit whatever is currently typed in the "Fire at" field FIRST. The offset
@@ -2021,7 +2063,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         layout["told"], layout["warned"] = None, False  # the same failure twice is news
         # A time typed with no estimate yet: the loop measures it against the first
         # window it sees (watch.run's fire_clock).
-        controller.start(cfg, fire_clock=override["clock"])
+        controller.start(cfg, fire_clock=override["clock"], not_before=not_before)
         render_reset_field()  # lock the field NOW, not on the next refresh tick (~1s later)
         poll_ccusage()
 
@@ -2135,11 +2177,6 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                     update_prompt_text(info, watching=controller.is_watching()
                                        or controller.is_stopping()),
                 ):
-                    if controller.is_watching():
-                        write_resume_note(RESUME_NOTE, quota=watch_mode["quota"],
-                                          offset=watch_mode["offset"],
-                                          clock=watch_mode["clock"],
-                                          require_limit=limit_state["on"], now=time.time())
                     _start_apply(info)
                 else:
                     upd["msg"] = "update postponed"
@@ -2153,6 +2190,15 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                     update_status.config(text=short_message(msg))
                     tell_if_hidden(update_status, "Update", msg)
         elif phase == "done":
+            # Noted only now, as the new version takes over (its helper starts it once
+            # this process has exited): a watch stopped, or a window closed, during
+            # the download leaves no note.
+            if controller.is_watching() and not controller.is_stopping():
+                write_resume_note(RESUME_NOTE, version=upd["info"].latest or "",
+                                  fingerprint=config_fingerprint(app_cfg),
+                                  quota=watch_mode["quota"], offset=watch_mode["offset"],
+                                  clock=watch_mode["clock"],
+                                  require_limit=limit_state["on"], now=time.time())
             upd["msg"] = "updated — restarting…"
             upd["phase"] = "quitting"
             controller.request_stop()
@@ -2246,15 +2292,18 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     # than estimated, this is the one chance to shrink (fit_to_content only grows).
     apply_opening_size(chrome=window_chrome())
     fit_to_content()  # the window manager picked the position; keep the bottom on screen
-    resumed = take_resume_note(RESUME_NOTE, now=time.time())
+    resumed = take_resume_note(RESUME_NOTE, now=time.time(), version=__version__,
+                               fingerprint=config_fingerprint(app_cfg))
     if resumed is not None:
         # The watch an update interrupted, as it was. It waits for its time like any
-        # start; nothing is sent now. After the estimate has had a moment to arrive.
+        # start. A fire due before the handover was the old run's to make (it ran
+        # through the download), so the new run doesn't make it again.
         override["offset"], override["clock"] = resumed["offset"], resumed["clock"]
         limit_state["on"] = resumed["require_limit"]
         limit_var.set(resumed["require_limit"])
         controller.record("resuming the watch an update interrupted")
-        root.after(3000, start_watch, resumed["quota"])
+        handed_over = datetime.fromtimestamp(resumed["written"], timezone.utc)
+        root.after(3000, lambda: start_watch(resumed["quota"], not_before=handed_over))
     root.after(30000, poll_loop)
     root.after(_SESSION_POLL_IDLE_MS, sessions_loop)
     root.after(500, update_poll)

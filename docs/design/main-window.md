@@ -93,9 +93,15 @@ way; an empty label takes no space (`grid_remove`).
 ## Updates and the watch
 
 An update restarts the app. While a watch runs, the update question says the watch
-stops. *(Decision U3:)* the app notes the watch in `resume-watch.json` in its config
-folder, and the new version starts the same watch again if the note is under 15
-minutes old. Like any start, it waits for the time shown; nothing is sent at launch.
+stops. *(Decision U3:)* when the update hands over to the new version, and only if a
+watch is running and not being stopped, the app notes the watch in
+`resume-watch.json` in its config folder. The new version starts the same watch again
+only if the note is under 15 minutes old, names that very version, was written under
+the same settings (a fingerprint of everything that decides what a watch does and
+where it sends) and is well formed in every field. A fire due before the handover
+counts as made by the old run, which was watching through the download. Like any
+start, the resumed watch waits for its time; in quota mode with no usage window open
+it opens one at once, as the quota button does.
 
 ## What the tests prove and don't
 

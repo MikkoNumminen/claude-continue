@@ -871,6 +871,25 @@ class TestAFireTimeTypedBeforeAnyWindow(unittest.TestCase):
                   fire_clock=(local.hour, local.minute))
         self.assertEqual(fired[0], (reset + timedelta(minutes=25), 25 * 60))
 
+    def test_a_resumed_run_does_not_fire_again_what_was_due_before_the_handover(self):
+        # DECISION U3: the old run fired at 08:00 during the download; the run the
+        # update restarts at 08:05 sees the same window and must not fire it again.
+        T0, reset = utc(2026, 6, 14, 8, 5), utc(2026, 6, 14, 8)
+        fc = FakeClock(T0)
+        fired = []
+        sleeps = {"n": 0}
+
+        def stop():
+            sleeps["n"] += 1
+            return sleeps["n"] > 20
+
+        watch.run(cfg(buffer=0), clock=fc.now, sleep=fc.sleep,
+                  get_block=lambda t: block(1, reset),
+                  perform=lambda c, dry_run=False: fired.append(fc.now()) or ["s"],
+                  snapshot=lambda: action_mod.Snapshot(known=False), stop=stop,
+                  use_lock=False, not_before=utc(2026, 6, 14, 8, 4))
+        self.assertEqual(fired, [])
+
     def _first_fire(self, typed_local, reset, T0):
         fc = FakeClock(T0)
         blk = block(1, reset)
