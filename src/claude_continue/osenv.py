@@ -124,6 +124,48 @@ def no_window_kwargs() -> dict:
     return {}
 
 
+_ERROR_ACCESS_DENIED = 5
+
+
+def _denied(error_code: int) -> bool:
+    """A failed OpenProcess still proves the process exists when it was refused."""
+    return error_code == _ERROR_ACCESS_DENIED
+
+
+def process_start_time(pid: int):
+    """An opaque integer that changes when ``pid`` is reused by a new process, or
+    None where it can't be read. Windows: creation time from GetProcessTimes.
+    Linux: start time in clock ticks from /proc. Elsewhere None (the pid alone)."""
+    if os.name == "nt":
+        try:
+            import ctypes
+            from ctypes import wintypes
+
+            kernel32 = ctypes.WinDLL("kernel32")
+            kernel32.OpenProcess.restype = wintypes.HANDLE
+            kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+            kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
+            kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+            handle = kernel32.OpenProcess(0x1000, False, pid)  # PROCESS_QUERY_LIMITED_INFORMATION
+            if not handle:
+                return None
+            try:
+                times = [wintypes.FILETIME() for _ in range(4)]
+                if not kernel32.GetProcessTimes(handle, *[ctypes.byref(t) for t in times]):
+                    return None
+                return (times[0].dwHighDateTime << 32) | times[0].dwLowDateTime
+            finally:
+                kernel32.CloseHandle(handle)
+        except (OSError, AttributeError):
+            return None
+    try:
+        with open("/proc/%d/stat" % pid) as f:
+            stat = f.read()
+        return int(stat.rsplit(")", 1)[1].split()[19])
+    except (OSError, ValueError, IndexError):
+        return None
+
+
 def pid_alive(pid: int) -> bool:
     """True if a process with ``pid`` exists. Cross-platform.
 
@@ -138,7 +180,9 @@ def pid_alive(pid: int) -> bool:
         SYNCHRONIZE = 0x00100000
         STILL_ACTIVE = 259
         WAIT_OBJECT_0 = 0x0
-        kernel32 = ctypes.windll.kernel32  # type: ignore[attr-defined]  # windll is Windows-only
+        # A private handle with use_last_error, so the OpenProcess error code is the
+        # one ctypes saved right after the call, not whatever ran in between.
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]  # Windows-only
         # Declare types so 64-bit HANDLEs aren't truncated to int.
         kernel32.OpenProcess.restype = wintypes.HANDLE
         kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
@@ -150,7 +194,9 @@ def pid_alive(pid: int) -> bool:
 
         handle = kernel32.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | SYNCHRONIZE, False, pid)
         if not handle:
-            return False
+            # Access denied means the process exists and belongs to someone we may
+            # not open (an elevated agent, another account) — it is not gone.
+            return _denied(ctypes.get_last_error())  # type: ignore[attr-defined]
         try:
             code = wintypes.DWORD()
             if not kernel32.GetExitCodeProcess(handle, ctypes.byref(code)):

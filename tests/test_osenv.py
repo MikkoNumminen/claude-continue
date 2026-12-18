@@ -88,5 +88,17 @@ class TestPidAlive(unittest.TestCase):
         self.assertFalse(osenv.pid_alive(999999))
 
 
+class TestProcessIdentity(unittest.TestCase):
+    def test_access_denied_means_the_process_exists(self):
+        self.assertTrue(osenv._denied(5))
+        self.assertFalse(osenv._denied(87))  # ERROR_INVALID_PARAMETER: no such pid
+
+    def test_own_start_time_is_stable_where_it_is_readable(self):
+        first = osenv.process_start_time(os.getpid())
+        if first is None:
+            self.skipTest("no process start time on this platform")
+        self.assertEqual(osenv.process_start_time(os.getpid()), first)
+
+
 if __name__ == "__main__":
     unittest.main()
