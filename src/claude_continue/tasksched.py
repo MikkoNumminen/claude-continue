@@ -176,27 +176,25 @@ def install(launch_argv, watch_flags, cfg) -> str:
     step = "moving the old wrapper aside"
     rc = None  # /create's exit, once it returned
     try:
-        if os.path.lexists(wrapper):
+        there = _gone(wrapper)
+        if there is None:
+            raise OSError("can't read whether %s is there" % wrapper)
+        if not there:
             fd, aside = tempfile.mkstemp(prefix=path.stem + "-", suffix=".old",
                                          dir=str(path.parent))
             try:
                 reserved = os.fstat(fd)
-            except BaseException:
-                _unlink_quietly(aside)  # just made, empty: nothing was changed
-                aside = None
-                raise
             finally:
-                os.close(fd)
+                os.close(fd)  # closed first: Windows can't delete an open file
             moving = True  # set before: an interrupt as the move returns is seen
             os.replace(wrapper, aside)
         step = "putting the new wrapper in place"
         placing = True
         os.replace(staged, wrapper)
-        step = "creating the task"
-        proc = _run([
-            _schtasks(), "/create", "/tn", TASK_NAME, "/tr", tr,
-            "/sc", "onlogon", "/rl", "highest", "/f",
-        ])
+        argv = [_schtasks(), "/create", "/tn", TASK_NAME, "/tr", tr,
+                "/sc", "onlogon", "/rl", "highest", "/f"]
+        step = "creating the task"  # from here /create may have run
+        proc = _run(argv)
         rc = proc.returncode
         if rc != 0:
             raise RuntimeError(
@@ -208,9 +206,12 @@ def install(launch_argv, watch_flags, cfg) -> str:
                          asked=step == "creating the task", rc=rc)
         except BaseException:
             # cut off while putting back: say where each wrapper may be
-            _say("install stopped while putting the previous wrapper back: it is at "
-                 "%s or %s, the new one at %s or %s" % (aside or wrapper, wrapper, staged,
-                                                       wrapper))
+            if aside:
+                _say("install stopped while putting the previous wrapper back: it is "
+                     "at %s or %s, the new one at %s or %s" % (aside, wrapper, staged,
+                                                              wrapper))
+            else:
+                _say("install stopped: the new wrapper is at %s or %s" % (staged, wrapper))
             raise
         if not isinstance(e, Exception):  # an interrupt stays one: what is left is said
             if left:
@@ -231,10 +232,10 @@ def install(launch_argv, watch_flags, cfg) -> str:
 def _undo(wrapper, staged, aside, reserved, moving, placing, *, asked, rc) -> str:
     """Put back what a failed install changed. What happened is read from the files,
     not from flags set after each step (an interrupt can land between a move and its
-    flag): the new wrapper is in place once its staged file is gone, and the old one
-    was moved once its name aside is no longer the empty file reserved. A reading
-    that fails changes nothing: every file is kept and named. Empty when all is as
-    it was, else what is left where."""
+    flag): the new wrapper is in place once its staged file is gone; the old one was
+    moved once the new one's placing began, else when the wrapper's own name is
+    gone. A reading that fails changes nothing: every file is kept and named. Empty
+    when all is as it was, else what is left where."""
     placed = _gone(staged) if placing else False
     # The new one is placed only after the move aside returned, so a placing begun
     # means the old one moved. Before that, the move is read from the wrapper's own
@@ -275,15 +276,22 @@ def _undo(wrapper, staged, aside, reserved, moving, placing, *, asked, rc) -> st
             return ("neither wrapper could be put in place (%s): the previous one is "
                     "at %s and the new one at %s; move one of them to %s"
                     % (e, aside, staged, wrapper))
-    elif moving and reserved and _same_file(aside, reserved):
+    elif aside and reserved and _same_file(aside, reserved):
         _unlink_quietly(aside)  # the empty name reserved, never used (a miss keeps it)
     if placed and not moving:
         # a first install: none was there. Dropped unless a task may have been made:
         # kept after a /create that timed out (124) or was cut off (no exit), and
         # after one that failed for certain while a listing shows the task
+        dropped = "kept"
         if not asked:
             _unlink_quietly(wrapper)
-        elif rc is None or rc == 124 or not _drop_if_no_task(wrapper):
+        elif rc is not None and rc != 124:
+            dropped = _drop_if_no_task(wrapper)
+        if dropped == "stuck":
+            _unlink_quietly(staged)
+            return ("no task is listed, but the new wrapper at %s couldn't be deleted; "
+                    "delete it" % wrapper)
+        if dropped == "kept" and asked:
             _unlink_quietly(staged)
             return ("the new wrapper is kept at %s: a %s task may have been made, and "
                     "would run it at logon; run uninstall to remove it"
@@ -329,14 +337,15 @@ def _unlink_quietly(name) -> None:
             pass
 
 
-def _drop_if_no_task(wrapper) -> bool:
+def _drop_if_no_task(wrapper) -> str:
     """A first install whose /create failed for certain: its wrapper goes only when
-    a listing that ran shows no task. Whether it went."""
+    a listing that ran shows no task. "dropped", "kept" (a task is listed, or the
+    listing failed) or "stuck" (no task, but the wrapper couldn't be deleted)."""
     listing = _run([_schtasks(), "/query", "/fo", "csv", "/nh"])
     if listing.returncode == 0 and not _listed(listing.stdout):
         _unlink_quietly(wrapper)
-        return _gone(wrapper) is True
-    return False
+        return "dropped" if _gone(wrapper) is True else "stuck"
+    return "kept"
 
 
 def _listed(csv_text: str) -> bool:
