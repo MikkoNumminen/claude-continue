@@ -149,7 +149,7 @@ class WatchController:
         return settled
 
     # --- control ---
-    def start(self, cfg, fire_clock=None) -> None:
+    def start(self, cfg, fire_clock=None, fire_at=None) -> None:
         with self._lock:
             if self.is_watching():
                 return
@@ -159,7 +159,8 @@ class WatchController:
             self._last_warning = None  # a previous run's; this one has none yet
             self._next_fire = None
             self._settled_offset = None
-            thread = threading.Thread(target=self._run, args=(cfg, fire_clock), daemon=True)
+            thread = threading.Thread(target=self._run, args=(cfg, fire_clock, fire_at),
+                                      daemon=True)
             self._thread = thread
             thread.start()
 
@@ -183,10 +184,11 @@ class WatchController:
         self._logger.info("%s", message)
 
     # --- internals ---
-    def _run(self, cfg, fire_clock=None) -> None:
+    def _run(self, cfg, fire_clock=None, fire_at=None) -> None:
         try:
             # stop=Event.is_set + sleep=Event.wait => Stop interrupts the sleep at once
-            extra: dict = {} if fire_clock is None else {"fire_clock": fire_clock}
+            extra: dict = {} if fire_clock is None else {"fire_clock": fire_clock,
+                                                         "fire_at": fire_at}
             self._runner(
                 cfg,
                 logger=self._logger,
@@ -1007,6 +1009,16 @@ def typed_instant(clock, old_clock, old_at, now: datetime):
     if clock == old_clock and old_at is not None:
         return old_at
     return schedule.next_clock(now, clock[0], clock[1])
+
+
+def field_shows_clock(text: str, clock) -> bool:
+    """Whether the field still holds exactly the pending time (not an edit). Pure."""
+    if clock is None or not re.fullmatch(r"\d{1,2}:\d{2}", text.strip()):
+        return False
+    try:
+        return clock is not None and schedule.parse_hhmm(text) == tuple(clock)
+    except ValueError:
+        return False
 
 
 def typed_time_expired(clock, clock_at, now: datetime) -> bool:
@@ -1867,7 +1879,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # is skipped only while an invalid value is pending: the red error stays up
         # until the user fixes or clears it.
         watching = controller.is_watching() or controller.is_stopping()
-        if not watching and str(root.tk.call("focus")) != str(reset_entry):
+        if not watching:
             expire_typed_time()
         if not watching:
             # An estimate has arrived for a time typed before it: measure it now.
@@ -1927,10 +1939,19 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     def expire_typed_time():
         # A time typed with no estimate whose moment has passed (a watch stopped
         # before it, started again after): kept, the loop would read it as the same
-        # time tomorrow. Gone, as the loop drops it at its moment.
-        if typed_time_expired(override["clock"], override["clock_at"],
-                              datetime.now(timezone.utc)):
-            override["offset"], override["clock"], override["entered"] = 0, None, 0
+        # time tomorrow. Gone, as the loop drops it at its moment — with the cursor
+        # in the field too, unless what it holds is an edit in progress.
+        if not typed_time_expired(override["clock"], override["clock_at"],
+                                  datetime.now(timezone.utc)):
+            return
+        focused = str(root.tk.call("focus")) == str(reset_entry)
+        if focused and not field_shows_clock(reset_entry.get(), override["clock"]):
+            return
+        override["offset"], override["clock"], override["entered"] = 0, None, 0
+        override["bad"] = False
+        if focused:
+            reset_entry.delete(0, "end")
+            reset_entry.insert(0, fire_view(poll["reset_at"], 0, source=poll["source"])[0])
 
     def commit_reset_time(*_):
         # Resolve the typed time via the pure reset_commit_state. Invalid input flags
@@ -2126,7 +2147,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # A time typed with no estimate yet: the loop measures it against the first
         # window it sees (watch.run's fire_clock).
         override["entered"] = field_anchor("start", override["offset"], override["entered"])
-        controller.start(cfg, fire_clock=override["clock"])
+        controller.start(cfg, fire_clock=override["clock"],
+                         fire_at=override["clock_at"] if override["clock"] else None)
         render_limit_mode()  # lock the switch now: a toggle after Start wouldn't apply
         render_reset_field()  # lock the field NOW, not on the next refresh tick (~1s later)
         poll_ccusage()

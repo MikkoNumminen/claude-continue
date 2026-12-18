@@ -37,6 +37,7 @@ from claude_continue.gui import (
     fire_view,
     how_it_works,
     primary_label,
+    field_shows_clock,
     typed_instant,
     typed_time_expired,
     settled_field_text,
@@ -1674,6 +1675,16 @@ class TestResetCommitState(unittest.TestCase):
         self.assertFalse(recheck_field((23, 0), None, focused=False))  # repainted
         self.assertFalse(recheck_field(None, None, focused=True))
         self.assertFalse(recheck_field((23, 0), (23, 0), focused=True))  # still pending
+
+    def test_an_unedited_time_under_the_cursor_can_expire(self):
+        # Typed 08:00, cursor left in the field: at 08:10 it is dropped for the
+        # estimate, not re-read as "That time has passed" with Start disabled. An
+        # edit in progress is left alone.
+        self.assertTrue(field_shows_clock("08:00", (8, 0)))
+        self.assertTrue(field_shows_clock("8:00", (8, 0)))
+        self.assertFalse(field_shows_clock("08:0", (8, 0)))
+        self.assertFalse(field_shows_clock("09:00", (8, 0)))
+        self.assertFalse(field_shows_clock("08:00", None))
 
     def test_a_typed_time_keeps_the_instant_it_named(self):
         # 08:00 typed at 06:00 names 08:00 today; Start re-reads the field at 08:10

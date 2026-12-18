@@ -378,11 +378,14 @@ def run(
     max_fires: Optional[int] = None,
     snapshot: Optional[Callable] = None,
     fire_clock=None,
+    fire_at: Optional[datetime] = None,
 ) -> None:
     """Run the loop until ``stop``. ``fire_clock`` is an ``(hour, minute)`` the user
     typed as the fire time before any window was known (the GUI's "Fire at" with
     no estimate): the first window the loop sees turns it into ``reset_offset``,
-    kept for every window after, as a correction typed against an estimate is."""
+    kept for every window after, as a correction typed against an estimate is.
+    ``fire_at`` is the instant that time named when it was typed; without it, the
+    next HH:MM after the start (a start a moment after it would read tomorrow's)."""
     logger = logger or get_logger()
     clock = clock or _utc_now
     get_block = get_block or ccusage_mod.get_active_block
@@ -466,7 +469,8 @@ def run(
         # A typed time, as the instant it named when the watch started: the floor for
         # a fire the sessions start with no window. Fixed once, so a retry a minute
         # after it isn't put off to the same time tomorrow.
-        typed_floor = (schedule.next_clock(clock(), fire_clock[0], fire_clock[1])
+        typed_floor = (fire_at if fire_at is not None
+                       else schedule.next_clock(clock(), fire_clock[0], fire_clock[1])
                        if fire_clock is not None else None)
 
         def use_typed_time_if_come():

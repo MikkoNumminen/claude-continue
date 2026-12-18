@@ -1102,6 +1102,9 @@ class TestATypedTimeWithSessionsParked(unittest.TestCase):
         # window must hear so (a restart would read it as 08:00 tomorrow).
         fc = FakeClock(utc(2026, 6, 14, 7, 59, 30))
         logger = mock.Mock()
+        used_at = []
+        logger.info.side_effect = lambda *a, **k: used_at.append(fc.now()) \
+            if "cc_settled_offset" in (k.get("extra") or {}) else None
         at = utc(2026, 6, 14, 8).astimezone()
         with mock.patch("claude_continue.osenv.detect", return_value="windows"):
             watch.run(cfg(keystroke_all=True, require_limit=True, poll_interval=300),
@@ -1113,6 +1116,22 @@ class TestATypedTimeWithSessionsParked(unittest.TestCase):
         settled = [c.kwargs["extra"]["cc_settled_offset"] for c in logger.info.call_args_list
                    if "cc_settled_offset" in (c.kwargs.get("extra") or {})]
         self.assertEqual(settled, [0])
+        self.assertEqual(used_at, [utc(2026, 6, 14, 8)])  # at 08:00, not at the stop
+
+    def test_the_instant_typed_is_the_floor_not_the_next_hhmm_after_start(self):
+        # Typed for 08:00 today; Start's thread runs at 08:00:01. From HH:MM alone it
+        # was 08:00 tomorrow, and the parked session waited a day.
+        fc = FakeClock(utc(2026, 6, 14, 8, 0, 1))
+        fired = []
+        at = utc(2026, 6, 14, 8).astimezone()
+        with mock.patch("claude_continue.osenv.detect", return_value="windows"):
+            watch.run(cfg(keystroke_all=True, require_limit=True), clock=fc.now,
+                      sleep=fc.sleep, get_block=lambda t: None,
+                      perform=lambda c, dry_run=False: fired.append(fc.now()) or ["s"],
+                      snapshot=lambda: action_mod.Snapshot(known=True, ready=0 if fired else 1),
+                      stop=lambda: fc.now() >= utc(2026, 6, 14, 8, 30), use_lock=False,
+                      fire_clock=(at.hour, at.minute), fire_at=utc(2026, 6, 14, 8))
+        self.assertEqual(fired, [utc(2026, 6, 14, 8, 0, 1)])
 
     def test_a_stop_before_the_typed_time_keeps_it(self):
         # Stopped at 07:00: the typed 08:00 hasn't been used, so it isn't reported as
