@@ -575,11 +575,13 @@ class TestSendKeysTypesOnlyIntoTheTarget(unittest.TestCase):
         script = winterm.build_script("continue", "Windows Terminal")
         steps = ["$hits = @([CC.Fg]::Find($want))", "if ($hits.Count -eq 0)",
                  "if ($hits.Count -gt 1)", "$w.AppActivate($want)",
-                 "if ([CC.Fg]::GetForegroundWindow() -ne $hits[0])", "$w.SendKeys("]
+                 "$fg = [CC.Fg]::GetForegroundWindow()",
+                 "if ($fg -ne $hits[0] -or -not [CC.Fg]::Match([CC.Fg]::Title($fg), $want))",
+                 "$w.SendKeys("]
         at = [script.index(step) for step in steps]
         self.assertEqual(at, sorted(at))
         self.assertEqual(script.count("SendKeys("), 1)
-        compare = script[at[4]:at[5]]
+        compare = script[at[5]:at[6]]
         self.assertIn("exit 4", compare)
         self.assertIn("exit 3", script[at[2]:at[3]])  # two windows match: refuse
 

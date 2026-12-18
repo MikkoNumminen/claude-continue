@@ -44,9 +44,9 @@ _FG_HELPER = (
     "[DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); "
     "[DllImport(\"user32.dll\", CharSet=CharSet.Unicode)] static extern int "
     "GetWindowText(IntPtr h, System.Text.StringBuilder s, int n); "
-    "static string Title(IntPtr h) { var s = new System.Text.StringBuilder(512); "
+    "public static string Title(IntPtr h) { var s = new System.Text.StringBuilder(512); "
     "GetWindowText(h, s, 512); return s.ToString(); } "
-    "static bool Match(string t, string w) { return t.Length > 0 && "
+    "public static bool Match(string t, string w) { return t.Length > 0 && "
     "(t.Equals(w, StringComparison.OrdinalIgnoreCase) || "
     "t.StartsWith(w, StringComparison.OrdinalIgnoreCase) || "
     "t.EndsWith(w, StringComparison.OrdinalIgnoreCase)); } "
@@ -66,8 +66,10 @@ def build_script(text: str, window_title: str) -> str:
     # foreground lock can refuse to bring it forward; the user can click elsewhere
     # during the pause. So: exactly ONE visible window may match (two terminals both
     # ending in "- Windows Terminal" can't be told apart by title), its handle is
-    # noted, and keys are typed only if that very window is in front right before.
-    # Otherwise exit 3 (none or several) or 4 (not in front) and type nothing.
+    # noted, and keys are typed only if that very window is in front right before
+    # AND its title still matches: tabs of one terminal window share a handle, and
+    # switching tabs changes only the title. Otherwise exit 3 (none or several) or 4
+    # (not in front) and type nothing.
     return (
         "$ErrorActionPreference='Stop'; "
         "Add-Type -Namespace CC -Name Fg -MemberDefinition '%s'; "
@@ -79,7 +81,8 @@ def build_script(text: str, window_title: str) -> str:
         "$w = New-Object -ComObject WScript.Shell; "
         "if (-not $w.AppActivate($want)) { [Console]::Error.WriteLine('window not found: ' + $want); exit 3 }; "
         "Start-Sleep -Milliseconds 250; "
-        "if ([CC.Fg]::GetForegroundWindow() -ne $hits[0]) "
+        "$fg = [CC.Fg]::GetForegroundWindow(); "
+        "if ($fg -ne $hits[0] -or -not [CC.Fg]::Match([CC.Fg]::Title($fg), $want)) "
         "{ [Console]::Error.WriteLine('the target window is not in front; typed nothing'); exit 4 }; "
         "$w.SendKeys('%s')"
         % (_FG_HELPER, title, _ps_quote(keys))
