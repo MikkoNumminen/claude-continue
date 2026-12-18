@@ -18,6 +18,13 @@ import _support  # noqa: F401
 from claude_continue import osenv, update
 
 
+
+def _script_of(command: str) -> str:
+    """The helper path in a command line from update.cmd_script_command."""
+    prefix, suffix = 'cmd /d /s /c ""', '""'
+    assert command.startswith(prefix) and command.endswith(suffix), command
+    return command[len(prefix):-len(suffix)]
+
 class _ForcePlatform:
     def __init__(self, plat):
         self.plat = plat
@@ -675,12 +682,12 @@ class TestApplyWindowsDir(unittest.TestCase):
             update._apply_windows_dir(zip_path, tmp, relaunch=True)
         nwk.assert_called()                                 # CREATE_NO_WINDOW, not DETACHED
         argv, kwargs = popen.call_args
-        self.assertEqual(argv[0][:2], ["cmd", "/c"])        # cmd /c <script>
+        self.assertTrue(argv[0].startswith('cmd /d /s /c ""'))  # cmd /c <script>
         self.assertEqual(kwargs.get("creationflags"), 0x08000000)
         # the helper must run from %TEMP%, NOT the install dir, or Windows blocks the
         # move/rmdir of that very directory (it would be a live process's CWD).
         self.assertEqual(kwargs.get("cwd"), tempfile.gettempdir())
-        with open(argv[0][2], "rb") as f:                   # binary: see the real bytes
+        with open(_script_of(argv[0]), "rb") as f:                   # binary: see the real bytes
             raw = f.read()
         self.assertIn(b"robocopy", raw)                     # the real dir-swap script was written
         self.assertIn(b'cd /d "%TEMP%"', raw)               # belt-and-suspenders CWD escape
@@ -837,7 +844,7 @@ class TestPrivateHelperScripts(unittest.TestCase):
                 tmp = os.path.join(d, run)
                 os.makedirs(tmp)
                 update._apply_windows_dir(zp, tmp, relaunch=False)
-                scripts.append(popen.call_args[0][0][2])
+                scripts.append(_script_of(popen.call_args[0][0]))
         self.assertNotEqual(scripts[0], scripts[1])
         for s in scripts:
             self.assertTrue(os.path.isfile(s))
@@ -851,7 +858,7 @@ class TestPrivateHelperScripts(unittest.TestCase):
              mock.patch("claude_continue.selfremove.subprocess.Popen") as popen:
             selfremove._spawn_self_delete(r"C:\app")
             selfremove._spawn_self_delete(r"C:\app")
-        first, second = (c[0][0][2] for c in popen.call_args_list)
+        first, second = (_script_of(c[0][0]) for c in popen.call_args_list)
         self.assertNotEqual(first, second)
         self.assertNotEqual(os.path.dirname(first), tempfile.gettempdir())
 
@@ -1744,6 +1751,28 @@ class TestApplyContract(unittest.TestCase):
                 update._apply_macos("/nope.zip", os.path.join(tmp, "work"), False, bundle)
         self.assertTrue(os.path.isdir(bundle))            # untouched: extract failed first
         self.assertFalse(os.path.exists(bundle + ".old"))
+
+
+class TestTheCmdHelperCommandLine(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "runs cmd.exe")
+    def test_a_helper_under_a_profile_folder_cmd_would_split_still_runs(self):
+        # ["cmd", "/c", path]: cmd dropped the quotes around a path with a space and
+        # ( ) & @, ran other commands, and never the helper (Update and Remove said
+        # they were under way). The helper here only writes a file.
+        base = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, base, True)
+        folder = os.path.join(base, "John (Work) A&B @x")
+        os.mkdir(folder)
+        out, script = os.path.join(base, "ran.txt"), os.path.join(folder, "h.cmd")
+        with open(script, "w", newline="") as f:
+            f.write('@echo ok> "%s"\r\n' % out)
+        subprocess.run(update.cmd_script_command(script), cwd=base, timeout=60,
+                       stdin=subprocess.DEVNULL, capture_output=True)
+        self.assertTrue(os.path.exists(out))
+
+    def test_the_path_is_one_quoted_word(self):
+        self.assertEqual(update.cmd_script_command(r"C:\T\a b\h.cmd"),
+                         'cmd /d /s /c ""C:\\T\\a b\\h.cmd""')
 
 
 class TestMacosRelauncherCap(unittest.TestCase):

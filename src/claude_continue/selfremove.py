@@ -136,9 +136,9 @@ def _spawn_self_delete(target: str) -> None:
         # The helper runs rmdir /S /Q on the whole folder: only if it is the app's own.
         update.assert_app_only_folder(target)
         script = windows_self_delete_script(target, pid=os.getpid())
-        # The helper runs as `cmd /c <path>`, unquoted when it has no space: a '&' in
-        # the profile folder (legal in an account name) split it into two commands,
-        # neither the helper, while Remove said the app was going.
+        # A '%' in the temp folder would expand on the command line that runs the
+        # helper (see update.cmd_script_command, which keeps the rest whole); refused
+        # as Update refuses it, before anything is written.
         update._assert_swap_safe_path(tempfile.gettempdir(), "the temp folder")
         path = update.private_script_path("claude-continue-remove.cmd")
         # newline="" so \r\n isn't doubled; CREATE_NO_WINDOW (not DETACHED) so the
@@ -147,7 +147,7 @@ def _spawn_self_delete(target: str) -> None:
             f.write(script)
         # cwd=%TEMP%: the helper must NOT inherit our install-dir CWD, or Windows
         # would block the rmdir of that very directory (it's a live CWD).
-        subprocess.Popen(["cmd", "/c", path], cwd=tempfile.gettempdir(),
+        subprocess.Popen(update.cmd_script_command(path), cwd=tempfile.gettempdir(),
                          **osenv.no_window_kwargs())
 
 

@@ -510,9 +510,20 @@ _SH_DELETE_SELF_AND_FOLDER = 'rm -f "$0"; rmdir "$(dirname "$0")" 2>/dev/null\n'
 # Characters that would break the swap .cmd if they appeared in a substituted
 # path. ``"`` ends the quoted token; ``%`` triggers cmd variable expansion even
 # inside quotes; ``& < > | ^`` are cmd operators/escape; CR/LF end a statement.
-# Of these only ``%`` is actually legal in a Windows path — the rest can't occur
-# in a filename — but we refuse all of them rather than emit a malformed script.
+# ``% & ^`` are legal in Windows names (an account called A&B has such a profile
+# folder); ``< > | "`` and CR/LF are not. All are refused rather than emit a
+# malformed script.
 _BAT_UNSAFE_CHARS = set('%&<>|^"') | {"\r", "\n"}
+
+
+def cmd_script_command(path: str) -> str:
+    """The command line that runs the .cmd helper at ``path``. A list such as
+    ``["cmd", "/c", path]`` quotes the path only when it has a space, and cmd then
+    drops those quotes when the path also holds ``( ) @`` or ``&`` (a profile folder
+    like ``John (Work)``): it ran other commands, never the helper. ``/s`` strips
+    only the outer pair of ``""path""``, so the path stays one quoted word; ``/d``
+    skips the AutoRun commands a user may have set for every cmd."""
+    return 'cmd /d /s /c ""%s""' % path
 
 
 def _assert_swap_safe_path(path: str, label: str) -> None:
@@ -915,7 +926,7 @@ def _apply_windows_dir(zip_path: str, tmp: str, relaunch: bool, target_version: 
         # script is written to tolerate the no-console environment (see above).
         # cwd=%TEMP%: the helper must NOT inherit our install-dir CWD, or Windows
         # would block the move/rmdir of that very directory (it's a live CWD).
-        subprocess.Popen(["cmd", "/c", script_path], cwd=tempfile.gettempdir(),
+        subprocess.Popen(cmd_script_command(script_path), cwd=tempfile.gettempdir(),
                          **osenv.no_window_kwargs())
     except (OSError, subprocess.SubprocessError) as e:
         raise UpdateError("couldn't launch the Windows update helper: %s" % e) from e

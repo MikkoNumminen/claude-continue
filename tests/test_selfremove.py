@@ -72,7 +72,7 @@ class TestSelfDeleteScripts(unittest.TestCase):
              mock.patch("claude_continue.selfremove.subprocess.Popen") as popen:
             selfremove._spawn_self_delete(r"C:\app")
         argv, kwargs = popen.call_args
-        self.assertEqual(argv[0][:2], ["cmd", "/c"])
+        self.assertEqual(argv[0], update.cmd_script_command(argv[0][len('cmd /d /s /c ""'):-2]))
         self.assertEqual(kwargs.get("cwd"), tempfile.gettempdir())
 
 

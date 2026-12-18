@@ -66,9 +66,9 @@ built as separate commits the owner may leave out.
   macOS too.
 - **A garbled watch lock is taken as stale**, instead of stopping every later watch
   with a decoding error.
-- **Remove refuses a temp folder whose path `cmd` would split** (a `&` in the
-  profile folder), as Update does, instead of saying the app was going while it
-  stayed.
+- **Update and Remove run their helper under any profile folder name** cmd would
+  have split (`John (Work)`, `A&B`), instead of saying they were under way while
+  nothing ran.
 - **Huge numbers in the config, a repeat interval under a minute and impossible clock
   times in the environment are refused** (`--every` says why; 0 is off everywhere,
   without a warning), and two windows saving the checkbox at once no longer share a

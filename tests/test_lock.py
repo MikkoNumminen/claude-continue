@@ -56,6 +56,14 @@ class TestPidLock(unittest.TestCase):
         lock.release()
         self.assertFalse(self.path.exists())
 
+    def test_a_garbled_start_file_beside_a_live_holder_is_no_crash(self):
+        # The pidfile names a live holder; its start file is garbled: read as no
+        # start, the holder stands (AlreadyRunning), not a decoding error.
+        self.path.write_text("4242")
+        Path(str(self.path) + ".start").write_bytes(b"\xff\xfe\x81")
+        with self.assertRaises(AlreadyRunning):
+            PidLock(self.path, alive=lambda pid: pid == 4242, started=lambda pid: None).acquire()
+
     def test_reclaims_own_pid(self):
         self.path.write_text(str(os.getpid()))
         PidLock(self.path).acquire()  # no raise
