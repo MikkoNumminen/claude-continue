@@ -933,5 +933,497 @@ class TestNoWindowButSessionsParked(unittest.TestCase):
         self.assertTrue(all(g >= 120 for g in gaps), gaps)  # never back to back
 
 
+
+class TestAFireTimeTypedBeforeAnyWindow(unittest.TestCase):
+    """The GUI's "Fire at" typed with no estimate: the loop measures it against the
+    first window it sees, and keeps that correction for later windows."""
+
+    def test_the_first_window_turns_the_time_into_the_offset(self):
+        T0 = utc(2026, 6, 14, 6)
+        fc = FakeClock(T0)
+        reset = utc(2026, 6, 14, 8)
+        local = (reset + timedelta(minutes=25)).astimezone()
+        blk = block(1, reset)
+        fired = []
+
+        def perform(c, dry_run=False):
+            fired.append((fc.now(), c.reset_offset))
+            return ["s"]
+
+        watch.run(cfg(buffer=0), clock=fc.now, sleep=fc.sleep, get_block=lambda t: blk,
+                  perform=perform, snapshot=lambda: action_mod.Snapshot(known=False),
+                  stop=lambda: len(fired) >= 1, use_lock=False, max_fires=1,
+                  fire_clock=(local.hour, local.minute))
+        self.assertEqual(fired[0], (reset + timedelta(minutes=25), 25 * 60))
+
+    def _first_fire(self, typed_local, reset, T0):
+        fc = FakeClock(T0)
+        blk = block(1, reset)
+        fired = []
+
+        def perform(c, dry_run=False):
+            fired.append(fc.now())
+            return ["s"]
+
+        watch.run(cfg(buffer=0), clock=fc.now, sleep=fc.sleep, get_block=lambda t: blk,
+                  perform=perform, snapshot=lambda: action_mod.Snapshot(known=False),
+                  stop=lambda: len(fired) >= 1, use_lock=False, max_fires=1,
+                  fire_clock=(typed_local.hour, typed_local.minute))
+        return fired[0]
+
+    def test_a_far_typed_time_falls_back_to_the_estimate_not_an_old_correction(self):
+        # A -4 h correction from before, and a typed time too far to settle: firing
+        # at reset-4h would be in the past, at once. Nor before the time typed
+        # (tomorrow's 05:00): a typed time is a promise not to continue before it.
+        T0, reset = utc(2026, 6, 14, 6), utc(2026, 6, 14, 8)
+        fc = FakeClock(T0)
+        fired = []
+        typed = (T0 - timedelta(hours=1)).astimezone()
+        watch.run(cfg(buffer=0, reset_offset=-4 * 3600), clock=fc.now, sleep=fc.sleep,
+                  get_block=lambda t: block(1, reset),
+                  perform=lambda c, dry_run=False: fired.append(fc.now()) or ["s"],
+                  snapshot=lambda: action_mod.Snapshot(known=False),
+                  stop=lambda: len(fired) >= 1, use_lock=False, max_fires=1,
+                  fire_clock=(typed.hour, typed.minute))
+        self.assertEqual(fired, [T0 + timedelta(hours=23)])
+
+    def test_a_time_typed_for_tomorrow_never_fires_at_once(self):
+        # At 06:00, 05:00 typed (for tomorrow) and a window resetting at 08:00: today's
+        # 05:00, nearest the estimate, is past and fired at once. Tomorrow's is no
+        # correction of this window (over 5 h); it was then dropped for the estimate,
+        # 21 h before the time typed. It is waited for.
+        T0, reset = utc(2026, 6, 14, 6), utc(2026, 6, 14, 8)
+        typed = (T0 - timedelta(hours=1)).astimezone()
+        self.assertEqual(self._first_fire(typed, reset, T0), T0 + timedelta(hours=23))
+
+    def test_a_far_typed_time_later_than_the_window_is_waited_for(self):
+        # 07:00 typed at 20:00 with no window; at 20:45 a window resetting at 01:00
+        # appears. Settling gives nothing (6 h), and the loop continued at 01:00.
+        T0, reset = utc(2026, 6, 14, 20), utc(2026, 6, 15, 1)
+        typed_at = utc(2026, 6, 15, 7)
+        local = typed_at.astimezone()
+        plan = watch._next_plan(cfg(buffer=0), T0, lambda t: block(1, reset), mock.Mock(),
+                                fire_clock=(local.hour, local.minute), fire_at=typed_at)
+        self.assertEqual((plan.kind, plan.target, plan.settled_offset),
+                         ("fire", typed_at, None))
+        # the buffer follows it, as it follows a typed time that settles
+        plan = watch._next_plan(cfg(buffer=90), T0, lambda t: block(1, reset), mock.Mock(),
+                                fire_clock=(local.hour, local.minute), fire_at=typed_at)
+        self.assertEqual(plan.target, typed_at + timedelta(seconds=90))
+        # a typed time earlier than the window doesn't hold it back
+        early = utc(2026, 6, 14, 19, 30)
+        local = early.astimezone()
+        plan = watch._next_plan(cfg(buffer=0), T0 - timedelta(hours=1),
+                                lambda t: block(1, reset), mock.Mock(),
+                                fire_clock=(local.hour, local.minute), fire_at=early)
+        self.assertEqual(plan.target, reset)
+
+    def test_the_instant_the_window_handed_over_is_the_one_settled(self):
+        # On the night the clocks go back, 02:30 comes twice; re-deriving it from
+        # HH:MM picked the one nearest the reset, an hour after the instant the
+        # window kept and showed. The handed-over instant wins when it fits.
+        T0, reset = utc(2026, 6, 14, 6), utc(2026, 6, 14, 8)
+        fire_at = reset - timedelta(minutes=40)
+        other = 3600  # what a re-derivation from HH:MM would give on such a night
+        with mock.patch.object(watch.schedule, "settle_typed_time", return_value=other):
+            plan = watch._next_plan(cfg(buffer=0), T0, lambda t: block(1, reset),
+                                    mock.Mock(), fire_clock=(1, 2), fire_at=fire_at)
+            self.assertEqual(plan.settled_offset, -40 * 60)
+            # without it, as before
+            plan = watch._next_plan(cfg(buffer=0), T0, lambda t: block(1, reset),
+                                    mock.Mock(), fire_clock=(1, 2))
+            self.assertEqual(plan.settled_offset, other)
+            # no correction of this window (over 5 h from it), or already past: as before
+            for at in (reset + timedelta(hours=6), T0 - timedelta(minutes=1), T0):
+                plan = watch._next_plan(cfg(buffer=0), T0, lambda t: block(1, reset),
+                                        mock.Mock(), fire_clock=(1, 2), fire_at=at)
+                self.assertEqual(plan.settled_offset, other, at)
+
+    def test_run_hands_the_kept_instant_to_the_plan(self):
+        # run() must pass the instant on: outside a clocks-change night both ways
+        # agree, so only a differing re-derivation shows it is used.
+        T0, reset = utc(2026, 6, 14, 6), utc(2026, 6, 14, 8)
+        fire_at = reset - timedelta(minutes=40)
+        logger, fc, fired = mock.Mock(), FakeClock(T0), []
+        with mock.patch.object(watch.schedule, "settle_typed_time", return_value=3600):
+            watch.run(cfg(buffer=0), logger=logger, clock=fc.now, sleep=fc.sleep,
+                      get_block=lambda t: block(1, reset),
+                      perform=lambda c, dry_run=False: fired.append(fc.now()) or ["s"],
+                      snapshot=lambda: action_mod.Snapshot(known=False),
+                      stop=lambda: len(fired) >= 1, use_lock=False, max_fires=1,
+                      fire_clock=(1, 2), fire_at=fire_at)
+        self.assertEqual(fired, [fire_at])
+
+    def test_the_settled_correction_is_reported_for_the_window(self):
+        T0, reset = utc(2026, 6, 14, 6), utc(2026, 6, 14, 8)
+        logger = mock.Mock()
+        fc = FakeClock(T0)
+        fired = []
+        local = (reset + timedelta(minutes=25)).astimezone()
+        watch.run(cfg(buffer=0), logger=logger, clock=fc.now, sleep=fc.sleep,
+                  get_block=lambda t: block(1, reset),
+                  perform=lambda c, dry_run=False: fired.append(1) or ["s"],
+                  snapshot=lambda: action_mod.Snapshot(known=False),
+                  stop=lambda: len(fired) >= 1, use_lock=False, max_fires=1,
+                  fire_clock=(local.hour, local.minute))
+        settled = [c.kwargs.get("extra", {}).get("cc_settled_offset")
+                   for c in logger.info.call_args_list]
+        self.assertIn(25 * 60, settled)
+
+def _raise_if(fail):
+    if fail:
+        raise RuntimeError("the console refused")
+    return True
+
+
+class TestATypedTimeWithSessionsParked(unittest.TestCase):
+    """A time typed before any window, with the sessions parked: it holds them until
+    then, and only once. (Its own class, beside the parked-session tests above, so
+    it builds on their setup without changing it.)"""
+
+    def _run(self, snap_fn, *, max_fires=None, stops_after=None, platform="windows",
+             fail=False, fire_clock=None, **cfgkw):
+        T0 = utc(2026, 6, 14, 6)
+        fc = FakeClock(T0)
+        fired = []
+        sleeps = {"n": 0}
+
+        def perform(c, dry_run=False):
+            fired.append(fc.now())
+            if fail:
+                raise RuntimeError("the console refused")
+            return ["s"]
+
+        def stop():
+            sleeps["n"] += 1
+            return stops_after is not None and sleeps["n"] > stops_after
+
+        cfgkw = dict(dict(keystroke_all=True, require_limit=True), **cfgkw)
+        with mock.patch("claude_continue.osenv.detect", return_value=platform):
+            watch.run(cfg(**cfgkw), clock=fc.now, sleep=fc.sleep, get_block=lambda t: None,
+                      perform=perform, snapshot=lambda: snap_fn(fc.now()), stop=stop,
+                      use_lock=False, max_fires=max_fires, fire_clock=fire_clock)
+        return T0, fired
+
+
+    def test_a_typed_time_holds_a_parked_session_until_then(self):
+        # "Wait until 08:00, then continue" pressed at 06:00 with no window: the
+        # parked session is continued at 08:00, not at once.
+        at = (utc(2026, 6, 14, 8)).astimezone()
+        T0, fired = self._run(lambda now: action_mod.Snapshot(known=True, ready=1),
+                              max_fires=1, stops_after=400,
+                              fire_clock=(at.hour, at.minute))
+        self.assertEqual(fired, [utc(2026, 6, 14, 8)])
+
+    def test_a_retry_after_the_typed_time_is_not_put_off_a_day(self):
+        at = (utc(2026, 6, 14, 8)).astimezone()
+        T0, fired = self._run(lambda now: action_mod.Snapshot(known=True, ready=1),
+                              stops_after=400, retry_cap=2, retry_interval=120, fail=True,
+                              fire_clock=(at.hour, at.minute))
+        self.assertEqual(len(fired), 2)
+        self.assertLess(fired[1] - fired[0], timedelta(hours=1))
+
+    def test_a_typed_time_used_by_the_sessions_is_not_warned_about_later(self):
+        # 08:00 typed at 06:00, parked sessions continued at 08:00, then a window: the
+        # typed time did its job, and isn't measured against that window.
+        at = (utc(2026, 6, 14, 8)).astimezone()
+        T0 = utc(2026, 6, 14, 6)
+        fc = FakeClock(T0)
+        logger = mock.Mock()
+        fired = []
+
+        def get_block(t):
+            return block(1, utc(2026, 6, 14, 12)) if fired else None
+
+        with mock.patch("claude_continue.osenv.detect", return_value="windows"):
+            watch.run(cfg(keystroke_all=True, require_limit=True), logger=logger,
+                      clock=fc.now, sleep=fc.sleep, get_block=get_block,
+                      perform=lambda c, dry_run=False: fired.append(fc.now()) or ["s"],
+                      snapshot=lambda: action_mod.Snapshot(known=True, ready=0 if fired else 1),
+                      stop=lambda: fc.now() > utc(2026, 6, 14, 9), use_lock=False,
+                      fire_clock=(at.hour, at.minute))
+        self.assertEqual(fired[:1], [utc(2026, 6, 14, 8)])
+        warned = " ".join(str(c.args[0]) for c in logger.warning.call_args_list)
+        self.assertNotIn("more than 5 h", warned)
+
+    def _typed_then_window(self, *, reset_offset=0, stop_at, sends=("s",), fail=False):
+        # 08:00 typed at 06:00, sessions parked, a window (reset 12:00) once they are
+        # continued. Returns the fires and the settled corrections reported.
+        at = (utc(2026, 6, 14, 8)).astimezone()
+        fc = FakeClock(utc(2026, 6, 14, 6))
+        logger = mock.Mock()
+        fired = []
+
+        def get_block(t):
+            return block(1, utc(2026, 6, 14, 12)) if fired else None
+
+        with mock.patch("claude_continue.osenv.detect", return_value="windows"):
+            watch.run(cfg(keystroke_all=True, require_limit=True, buffer=0,
+                          reset_offset=reset_offset), logger=logger,
+                      clock=fc.now, sleep=fc.sleep, get_block=get_block,
+                      perform=lambda c, dry_run=False: (fired.append(fc.now()), _raise_if(fail))
+                      and list(sends),
+                      # parked until 08:30 (the typed time continues it), and again at
+                      # 12:00 until that window's continue
+                      snapshot=lambda: action_mod.Snapshot(
+                          known=True, ready=1 if fc.now() < utc(2026, 6, 14, 8, 30)
+                          or (fc.now() >= utc(2026, 6, 14, 12) and len(fired) < 2) else 0),
+                      stop=lambda: fc.now() >= stop_at, use_lock=False,
+                      fire_clock=(at.hour, at.minute))
+        settled = [c.kwargs["extra"]["cc_settled_offset"] for c in logger.info.call_args_list
+                   if "cc_settled_offset" in (c.kwargs.get("extra") or {})]
+        return fired, settled
+
+    def test_after_the_typed_time_the_next_window_uses_the_estimate_itself(self):
+        # A -4 h correction from before must not come back for the 12:00 window: it
+        # would fire at 08:00 again, hours early.
+        fired, settled = self._typed_then_window(reset_offset=-4 * 3600,
+                                                 stop_at=utc(2026, 6, 14, 12, 10))
+        self.assertEqual(fired, [utc(2026, 6, 14, 8), utc(2026, 6, 14, 12)])
+        self.assertEqual(settled, [0])
+
+    def test_a_typed_time_is_used_once_reached_whatever_the_send_does(self):
+        # Sent to nobody, or failed (or gated, below): kept, the typed 08:00 was read as 08:00 tomorrow —
+        # a retry held a day, or the next morning's window corrected to it.
+        for kw in (dict(sends=()), dict(fail=True)):  # gated: a test below
+            fired, settled = self._typed_then_window(stop_at=utc(2026, 6, 14, 8, 1), **kw)
+            self.assertEqual((fired[:1], settled), ([utc(2026, 6, 14, 8)], [0]), kw)
+
+    def _watch(self, *, get_block, snapshot, stop_at, perform=None, reset_offset=0):
+        at = (utc(2026, 6, 14, 8)).astimezone()
+        fc = FakeClock(utc(2026, 6, 14, 6))
+        logger = mock.Mock()
+        fired = []
+
+        def default_perform(c, dry_run=False):
+            fired.append(fc.now())
+            return ["s"]
+
+        with mock.patch("claude_continue.osenv.detect", return_value="windows"):
+            watch.run(cfg(keystroke_all=True, require_limit=True, buffer=0,
+                          reset_offset=reset_offset), logger=logger,
+                      clock=fc.now, sleep=fc.sleep, get_block=lambda t: get_block(fc.now()),
+                      perform=perform(fc, fired) if perform else default_perform,
+                      snapshot=lambda: snapshot(fc.now(), fired),
+                      stop=lambda: fc.now() >= stop_at, use_lock=False,
+                      fire_clock=(at.hour, at.minute))
+        settled = [(c.kwargs["extra"]["cc_settled_offset"]) for c in logger.info.call_args_list
+                   if "cc_settled_offset" in (c.kwargs.get("extra") or {})]
+        return fired, settled
+
+    def test_a_typed_time_passed_while_polling_is_not_tomorrows_correction(self):
+        # 08:00 typed at 06:00, nothing parked, no window until 05:00 the next day
+        # (reset 10:00): 08:00 was settled as -2 h against it and fired early.
+        def get_block(now):
+            return block(1, utc(2026, 6, 15, 10)) if now >= utc(2026, 6, 15, 5) else None
+
+        fired, settled = self._watch(
+            get_block=get_block, snapshot=lambda now, f: action_mod.Snapshot(known=True),
+            stop_at=utc(2026, 6, 15, 10, 5), reset_offset=-3600)
+        self.assertEqual((fired[:1], settled), ([utc(2026, 6, 15, 10)], [0]))
+
+    def test_a_wait_past_the_typed_time_uses_it_on_the_way(self):
+        # 08:00 typed; the sessions say their limit resets at 10:00. Stopped at 09:00:
+        # 08:00 has come and gone, and the window must hear so, or a restart reads
+        # it as 08:00 tomorrow and holds the 10:00 continue for a day.
+        def snapshot(now, f):
+            return action_mod.Snapshot(known=True, waiting=1, soonest=utc(2026, 6, 14, 10))
+
+        fired, settled = self._watch(get_block=lambda now: None, snapshot=snapshot,
+                                     stop_at=utc(2026, 6, 14, 9))
+        self.assertEqual((fired, settled), ([], [0]))
+
+    def test_a_gated_attempt_at_the_typed_time_uses_it_and_retries_as_told(self):
+        def perform(fc, fired):
+            def go(c, dry_run=False):
+                fired.append(fc.now())
+                if len(fired) == 1:
+                    raise action_mod.NothingToResume("none parked",
+                                                     retry_at=utc(2026, 6, 14, 8, 20))
+                return ["s"]
+            return go
+
+        def snapshot(now, f):
+            return action_mod.Snapshot(known=True, ready=1 if len(f) < 2 else 0)
+
+        fired, settled = self._watch(get_block=lambda now: None, snapshot=snapshot,
+                                     perform=perform, stop_at=utc(2026, 6, 14, 9))
+        self.assertEqual(settled, [0])
+        self.assertEqual(fired, [utc(2026, 6, 14, 8), utc(2026, 6, 14, 8, 20)])  # as told
+
+    def test_a_poll_wait_past_the_typed_time_uses_it_on_the_way(self):
+        # Polling every 5 min from 07:59:30, stopped at 08:01: 08:00 has come, and the
+        # window must hear so (a restart would read it as 08:00 tomorrow).
+        fc = FakeClock(utc(2026, 6, 14, 7, 59, 30))
+        logger = mock.Mock()
+        used_at = []
+        logger.info.side_effect = lambda *a, **k: used_at.append(fc.now()) \
+            if "cc_settled_offset" in (k.get("extra") or {}) else None
+        at = utc(2026, 6, 14, 8).astimezone()
+        with mock.patch("claude_continue.osenv.detect", return_value="windows"):
+            watch.run(cfg(keystroke_all=True, require_limit=True, poll_interval=300),
+                      logger=logger, clock=fc.now, sleep=fc.sleep, get_block=lambda t: None,
+                      perform=lambda c, dry_run=False: ["s"],
+                      snapshot=lambda: action_mod.Snapshot(known=True),
+                      stop=lambda: fc.now() >= utc(2026, 6, 14, 8, 1), use_lock=False,
+                      fire_clock=(at.hour, at.minute))
+        settled = [c.kwargs["extra"]["cc_settled_offset"] for c in logger.info.call_args_list
+                   if "cc_settled_offset" in (c.kwargs.get("extra") or {})]
+        self.assertEqual(settled, [0])
+        self.assertEqual(used_at, [utc(2026, 6, 14, 8)])  # at 08:00, not at the stop
+
+    def test_the_instant_typed_is_the_floor_not_the_next_hhmm_after_start(self):
+        # Typed for 08:00 today; Start's thread runs at 08:00:01. From HH:MM alone it
+        # was 08:00 tomorrow, and the parked session waited a day.
+        fc = FakeClock(utc(2026, 6, 14, 8, 0, 1))
+        fired = []
+        at = utc(2026, 6, 14, 8).astimezone()
+        with mock.patch("claude_continue.osenv.detect", return_value="windows"):
+            watch.run(cfg(keystroke_all=True, require_limit=True), clock=fc.now,
+                      sleep=fc.sleep, get_block=lambda t: None,
+                      perform=lambda c, dry_run=False: fired.append(fc.now()) or ["s"],
+                      snapshot=lambda: action_mod.Snapshot(known=True, ready=0 if fired else 1),
+                      stop=lambda: fc.now() >= utc(2026, 6, 14, 8, 30), use_lock=False,
+                      fire_clock=(at.hour, at.minute), fire_at=utc(2026, 6, 14, 8))
+        self.assertEqual(fired, [utc(2026, 6, 14, 8, 0, 1)])
+
+    def test_a_parked_session_waits_for_the_time_the_button_showed(self):
+        # A correction in force (estimate 17:00, the user's 18:00): ccusage then saw
+        # no window and a parked session was continued at once, before the time the
+        # main button promised.
+        fc = FakeClock(utc(2026, 6, 14, 17, 5))
+        fired, logger = [], mock.Mock()
+        with mock.patch("claude_continue.osenv.detect", return_value="windows"):
+            watch.run(cfg(keystroke_all=True, require_limit=True), logger=logger, clock=fc.now,
+                      sleep=fc.sleep, get_block=lambda t: None,
+                      perform=lambda c, dry_run=False: fired.append(fc.now()) or ["s"],
+                      snapshot=lambda: action_mod.Snapshot(known=True, ready=0 if fired else 1),
+                      stop=lambda: fc.now() >= utc(2026, 6, 14, 18, 30), use_lock=False,
+                      not_before=utc(2026, 6, 14, 18))
+        self.assertTrue(fired)
+        self.assertGreaterEqual(fired[0], utc(2026, 6, 14, 18))
+        # raised to the time shown, not a typed one: not marked as the user's
+        armed = [c.kwargs["extra"] for c in logger.info.call_args_list
+                 if "cc_fire_at" in (c.kwargs.get("extra") or {})]
+        self.assertEqual(armed[0], {"cc_fire_at": utc(2026, 6, 14, 18), "cc_typed_fire": False})
+
+    def test_a_window_read_earlier_than_shown_waits_for_the_time_shown(self):
+        # The button showed 18:00 (estimate 17:00, the user's +1 h); the watch then
+        # read a window resetting at 16:00, and with the gate off continued at
+        # 17:01:30, before the time promised.
+        fc = FakeClock(utc(2026, 6, 14, 15))
+        fired = []
+        watch.run(cfg(keystroke_all=True, reset_offset=3600), clock=fc.now, sleep=fc.sleep,
+                  get_block=lambda t: block(1, utc(2026, 6, 14, 16)),
+                  perform=lambda c, dry_run=False: fired.append(fc.now()) or ["s"],
+                  snapshot=lambda: action_mod.Snapshot(known=True, ready=0),
+                  stop=lambda: False, use_lock=False, max_fires=1,
+                  not_before=utc(2026, 6, 14, 18))
+        self.assertEqual(fired, [utc(2026, 6, 14, 18, 1, 30)])  # the buffer follows it
+
+    def test_a_window_fire_raised_to_the_time_shown_is_tried_once(self):
+        # Raised before the dedupe: once tried, the window is handled, not fired
+        # again at once on every pass at the (past) raised time.
+        reset, shown = utc(2026, 6, 14, 16), utc(2026, 6, 14, 18)
+        late = shown + timedelta(seconds=90)
+        plan = watch._next_plan(cfg(reset_offset=3600), utc(2026, 6, 14, 18, 5),
+                                lambda t: block(1, reset), mock.Mock(),
+                                fired={"b1": {late}}, not_before=shown)
+        self.assertEqual(plan.kind, "poll")
+        # a window that already fires after the time shown is left as it is
+        plan = watch._next_plan(cfg(reset_offset=3600), utc(2026, 6, 14, 15),
+                                lambda t: block(1, utc(2026, 6, 14, 19)), mock.Mock(),
+                                not_before=shown)
+        self.assertEqual(plan.target, utc(2026, 6, 14, 20, 1, 30))
+
+    def test_the_session_floor_is_the_typed_time_else_the_time_shown(self):
+        typed, shown = utc(2026, 6, 14, 8), utc(2026, 6, 14, 9)
+        self.assertEqual(watch.session_floor((8, 0), typed, shown), typed)
+        self.assertEqual(watch.session_floor(None, typed, shown), shown)
+        self.assertIsNone(watch.session_floor(None, None, None))
+
+    def test_a_far_typed_time_is_used_up_then_fired_a_buffer_after_it(self):
+        # the wait is split at the typed time (used up, settled 0 reported), then the
+        # fire comes a buffer later on the same plan, not at the estimate's passed time
+        T0, reset, typed_at = utc(2026, 6, 14, 20), utc(2026, 6, 15, 1), utc(2026, 6, 15, 7)
+        local = typed_at.astimezone()
+        fc, fired, events = FakeClock(T0), [], []
+        logger = mock.Mock()
+        logger.info.side_effect = lambda *a, **k: events.append(
+            ("settled", (k.get("extra") or {})["cc_settled_offset"], fc.now()))\
+            if "cc_settled_offset" in (k.get("extra") or {}) else None
+        watch.run(cfg(buffer=90), logger=logger, clock=fc.now, sleep=fc.sleep,
+                  get_block=lambda t: block(1, reset),
+                  perform=lambda c, dry_run=False: fired.append(fc.now())
+                  or events.append(("fired", None, fc.now())) or ["s"],
+                  snapshot=lambda: action_mod.Snapshot(known=False),
+                  stop=lambda: len(fired) >= 1, use_lock=False, max_fires=1,
+                  fire_clock=(local.hour, local.minute), fire_at=typed_at)
+        self.assertEqual(fired, [typed_at + timedelta(seconds=90)])
+        self.assertEqual(events, [("settled", 0, typed_at),
+                                  ("fired", None, typed_at + timedelta(seconds=90))])
+
+    def test_the_armed_record_says_which_fires_are_the_typed_times(self):
+        typed_at = utc(2026, 6, 15, 7)
+        local = typed_at.astimezone()
+        far = watch._next_plan(cfg(buffer=0), utc(2026, 6, 14, 20),
+                               lambda t: block(1, utc(2026, 6, 15, 1)), mock.Mock(),
+                               fire_clock=(local.hour, local.minute), fire_at=typed_at)
+        self.assertTrue(far.typed)
+        near_at = utc(2026, 6, 15, 1, 30)
+        near_local = near_at.astimezone()
+        near = watch._next_plan(cfg(buffer=0), utc(2026, 6, 14, 20),
+                                lambda t: block(1, utc(2026, 6, 15, 1)), mock.Mock(),
+                                fire_clock=(near_local.hour, near_local.minute),
+                                fire_at=near_at)
+        self.assertEqual((near.target, near.typed), (near_at, True))
+        plain = watch._next_plan(cfg(buffer=0), utc(2026, 6, 14, 20),
+                                 lambda t: block(1, utc(2026, 6, 15, 1)), mock.Mock())
+        self.assertFalse(plain.typed)
+        # and the record carries it
+        fc, logger = FakeClock(utc(2026, 6, 14, 20)), mock.Mock()
+        watch.run(cfg(buffer=0), logger=logger, clock=fc.now, sleep=fc.sleep,
+                  get_block=lambda t: block(1, utc(2026, 6, 15, 1)),
+                  perform=lambda c, dry_run=False: ["s"],
+                  snapshot=lambda: action_mod.Snapshot(known=False),
+                  stop=lambda: fc.now() >= utc(2026, 6, 15, 8), use_lock=False, max_fires=1,
+                  fire_clock=(local.hour, local.minute), fire_at=typed_at)
+        armed = [c.kwargs["extra"] for c in logger.info.call_args_list
+                 if "cc_fire_at" in (c.kwargs.get("extra") or {})]
+        self.assertEqual(armed[0], {"cc_fire_at": typed_at, "cc_typed_fire": True})
+
+    def test_a_negative_buffer_never_continues_before_a_far_typed_time(self):
+        T0, reset, typed_at = utc(2026, 6, 14, 20), utc(2026, 6, 15, 1), utc(2026, 6, 15, 7)
+        local = typed_at.astimezone()
+        plan = watch._next_plan(cfg(buffer=-300), T0, lambda t: block(1, reset), mock.Mock(),
+                                fire_clock=(local.hour, local.minute), fire_at=typed_at)
+        self.assertEqual(plan.target, typed_at)
+
+    def test_a_sessions_fire_raised_to_the_typed_time_is_marked_as_it(self):
+        # no window, a session parked: its fire is raised to the typed 07:00, and the
+        # armed record must say it is the typed time's (only it labels it so)
+        fc, fired, logger = FakeClock(utc(2026, 6, 14, 6)), [], mock.Mock()
+        typed_at = utc(2026, 6, 14, 7)
+        local = typed_at.astimezone()
+        with mock.patch("claude_continue.osenv.detect", return_value="windows"):
+            watch.run(cfg(keystroke_all=True, require_limit=True), logger=logger,
+                      clock=fc.now, sleep=fc.sleep, get_block=lambda t: None,
+                      perform=lambda c, dry_run=False: fired.append(fc.now()) or ["s"],
+                      snapshot=lambda: action_mod.Snapshot(known=True, ready=0 if fired else 1),
+                      stop=lambda: fc.now() >= utc(2026, 6, 14, 7, 30), use_lock=False,
+                      fire_clock=(local.hour, local.minute), fire_at=typed_at)
+        armed = [c.kwargs["extra"] for c in logger.info.call_args_list
+                 if "cc_fire_at" in (c.kwargs.get("extra") or {})]
+        self.assertEqual(fired[:1], [typed_at])
+        self.assertEqual(armed[0], {"cc_fire_at": typed_at, "cc_typed_fire": True})
+
+    def test_a_stop_before_the_typed_time_keeps_it(self):
+        # Stopped at 07:00: the typed 08:00 hasn't been used, so it isn't reported as
+        # settled (the window would drop it, and a restart would continue at once).
+        fired, settled = self._typed_then_window(stop_at=utc(2026, 6, 14, 7))
+        self.assertEqual((fired, settled), ([], []))
+
+
+
 if __name__ == "__main__":
     unittest.main()

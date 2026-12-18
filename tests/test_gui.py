@@ -1,15 +1,17 @@
+import logging
 import os
 import shutil
 import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from datetime import datetime, timedelta, timezone
 
 import _support  # noqa: F401
 from _support import utc
 
-from claude_continue import gui, limits, osenv
+from claude_continue import gui, limits, osenv, schedule
 from claude_continue.action import ActionError
 from claude_continue.config import Config
 from claude_continue.gui import (
@@ -26,7 +28,59 @@ from claude_continue.gui import (
     ROW_LIMITED,
     format_countdown,
     format_instances,
-    format_reset_field,
+    HELPER_LINES,
+    LIMIT_NOT_SAVED,
+    HINT_CHECKING,
+    HINT_ESTIMATE,
+    HINT_NEXT_WINDOW,
+    HINT_NO_WINDOW,
+    HINT_OPENING,
+    HINT_SET,
+    HINT_UNKNOWN,
+    NOTE_IDLE,
+    fire_view,
+    how_it_works,
+    primary_label,
+    typed_instant,
+    typed_time_fate,
+    commit_typed,
+    typed_time_expired,
+    settled_field_text,
+    dropped_field_text,
+    help_text_height,
+    help_window_x,
+    wrapped_lines,
+    timing_explanation,
+    recheck_field,
+    settle_field,
+    can_start_watch,
+    NOTE_UPDATING,
+    field_anchor,
+    UPDATE_RESTARTING,
+    UPDATE_LINE_READY,
+    UPDATE_LINE_WAITS,
+    SESSIONS_NOT_LISTED,
+    update_action,
+    UPDATE_WAITS_FOR_WATCH,
+    HINT_PAST_TIME,
+    watch_commands,
+    swap_settled,
+    focus_after_swap,
+    estimate_moved_under,
+    field_follows,
+    apply_poll,
+    recommit_on_estimate,
+    start_blocked_by,
+    hand_over,
+    field_edited,
+    due_in_force,
+    refusal_on_tick,
+    settle_clock as _settle_clock,
+    NOTE_NOW,
+    DUE_NOW,
+    update_prompt_text,
+    status_text,
+    watch_panel_text,
     height_to_give,
     instance_mark,
     instance_rows,
@@ -40,6 +94,7 @@ from claude_continue.gui import (
     parse_reset_input,
     reset_commit_state,
     reset_controls_state,
+    settle_clock,
     should_annotate_continue,
     should_auto_recheck,
     short_message,
@@ -52,7 +107,8 @@ from claude_continue.gui import (
     win_instances_mode,
 )
 from claude_continue.gui import (_BTN_UPDATE_AVAILABLE, _BTN_UP_TO_DATE, _HIDDEN_CHROME, _MAX_DIALOG_CHARS,
-                                 _MAX_MESSAGE_CHARS, _MAX_SESSIONS_SHOWN, _PALETTE, _pick_family)
+                                 _MAX_MESSAGE_CHARS, _MAX_SESSIONS_SHOWN, _NOTE_OK, _NOTE_WARN, _PALETTE,
+                                 _pick_family)
 from claude_continue.lock import AlreadyRunning
 from claude_continue.update import UpdateInfo
 
@@ -241,6 +297,22 @@ class TestWatchController(unittest.TestCase):
         release.set()  # let the "fire" finish
         self.assertTrue(_wait(lambda: not c.is_watching()))
         self.assertFalse(c.is_stopping())
+
+    def test_a_typed_time_and_its_instant_reach_the_loop_together(self):
+        # Without the instant, the loop took the next HH:MM after Start: a Start a
+        # moment after it made parked sessions wait a day.
+        seen = []
+
+        def runner(cfg, *, logger, stop, sleep, use_lock, **kw):
+            seen.append(kw)
+
+        at = datetime(2026, 6, 14, 8, tzinfo=timezone.utc)
+        c = WatchController(runner=runner)
+        c.start(object(), fire_clock=(8, 0), fire_at=at)
+        self.assertTrue(_wait(lambda: seen and not c.is_watching()))
+        c.start(object())
+        self.assertTrue(_wait(lambda: len(seen) == 2 and not c.is_watching()))
+        self.assertEqual(seen, [{"fire_clock": (8, 0), "fire_at": at}, {}])
 
     def test_double_start_is_noop(self):
         calls = []
@@ -809,6 +881,30 @@ class TestRowTintContrast(unittest.TestCase):
             self.assertGreaterEqual(ratio, 4.5,
                                     "%s is %.4f:1 on the card" % (key, ratio))
 
+    def test_every_text_colour_clears_aa_where_it_is_drawn(self):
+        # Every colour the window paints text in, on what it is painted on. The
+        # disabled grey is left out: WCAG exempts inactive controls.
+        P = _PALETTE
+        pairs = [("text", P["text"], P["bg"]), ("muted", P["muted"], P["bg"]),
+                 ("muted on card", P["muted"], P["surface"]),
+                 ("button text", P["accent_fg"], P["accent"]),
+                 ("pressed button", P["accent_fg"], P["accent_hi"]),
+                 ("secondary", P["sec_text"], P["bg"]), ("warning", _NOTE_WARN, P["bg"]),
+                 ("fired", _NOTE_OK, P["bg"]), ("up to date", _BTN_UP_TO_DATE, P["bg"]),
+                 ("update ready", _BTN_UPDATE_AVAILABLE, P["bg"]),
+                 ("tooltip", P["text"], P["surface"]),
+                 # hover and pressed states: what the label sits on then
+                 ("secondary hovered", P["sec_text"], P["sec_hi"]),
+                 ("update hovered", P["muted"], P["surface"]),
+                 ("up to date hovered", _BTN_UP_TO_DATE, P["surface"]),
+                 ("update ready hovered", _BTN_UPDATE_AVAILABLE, P["surface"]),
+                 ("limited row", P["row_limited"], P["surface"]),
+                 ("covered row", P["row_covered"], P["surface"])]
+        for name, fg, bg in pairs:
+            fg = "#" + "".join(c * 2 for c in fg[1:]) if len(fg) == 4 else fg
+            ratio = _contrast(fg, bg)
+            self.assertGreaterEqual(ratio, 4.5, "%s is %.2f:1" % (name, ratio))
+
     def test_the_helper_agrees_with_known_values(self):
         # Guards the maths itself. Black-on-white (21:1) and white-on-white (1:1) are
         # not enough on their own — any monotonic luminance passes both, including one
@@ -1008,7 +1104,7 @@ class TestLimitModeSwitch(unittest.TestCase):
     def test_hint_names_who_gets_typed_into_in_each_mode(self):
         gated = limit_mode_hint(True)
         every = limit_mode_hint(False)
-        self.assertIn("left alone", gated)
+        self.assertIn("cut off", gated)
         self.assertIn("every running Claude session", every)
         self.assertNotEqual(gated, every)
 
@@ -1036,13 +1132,59 @@ class TestLimitModeSwitch(unittest.TestCase):
         # setting is live.
         self.assertTrue(limit_mode_enabled(watching=False))
 
+    def test_the_gated_hint_promises_only_what_the_transcripts_can_tell(self):
+        # it promised that only a session cut off gets the text and a finished one is
+        # left alone, which sessions sharing a transcript folder, and the broadcast
+        # modes, can't keep
+        gated = limit_mode_hint(True)
+        self.assertNotIn("left alone", gated)
+        self.assertIn("depends on the mode (How it works)", gated)
+        # in "How it works" itself it doesn't point at "How it works"
+        self.assertNotIn("(How it works)", how_it_works(Config(keystroke_all=True), True))
+
+    def test_how_it_works_says_how_finely_each_mode_tells_sessions_apart(self):
+        with mock.patch("claude_continue.osenv.detect", return_value="windows"):
+            text = how_it_works(Config(keystroke_all=True), True)
+            self.assertIn("recorded for its working folder", text)
+            self.assertIn("give the same transcript folder name", text)
+            self.assertIn("resumed by hand reads as cut off", text)
+            self.assertIn("reset time can't be read counts as reset, unless it is a model's "
+                          "cap", text)
+            # tmux runs first, with the gate for any session (action._resume)
+            self.assertIn("can't tell sessions apart",
+                          how_it_works(Config(keystroke_all=True, tmux=True), True))
+            self.assertIn("can't tell sessions apart",
+                          how_it_works(Config(keystroke=True), True))
+        with mock.patch("claude_continue.osenv.detect", return_value="macos"):
+            text = how_it_works(Config(), True)
+            self.assertIn("can't tell sessions apart", text)
+            self.assertNotIn("recorded for its working folder", text)
+            self.assertIn("can't tell sessions apart", how_it_works(Config(tmux=True), True))
+        with mock.patch("claude_continue.osenv.detect", return_value="wsl"):
+            self.assertIn("can't tell sessions apart",
+                          how_it_works(Config(keystroke=True), True))
+        # exec runs before any gate: the switch does nothing there
+        text = how_it_works(Config(exec_cmd="x"), True)
+        self.assertNotIn("tell sessions apart", text)
+        self.assertIn("changes nothing that is sent here", text)
+        self.assertIn("again (up to the retry limit) when no new usage window shows", text)
+        # the switch's tooltip says the same, not a gate that isn't asked
+        for on in (True, False):
+            tip = limit_mode_hint(on, exec_cmd="x")
+            self.assertIn("changes nothing that is sent", tip)
+            self.assertIn("again if no new usage window shows", tip)
+            self.assertNotIn("session", tip)
+        self.assertIn("up to that command", text)  # it may type into a terminal itself
+        self.assertNotIn("types into no terminal", text.split("\n\n")[1])
+        self.assertNotIn("When off", text)
+
     def test_a_failed_save_is_reported_in_the_hint_not_the_shared_note(self):
         # refresh() rewrites the shared note line every second, so a warning put
         # there would be gone before it could be read.
         self.assertIn("couldn", limit_mode_hint(True, save_failed=True))
         self.assertNotIn("couldn", limit_mode_hint(True))
         # the mode is still described alongside the failure
-        self.assertIn("left alone", limit_mode_hint(True, save_failed=True))
+        self.assertIn("cut off", limit_mode_hint(True, save_failed=True))
 
     def test_explanation_tracks_the_switch(self):
         with _ForcePlatform("windows"):
@@ -1062,7 +1204,7 @@ class TestWatchingNote(unittest.TestCase):
         text, color = watching_note(None, fired, 3)
         self.assertIn("last fired 14:30", text)
         self.assertIn("(3 total)", text)
-        self.assertEqual(color, "#2a2")
+        self.assertEqual(color, _NOTE_OK)
 
     def test_warning_newer_than_fire_wins(self):
         fired = datetime(2026, 6, 16, 14, 30)
@@ -1077,7 +1219,7 @@ class TestWatchingNote(unittest.TestCase):
         warn = (fired - timedelta(minutes=1), "earlier hiccup")  # before the fire
         text, color = watching_note(warn, fired, 1)
         self.assertIn("last fired", text)
-        self.assertEqual(color, "#2a2")
+        self.assertEqual(color, _NOTE_OK)
 
     def test_warning_with_no_fire_shows(self):
         warn = (datetime(2026, 6, 16, 14, 30), "boom")
@@ -1249,153 +1391,478 @@ class TestFormatCountdown(unittest.TestCase):
         self.assertEqual(format_countdown(-90 * 60), "due now")
 
 
-class TestFormatResetField(unittest.TestCase):
-    def test_none_waits_for_a_window(self):
-        entry, hint = format_reset_field(None, 0)
-        self.assertEqual(entry, "")
-        self.assertIn("waiting", hint)
-        self.assertIn("next Claude message", hint)  # says how a window opens
-        self.assertNotIn("correction", hint)        # no phantom correction at offset 0
+class TestFireView(unittest.TestCase):
+    """The fire time block: (time, time left, hint)."""
 
-    def test_none_while_watching_explains_it_arms_on_next_window(self):
-        # WATCHING with no active window (the reset passed with no usage since):
-        # there is no fire time to show, so the hint must say what happens next
-        # instead of the idle "waiting…" wording.
-        entry, hint = format_reset_field(None, 0, watching=True)
-        self.assertEqual(entry, "")
-        self.assertIn("no active window", hint)
-        self.assertIn("next reset", hint)
-
-    def test_none_while_watching_quota_says_it_opens_a_window_itself(self):
-        # quota mode does NOT wait for the user: with no active window the worker
-        # fires immediately to open one (watch.py's quota idle-open), so the hint
-        # must not claim it's waiting for the next Claude message.
-        entry, hint = format_reset_field(None, 0, watching=True, quota=True)
-        self.assertEqual(entry, "")
-        self.assertIn("opening one", hint)
-        self.assertNotIn("once you use Claude", hint)
-
-    def test_none_while_idle_ignores_a_stale_quota_flag(self):
-        # idle wording is mode-independent: quota only matters while watching (the
-        # caller passes the LAST watch's mode, which is stale when stopped).
-        _, hint = format_reset_field(None, 0, watching=False, quota=True)
-        self.assertIn("waiting", hint)
-        self.assertNotIn("opening one", hint)
-
-    def test_none_with_correction_says_the_set_time_is_kept(self):
-        # A manual correction must not silently disappear with the estimate — the
-        # field blanking right after Start otherwise reads as "my time was lost".
-        _, hint = format_reset_field(None, 42 * 60, watching=True)
-        self.assertIn("+42", hint)
-        self.assertIn("kept", hint)
-        _, idle_hint = format_reset_field(None, -20 * 60, watching=False)
-        self.assertIn("-20", idle_hint)
-        self.assertIn("kept", idle_hint)
-
-    def test_none_with_sub_minute_offset_reads_as_no_correction(self):
-        # a stray sub-minute offset (e.g. a 20s CLI --reset-offset) is not a set time
-        _, hint = format_reset_field(None, 20, watching=True)
-        self.assertNotIn("kept", hint)
-
-    def test_no_offset_is_auto_estimated_and_invites_override(self):
-        entry, hint = format_reset_field(_local_raw(17, 0), 0)
-        self.assertEqual(entry, "17:00")            # the fire time is shown in the field
-        self.assertIn("auto-estimated", hint)       # flagged as a guess, not authoritative
-        self.assertIn("set the real time", hint)    # invites a manual override
-
-    def test_manual_offset_leads_with_the_locked_fire_time_not_the_estimate(self):
-        entry, hint = format_reset_field(_local_raw(17, 0), 42 * 60)
-        self.assertEqual(entry, "17:42")           # the locked-in fire time
-        self.assertIn("17:42", hint)               # the hint reinforces the fire time
-        self.assertIn("every reset", hint)         # reused, not one-shot
-        self.assertNotIn("17:00", hint)            # the (often-wrong) raw estimate is NOT surfaced
-        self.assertNotIn("correction", hint)       # not framed as an estimate + correction
-
-    def test_negative_offset_still_shows_the_corrected_fire_time(self):
-        entry, hint = format_reset_field(_local_raw(17, 30), -20 * 60)
-        self.assertEqual(entry, "17:10")
-        self.assertIn("17:10", hint)               # leads with the corrected time
-        self.assertNotIn("17:30", hint)            # not the raw estimate
-
-    def test_sub_minute_offset_reads_as_estimate_not_a_correction(self):
-        # a nonzero correction that rounds to 0 minutes (e.g. a 20s CLI --reset-offset)
-        # reads as the plain auto-estimate, not a manual fire time.
-        entry, hint = format_reset_field(_local_raw(17, 0), 20)
-        self.assertIn("auto-estimated", hint)
-        self.assertNotIn("every reset", hint)
-
-    def test_field_round_trips_through_offset_from_clock(self):
-        # typing the displayed entry text back in yields the same offset (the
-        # property the GUI relies on so a Return on an unchanged field is a no-op)
-        raw = _local_raw(14, 0)
-        entry, _ = format_reset_field(raw, 42 * 60)
-        hh, mm = (int(p) for p in entry.split(":"))
-        self.assertEqual(offset_from_clock(raw, hh, mm), 42 * 60)
-
-    def test_idle_uses_future_tense_not_active_firing(self):
-        # toggle OFF (idle): the hint must NOT claim it's actively firing — it's a
-        # queued setting that only takes effect once started.
-        _, hint = format_reset_field(_local_raw(17, 0), 42 * 60, watching=False)
-        self.assertIn("will fire at 17:42", hint)
-        self.assertNotIn("fires at 17:42", hint)   # no present-tense active claim while idle
-
-    def test_watching_uses_present_tense_active_firing(self):
-        # toggle ON (watching): it IS firing at the locked time, on every reset.
-        _, hint = format_reset_field(_local_raw(17, 0), 42 * 60, watching=True)
-        self.assertIn("fires at 17:42 every reset", hint)
-        self.assertNotIn("will fire", hint)
-
-    def test_watching_auto_estimate_also_reads_as_active(self):
-        # even with no manual correction, while watching the time is locked and firing.
-        _, hint = format_reset_field(_local_raw(17, 0), 0, watching=True)
-        self.assertIn("fires at 17:00 every reset", hint)
-
-
-    def test_watching_hint_says_how_long_until_it_fires(self):
-        # the whole point: a bare "fires at 17:42" makes the reader subtract against
-        # a reset hours away, which is the one thing they want to know.
+    def test_no_countdown_while_the_watch_is_not_armed(self):
+        # Polling, or between fires: nothing is scheduled for the shown time, so no
+        # countdown, and the button and panel name no time.
         raw = _local_raw(17, 0)
-        _, hint = format_reset_field(raw, 42 * 60, watching=True,
-                                     now=raw - timedelta(hours=4, minutes=27))
-        self.assertIn("fires at 17:42 every reset", hint)
-        self.assertIn("in 5h 09m", hint)   # 4h27m to the ESTIMATE + the 42m correction
+        time_text, left, hint = fire_view(raw, 0, watching=True, armed=None,
+                                          now=raw - timedelta(hours=1))
+        self.assertEqual((left, hint), ("", HINT_NEXT_WINDOW))
 
-    def test_idle_hint_counts_down_to_the_queued_time(self):
+    def test_no_countdown_to_a_typed_time_with_no_window_to_measure_it(self):
+        time_text, left, hint = fire_view(None, 0, clock=(17, 42), source="none")
+        self.assertEqual((time_text, left, hint), ("17:42", "", HINT_NO_WINDOW))
+
+    def test_an_armed_watch_counts_down_whatever_the_windows_own_reading(self):
+        # The window's ccusage call failing says nothing about the loop's armed time.
+        now = datetime.now(timezone.utc)
+        armed = now + timedelta(hours=1)
+        _, left, _ = fire_view(None, 0, watching=True, armed=armed, clock=(1, 2),
+                               source="unavailable", now=now)
+        self.assertTrue(left.startswith("in "), left)
+
+    def test_a_watch_that_cant_read_usage_says_so_not_a_window_action(self):
+        # "At your next window" / "Opening a window now" while the loop polled
+        # after a failed reading
+        for quota in (False, True):
+            self.assertEqual(fire_view(None, 0, watching=True, quota=quota, clock=(17, 42),
+                                       source="unavailable")[2], HINT_UNKNOWN)
+            self.assertEqual(fire_view(None, 0, watching=True, quota=quota,
+                                       source="unavailable")[2], HINT_UNKNOWN)
+
+    def test_no_countdown_to_a_typed_time_while_usage_cant_be_read(self):
+        # The loop waits for a usage reading to measure the time against; a countdown
+        # to it promised a send that never came.
+        time_text, left, hint = fire_view(None, 0, clock=(17, 42), source="unavailable")
+        self.assertEqual((time_text, left, hint), ("17:42", "", HINT_UNKNOWN))
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset to pin the timezone")
+    def test_the_countdown_to_an_armed_time_is_real_time_across_spring_forward(self):
+        old_tz = os.environ.get("TZ")
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+        try:
+            # A countdown is shown only to an armed watch (a typed time with no window
+            # has none, test_no_countdown_to_a_typed_time_with_no_window_to_measure_it).
+            # 02:00-02:59 are skipped that night: 03:30 EDT is one real hour after
+            # 01:30 EST, though the wall clock moves two.
+            now = datetime(2026, 3, 8, 1, 30).astimezone()
+            armed = schedule.next_clock(now, 3, 30)
+            left = fire_view(None, 0, watching=True, armed=armed, now=now)[1]
+            self.assertEqual(left, "in 1h 00m")
+        finally:
+            if old_tz is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = old_tz
+            time.tzset()
+
+    def test_the_estimate(self):
         raw = _local_raw(17, 0)
-        _, hint = format_reset_field(raw, 42 * 60, watching=False,
-                                     now=raw - timedelta(minutes=18))
-        self.assertIn("will fire at 17:42", hint)
-        self.assertIn("in 1h 00m", hint)
-        self.assertNotIn("fires at 17:42 every", hint)  # still no active-firing claim
+        time_text, left, hint = fire_view(raw, 0, now=raw - timedelta(hours=2, minutes=9))
+        self.assertEqual((time_text, left, hint), ("17:00", "in 2h 09m", HINT_ESTIMATE))
 
-    def test_auto_estimate_hint_counts_down_too(self):
-        # the default first-run state — it also has a fire time, so it also says when.
+    def test_a_correction_is_the_users_time(self):
         raw = _local_raw(17, 0)
-        _, hint = format_reset_field(raw, 0, now=raw - timedelta(hours=2))
-        self.assertIn("auto-estimated", hint)
-        self.assertIn("in 2h 00m", hint)
-        self.assertIn("set the real time", hint)   # the override invite survives
+        time_text, _, hint = fire_view(raw, 42 * 60, now=raw - timedelta(hours=1))
+        self.assertEqual((time_text, hint), ("17:42", HINT_SET))
 
-    def test_countdown_tracks_the_corrected_time_not_the_raw_estimate(self):
-        # a NEGATIVE correction fires earlier than ccusage guessed; the countdown has
-        # to shrink with it, or it contradicts the time shown right next to it.
+    def test_a_negative_correction_crosses_the_hour(self):
         raw = _local_raw(17, 30)
-        entry, hint = format_reset_field(raw, -20 * 60, watching=True,
-                                         now=raw - timedelta(hours=1))
-        self.assertEqual(entry, "17:10")
-        self.assertIn("in 40m", hint)
+        self.assertEqual(fire_view(raw, -20 * 60)[0], "17:10")
 
-    def test_passed_fire_time_reads_as_due_not_negative(self):
+    def test_while_watching_it_shows_the_armed_instant(self):
+        # the loop's own target (buffer, retries, re-arms), so the big time and the
+        # countdown agree with what will happen
         raw = _local_raw(17, 0)
-        _, hint = format_reset_field(raw, 0, watching=True, now=raw + timedelta(minutes=5))
-        self.assertIn("due now", hint)
-        self.assertNotIn("-", hint.split("·")[-1])
+        armed = raw + timedelta(minutes=3)
+        time_text, left, _ = fire_view(raw, 0, watching=True, armed=armed,
+                                       now=armed - timedelta(minutes=30))
+        self.assertEqual((time_text, left), (armed.astimezone().strftime("%H:%M"), "in 30m"))
 
-    def test_no_estimate_has_nothing_to_count_down_to(self):
-        # no window, no fire time — a countdown there would be invented.
-        _, hint = format_reset_field(None, 0, watching=True)
-        self.assertNotIn("in ", hint.split("·")[-1])
-        self.assertNotIn("due now", hint)
+    def test_a_time_typed_with_no_estimate_counts_down_to_its_next_occurrence(self):
+        now = datetime.now(timezone.utc)
+        at = (now + timedelta(hours=3)).astimezone()
+        # Until usage is read there is nothing to measure it against: no countdown, so
+        # no promise the estimate may yet refuse. An armed watch does count down.
+        time_text, left, hint = fire_view(None, 0, clock=(at.hour, at.minute), now=now,
+                                          source="checking")
+        self.assertEqual((time_text, left, hint), (at.strftime("%H:%M"), "", HINT_CHECKING))
+        _, left, _ = fire_view(None, 0, clock=(at.hour, at.minute), now=now,
+                               source="checking", watching=True, armed=now + timedelta(hours=3))
+        self.assertTrue(left.startswith("in 2h") or left.startswith("in 3h"), left)
+
+    def test_why_there_is_no_time(self):
+        # Each start used to say "waiting for an active window", even while ccusage
+        # was still being asked or was missing altogether.
+        self.assertEqual(fire_view(None, 0, source="checking"), ("", "", HINT_CHECKING))
+        self.assertEqual(fire_view(None, 0, source="unavailable"), ("", "", HINT_UNKNOWN))
+        self.assertEqual(fire_view(None, 0, source="none"), ("", "", HINT_NO_WINDOW))
+
+    def test_watching_with_no_window_says_what_happens_next(self):
+        self.assertEqual(fire_view(None, 0, watching=True)[2], HINT_NEXT_WINDOW)
+        self.assertEqual(fire_view(None, 0, watching=True, quota=True)[2], HINT_OPENING)
+
+    def test_a_kept_correction_is_said_so(self):
+        # an emptied field right after Start otherwise reads as "my time vanished"
+        self.assertIn("+42 min kept", fire_view(None, 42 * 60, watching=True)[2])
+        self.assertIn("-20 min kept", fire_view(None, -20 * 60)[2])
+
+    def test_a_passed_time_is_due_now(self):
+        raw = _local_raw(17, 0)
+        self.assertEqual(fire_view(raw, 0, now=raw + timedelta(minutes=5))[1], "due now")
+
+
+class TestWatchCommands(unittest.TestCase):
+    def _controller(self, watching):
+        c = mock.Mock()
+        c.is_watching.return_value = watching
+        c.is_stopping.return_value = False
+        return c
+
+    def test_stop_watching_stops_either_kind_of_watch(self):
+        # The panel's Stop had no command: pressing it left the watch running.
+        for quota in (False, True):
+            c = self._controller(True)
+            watch_commands(c, {"quota": quota}, mock.Mock())["stop"]()
+            c.request_stop.assert_called_once_with()
+
+    def test_a_press_just_after_the_place_swapped_does_nothing(self):
+        # Stop and the primary button share one place: the second click of a double
+        # click on Stop landed on the primary button and started a new watch.
+        self.assertFalse(swap_settled(10.0, 10.2))
+        self.assertTrue(swap_settled(10.0, 10.5))
+        start = mock.Mock()
+        c = self._controller(False)
+        cmds = watch_commands(c, {"quota": False}, start, ready=lambda: False)
+        cmds["primary"]()
+        cmds["quota"]()
+        start.assert_not_called()
+        # Stop is never held back: dropped, the watch would still send
+        c = self._controller(True)
+        watch_commands(c, {"quota": False}, start, ready=lambda: False)["stop"]()
+        c.request_stop.assert_called_once_with()
+
+    def test_stop_repaints_at_once(self):
+        c, repaint = self._controller(True), mock.Mock()
+        watch_commands(c, {"quota": False}, mock.Mock(), repaint=repaint)["stop"]()
+        c.request_stop.assert_called_once_with()
+        repaint.assert_called_once_with()
+
+    def test_the_start_buttons_start_their_own_kind(self):
+        start = mock.Mock()
+        cmds = watch_commands(self._controller(False), {"quota": False}, start)
+        cmds["primary"]()
+        cmds["quota"]()
+        self.assertEqual(start.call_args_list, [mock.call(quota=False), mock.call(quota=True)])
+
+
+class TestTheLoopsCorrectionReachesTheWindow(unittest.TestCase):
+    def test_taken_once(self):
+        c = WatchController(runner=_blocking_runner)
+        record = logging.LogRecord("x", logging.INFO, "f", 1, "settled", (), None)
+        record.cc_settled_offset = 1500
+        c._on_log(record)
+        self.assertEqual(c.take_settled_offset(), 1500)
+        self.assertIsNone(c.take_settled_offset())
+
+    def test_only_a_fire_the_loop_armed_for_a_typed_time_is_the_users(self):
+        # the window read the armed fire when it next looked: a declined fire could
+        # re-arm on a session's stated reset first, and that was called the user's
+        c = WatchController(runner=_blocking_runner)
+
+        def log(msg, **extra):
+            record = logging.LogRecord("x", logging.INFO, "f", 1, msg, (), None)
+            for k, v in extra.items():
+                setattr(record, k, v)
+            c._on_log(record)
+        late, later = utc(2026, 6, 15, 7, 1, 30), utc(2026, 6, 15, 9)
+        log("armed", cc_fire_at=late, cc_typed_fire=True)
+        log("settled", cc_settled_offset=0)
+        log("nothing fired; next attempt")
+        log("armed", cc_fire_at=later, cc_typed_fire=False)
+        self.assertEqual(c.typed_fire(), late)
+
+
+class TestUpdatePrompt(unittest.TestCase):
+    def test_it_says_the_watch_stops(self):
+        # An update restarted the app mid-watch and the firing was missed: the
+        # question never said the watch would end.
+        info = UpdateInfo("0.15.2", "v0.15.3", True, "u", "a")
+        self.assertIn("stops the watch", update_prompt_text(info, watching=True))
+        self.assertIn("press the wait button", update_prompt_text(info, watching=True))
+        self.assertNotIn("watch", update_prompt_text(info, watching=False))
+
+
+class TestUpdateWaitsForTheWatch(unittest.TestCase):
+    """DECISION U3: an update restarts the app, which ends a running watch, and the
+    fire due meanwhile was missed (2026-12-17). While a watch runs, it doesn't
+    update."""
+
+    def test_a_running_watch_holds_the_update(self):
+        self.assertEqual(update_action("prompt", auto=False, watching=True), "wait")
+        self.assertEqual(update_action("prompt", auto=False, watching=False), "ask")
+
+    def test_a_background_check_or_no_install_only_reports(self):
+        self.assertEqual(update_action("prompt", auto=True, watching=False), "report")
+        self.assertEqual(update_action("none", auto=False, watching=True), "report")
+
+    def test_no_watch_starts_once_the_update_is_installed(self):
+        # "done" is set by the worker and handled on the next poll, half a second
+        # later; a Start in between was stopped again by the restart.
+        self.assertEqual(set(UPDATE_RESTARTING), {"applying", "done", "quitting"})
+        for phase in UPDATE_RESTARTING:
+            self.assertFalse(can_start_watch(phase), phase)
+        for phase in ("idle", "checking", "checked", "prompting"):
+            self.assertTrue(can_start_watch(phase), phase)
+        # the note that says so replaces the idle one, within the same budget
+        self.assertLessEqual(len(NOTE_UPDATING.split()), len(NOTE_IDLE.split()))
+
+    def test_it_says_what_to_do(self):
+        self.assertIn("Stop watching", UPDATE_WAITS_FOR_WATCH % "v0.16.0")
+
+
+class TestWrappedLines(unittest.TestCase):
+    def test_words_wrap_at_the_width_and_blank_lines_count(self):
+        self.assertEqual(wrapped_lines("aaa bbb ccc", 8, len), 2)  # "aaa bbb" / "ccc"
+        self.assertEqual(wrapped_lines("aaa\n\nbbb", 7, len), 3)
+
+    def test_a_word_ending_on_the_edge_moves_down_as_in_tk(self):
+        # Tk keeps a word with another after it only if a pixel is left after its
+        # space: counted as fitting, the help was a row short and hid its last line
+        self.assertEqual(wrapped_lines("aaa bbb ccc ddd", 7, len), 3)  # aaa/bbb/ccc ddd
+        self.assertEqual(wrapped_lines("aaa bbb", 7, len), 1)  # the last word may touch
+
+    def test_a_word_wider_than_the_line_fills_more_lines(self):
+        # a long unspaced prompt (a URL) wraps between characters in Tk
+        self.assertEqual(wrapped_lines("averylongword", 4, len), 4)
+        self.assertEqual(wrapped_lines("go averylongword now", 4, len), 6)
+
+    def test_a_wide_word_in_a_proportional_font_is_never_counted_short(self):
+        # whole characters per line waste up to a character's width each: "aaaa"
+        # (3 px each) at 5 px is one "a" a line in Tk, 4 lines, not 12 // 5 -> 3
+        def measure(s):
+            return sum(3 if c == "a" else 1 for c in s)
+        self.assertEqual(wrapped_lines("aaaa", 5, measure), 4)
+
+
+class TestHelpWindowX(unittest.TestCase):
+    def test_kept_inside_the_work_area_on_both_sides(self):
+        area = (0, 0, 1920, 1040)
+        self.assertEqual(help_window_x(100, 520, area), 100)
+        # main window at the right edge: the help ran off the screen
+        self.assertEqual(help_window_x(1700, 520, area), 1400)
+        self.assertEqual(help_window_x(-50, 520, area), 0)
+        self.assertEqual(help_window_x(-1900, 520, (-1920, 0, 0, 1040)), -1900)
+
+
+class TestHelpTextHeight(unittest.TestCase):
+    def test_text_that_fits_shows_whole(self):
+        self.assertEqual(help_text_height(30, 1080, 20, 200), (30, False))
+
+    def test_text_taller_than_the_screen_scrolls(self):
+        # one label packed whole: on a short screen the last paragraphs, the safety
+        # ones among them, were out of reach
+        self.assertEqual(help_text_height(60, 720, 20, 200), (26, True))
+        self.assertEqual(help_text_height(60, 200, 20, 200), (5, True))  # never under 5
+
+
+class TestDroppedFieldText(unittest.TestCase):
+    def test_a_far_time_dropped_after_a_watch_shows_the_time_typed(self):
+        # Typed 07:00, watched with a 90 s buffer (the field showed 07:01), stopped
+        # with a 01:00 estimate: the error stood beside 07:01, a time never typed.
+        self.assertEqual(self._text(current="07:01"), "07:00")
+
+    def _text(self, pending=(7, 0), far=True, editing=False, bad=False, current="07:01"):
+        return dropped_field_text(pending, far=far, editing=editing, bad=bad,
+                                  current=current)
+
+    def test_a_newer_entry_with_an_error_keeps_its_text(self):
+        # 07:00 pending, then 07:99 typed and the focus moved: the estimate's arrival
+        # put 07:00 back over it and changed the error
+        self.assertIsNone(self._text(bad=True, current="07:99"))
+
+    def test_a_field_being_edited_keeps_its_text(self):
+        self.assertIsNone(self._text(editing=True))
+        self.assertIsNone(self._text(pending=None))
+
+    def test_only_a_time_dropped_as_far_is_put_back(self):
+        # a pending time that settled leaves the field to the repaint
+        self.assertIsNone(self._text(far=False))
+        self.assertIsNone(self._text(current="07:00"))  # already says it
+
+
+class TestWindowWords(unittest.TestCase):
+    """What the window says: labels that say what a control does, and at most 25
+    words of helper text in the main view."""
+
+    def test_the_primary_label_says_it_waits_and_for_what(self):
+        self.assertEqual(primary_label("09:21"), "Wait until 09:21, then continue")
+        self.assertEqual(primary_label(""), "Wait for the reset, then continue")
+
+    def test_a_time_already_passed_says_it_continues_now(self):
+        # A correction kept from before (-30 min on a 14:00 estimate, at 13:45): the
+        # field shows 13:30, due now. "Wait until 13:30" and "Sends nothing until
+        # then" were false: the loop fires within seconds.
+        now = datetime(2026, 6, 14, 13, 45, tzinfo=timezone.utc)
+        shown, left, _hint = fire_view(now + timedelta(minutes=15), -30 * 60, now=now,
+                                       source="ccusage")
+        self.assertEqual(left, DUE_NOW)
+        self.assertTrue(due_in_force(left, bad=False))
+        self.assertFalse(due_in_force(left, bad=True))  # an error: nothing to start on
+        self.assertEqual(primary_label(shown, due=True), "Continue in a moment")
+        # a pin of the wording (it said "Sends at once.", which the loop's buffer
+        # made untrue)
+        self.assertEqual(NOTE_NOW, "The time shown has passed.")
+        self.assertFalse(due_in_force(left, bad=False, in_force=False))
+        # ahead of now, it still waits
+        later = fire_view(now + timedelta(hours=1), 0, now=now, source="ccusage")
+        self.assertNotEqual(later[1], DUE_NOW)
+
+    def test_a_passed_time_not_in_force_is_refused_on_the_tick_without_a_commit(self):
+        # Estimate 15:00; 14:50 typed (not in force: no Return) has come. The tick
+        # says what Start would say, from the shown time, whatever the field holds
+        # (an emptied field made the old commit-and-repaint recurse for good).
+        raw = datetime(2026, 6, 14, 15, tzinfo=timezone.utc)
+        at = raw - timedelta(minutes=10)
+        shown = at.astimezone().strftime("%H:%M")
+        self.assertEqual(refusal_on_tick(raw, shown, DUE_NOW, -600, 0, at + timedelta(seconds=5)),
+                         (-600, HINT_PAST_TIME))
+        # in the second before its minute the countdown already reads "due now", but
+        # the moment hasn't come: nothing to refuse
+        self.assertEqual(refusal_on_tick(raw, shown, DUE_NOW, -600, 0,
+                                         at - timedelta(milliseconds=400)), (-600, None))
+        # in force (Return, Start): its own rule, not refused
+        self.assertEqual(refusal_on_tick(raw, shown, DUE_NOW, -600, -600,
+                                         at + timedelta(seconds=5)), (-600, None))
+        # not due, or no estimate: nothing
+        self.assertEqual(refusal_on_tick(raw, shown, "in 5m", -600, 0, at), (-600, None))
+        self.assertEqual(refusal_on_tick(None, shown, DUE_NOW, -600, 0, at), (-600, None))
+        # a passed time with a later reading Start would move to: the move, no error
+        with mock.patch.object(gui, "reset_commit_state", return_value=(3000, None, None)):
+            self.assertEqual(refusal_on_tick(raw, shown, DUE_NOW, -600, 0,
+                                             at + timedelta(seconds=5)), (3000, None))
+
+    def test_while_watching_a_pending_typed_time_shows_where_it_settles(self):
+        # 21:00 typed with no window, Start at 19:00; at 19:05 a window resetting at
+        # 23:00 appears before the loop looks again: the field showed 23:00, the loop
+        # fires at 21:00.
+        now = datetime(2026, 6, 14, 19, 5).astimezone().astimezone(timezone.utc)
+        reset = now + timedelta(hours=3, minutes=55)
+        typed = (now + timedelta(hours=1, minutes=55)).astimezone()
+        shown = fire_view(reset, 0, watching=True, now=now, source="ccusage",
+                          clock=(typed.hour, typed.minute))[0]
+        self.assertEqual(shown, typed.strftime("%H:%M"))
+        # the instant the window kept wins over a re-derivation, as in the loop
+        kept = now + timedelta(hours=1, minutes=55)
+        with mock.patch.object(gui.schedule, "settle_typed_time", return_value=3600):
+            self.assertEqual(fire_view(reset, 0, watching=True, now=now, source="ccusage",
+                                       clock=(typed.hour, typed.minute), clock_at=kept)[0],
+                             typed.strftime("%H:%M"))
+            # and so does the field before Start
+            self.assertEqual(_settle_clock(reset, 0, (typed.hour, typed.minute), now, kept),
+                             (int((kept - reset).total_seconds()), None))
+        # a typed time over five hours from the window: the loop fires at the estimate
+        far = (reset + timedelta(hours=6)).astimezone()
+        self.assertEqual(fire_view(reset, 600, watching=True, now=now, source="ccusage",
+                                   clock=(far.hour, far.minute))[0],
+                         reset.astimezone().strftime("%H:%M"))
+
+    def test_the_watch_panel_shows_state_and_time(self):
+        self.assertEqual(watch_panel_text(quota=False, time_text="09:21", stopping=False),
+                         "Watching · continues at 09:21")
+        self.assertIn("opens a usage window at 09:21",
+                      watch_panel_text(quota=True, time_text="09:21", stopping=False))
+        self.assertIn("next reset", watch_panel_text(quota=False, time_text="", stopping=False))
+        self.assertIn("Stopping", watch_panel_text(quota=False, time_text="", stopping=True))
+
+    def test_status_words(self):
+        self.assertEqual(status_text(watching=False, stopping=False, error=False), "Not watching")
+        self.assertEqual(status_text(watching=True, stopping=False, error=False), "Watching")
+        self.assertEqual(status_text(watching=True, stopping=True, error=False), "Stopping…")
+        self.assertEqual(status_text(watching=False, stopping=False, error=True), "Stopped")
+
+    def test_the_helper_text_stays_within_25_words(self):
+        # What the main view can show at once: the line under the time (any of its
+        # hints, with a kept correction's suffix), the line under the switch when it
+        # couldn't be saved, the note under the action, the session card's heading
+        # and the update line. The longest of each must fit the budget together.
+        # Status and error reports (a failed update, a watch warning) are the state,
+        # not helper text, and are left out.
+        def words(text):
+            return len([w for w in text.split() if any(c.isalnum() for c in w)])
+
+        hints = list(HELPER_LINES)
+        for kwargs in ({}, {"watching": True}, {"watching": True, "quota": True}):
+            hints.append(fire_view(None, 42 * 60, **kwargs)[2])  # "… · +42 min kept"
+        update_lines = [update_decision(UpdateInfo("0.15.2", latest, newer, name, url),
+                                        frozen=frozen)[1]
+                        for latest, newer, name, url, frozen in (
+                            ("v0.15.2", False, None, None, True),
+                            ("v0.16.0", True, "a.zip", "u", False),
+                            ("v0.16.0", True, None, None, True),
+                            ("v0.16.0", True, "a.zip", "u", True))]
+        update_lines += [UPDATE_LINE_READY % "v0.16.0", UPDATE_LINE_WAITS % "v0.16.0"]
+        headings = [instance_rows(i, n)[0][0] for i, n in (
+            (None, ""), (None, SESSIONS_NOT_LISTED), ([], ""))] + ["Claude instances (3):"]
+        total = (max(words(h) for h in hints) + words(LIMIT_NOT_SAVED)
+                 + max(words(NOTE_IDLE), words(NOTE_NOW))
+                 + max(words(h) for h in headings) + max(words(u) for u in update_lines))
+        self.assertLessEqual(total, 25)
+        # and each is one short line, not a paragraph
+        for line in hints + [LIMIT_NOT_SAVED, NOTE_IDLE]:
+            self.assertLessEqual(words(line), 8, line)
+
+    def test_how_it_works_describes_the_main_button_not_a_configured_quota_mode(self):
+        # start_window in the config is the quota button's; the main button starts a
+        # terminal watch, and the text must not say it touches no terminal.
+        text = how_it_works(Config(keystroke_all=True, start_window=True), True)
+        self.assertNotIn("headlessly (no terminals touched)", text.split("\n\n")[0])
+
+    def test_how_it_works_says_when_the_config_decides_the_time(self):
+        # "A time you typed is never continued before" is false with a negative
+        # buffer or a fixed schedule; the text said it anyway
+        plain = how_it_works(Config(keystroke_all=True), True)
+        self.assertIn("never continued before", plain)
+        for c in (Config(keystroke_all=True, buffer=-300),
+                  Config(keystroke_all=True, at="09:00"),
+                  Config(keystroke_all=True, every_hours=5)):
+            text = how_it_works(c, True)
+            self.assertNotIn("never continued before", text)
+            self.assertNotIn("Nothing is typed into a terminal before", text)
+            self.assertIn("CLAUDE_CONTINUE_ environment variable", text)
+        self.assertIn("continues 5 min before", timing_explanation(Config(buffer=-300)))
+        negative = timing_explanation(Config(buffer=-300))
+        self.assertIn("within five hours of it", negative)
+        self.assertIn("further from any window is still not", negative)
+        self.assertIn("sessions start with no window",
+                      timing_explanation(Config(buffer=-300), sessions_drive=True))
+
+    def test_the_timing_explanation_names_the_buffer_in_force(self):
+        # "a minute or two after it" was said whatever the buffer was
+        self.assertIn("10 min after it", timing_explanation(Config(buffer=600)))
+        self.assertIn("90 s after it", timing_explanation(Config(buffer=90)))
+        self.assertIn("continues at the reset", timing_explanation(Config(buffer=0)))
+        self.assertIn("sessions report their reset, it continues at the time shown",
+                      timing_explanation(Config(buffer=90), sessions_drive=True))
+
+    def test_the_sessions_path_is_described_only_where_the_watch_takes_it(self):
+        # said for every platform and mode, though only Windows continue-all with the
+        # limit gate on lets the sessions start a continue (watch._sessions_can_drive)
+        for buffer in (90, -60):
+            said = "sessions report their reset" if buffer >= 0 else "the sessions start"
+            self.assertNotIn(said, timing_explanation(Config(buffer=buffer)))
+            with mock.patch("claude_continue.osenv.detect", return_value="windows"):
+                self.assertIn(said, how_it_works(Config(keystroke_all=True, buffer=buffer), True))
+                # a configured start_window is the quota button's, not the main one's
+                self.assertIn(said, how_it_works(Config(keystroke_all=True, start_window=True,
+                                                        buffer=buffer), True))
+                for c, gate in ((Config(keystroke_all=True, buffer=buffer), False),
+                                (Config(keystroke_all=True, tmux=True, buffer=buffer), True),
+                                (Config(keystroke=True, buffer=buffer), True)):
+                    self.assertNotIn(said, how_it_works(c, gate))
+            with mock.patch("claude_continue.osenv.detect", return_value="macos"):
+                self.assertNotIn(said, how_it_works(Config(keystroke_all=True, buffer=buffer),
+                                                    True))
+
+    def test_how_it_works_carries_what_moved_out_of_the_window(self):
+        text = how_it_works(Config(keystroke_all=True), True)
+        self.assertIn("When you start watching", text)
+        self.assertIn("Use estimate", text)
+        self.assertIn("Keep a usage window open", text)
 
 
 class TestOffsetFromClockInTheLocalZone(unittest.TestCase):
@@ -1449,7 +1916,7 @@ class TestOffsetFromClockDST(unittest.TestCase):
             time.tzset()
 
     @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset to pin the timezone")
-    def test_format_reset_field_round_trips_across_spring_forward(self):
+    def test_fire_view_round_trips_across_spring_forward(self):
         # the display must mirror offset_from_clock's re-localization: a correction to
         # 03:30 across the seam must RENDER as "03:30", not "02:30" from a naive
         # fixed-offset add (which would then overwrite the user's typed value).
@@ -1458,7 +1925,7 @@ class TestOffsetFromClockDST(unittest.TestCase):
         time.tzset()
         try:
             raw = datetime(2026, 3, 8, 1, 30).astimezone().astimezone(timezone.utc)
-            entry, _ = format_reset_field(raw, offset_from_clock(raw, 3, 30))
+            entry = fire_view(raw, offset_from_clock(raw, 3, 30))[0]
             self.assertEqual(entry, "03:30")  # not "02:30"
         finally:
             if old_tz is None:
@@ -1469,24 +1936,133 @@ class TestOffsetFromClockDST(unittest.TestCase):
 
 
 class TestResetControlsState(unittest.TestCase):
-    def test_idle_with_estimate_and_offset_enables_both(self):
-        self.assertEqual(reset_controls_state(watching=False, has_estimate=True, offset=42 * 60),
+    def test_the_field_takes_a_time_at_every_start(self):
+        # The cause of "Fire at isn't editable when I start the app": the field opened
+        # only once ccusage had answered (seconds at every start), and never when
+        # there was no window or no ccusage. It now opens whenever no watch runs.
+        self.assertEqual(reset_controls_state(watching=False, offset=0), (True, False))
+
+    def test_idle_with_a_correction_enables_both(self):
+        self.assertEqual(reset_controls_state(watching=False, offset=42 * 60), (True, True))
+
+    def test_a_time_waiting_for_an_estimate_can_be_dropped(self):
+        self.assertEqual(reset_controls_state(watching=False, offset=0, pending=True),
                          (True, True))
 
     def test_watching_locks_everything(self):
         # settings apply at start, so the field + button are dead while watching
-        self.assertEqual(reset_controls_state(watching=True, has_estimate=True, offset=42 * 60),
+        self.assertEqual(reset_controls_state(watching=True, offset=42 * 60, pending=True),
                          (False, False))
+        self.assertEqual(reset_controls_state(watching=True, offset=0, bad=True), (False, False))
 
-    def test_no_estimate_disables_the_field(self):
-        # nothing to correct against yet -> field locked (button also dead at offset 0)
-        self.assertEqual(reset_controls_state(watching=False, has_estimate=False, offset=0),
-                         (False, False))
+    def test_an_entry_with_an_error_offers_the_way_back_to_the_estimate(self):
+        # The estimate's own time, typed and passed, is refused, and offset 0 hid
+        # "Use estimate"; it shows with the error, when there is an estimate.
+        self.assertEqual(reset_controls_state(watching=False, offset=0, bad=True), (True, True))
+        # with no estimate, there is nothing to go back to
+        self.assertEqual(reset_controls_state(watching=False, offset=0, bad=True,
+                                              estimate=False), (True, False))
+        self.assertEqual(reset_controls_state(watching=False, offset=0), (True, False))
 
-    def test_zero_offset_disables_only_the_use_estimate_button(self):
-        # already on the estimate -> "use estimate" is a no-op, but the field stays open
-        self.assertEqual(reset_controls_state(watching=False, has_estimate=True, offset=0),
-                         (True, False))
+
+class TestTheTickOnTheNightTheClocksGoBack(unittest.TestCase):
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset to pin the timezone")
+    def test_a_passed_time_moves_to_its_second_reading(self):
+        # New York, 2026-11-01: 01:30 comes twice (EDT, then EST). Estimate 01:10
+        # EDT; 01:30 typed (not in force) is +20 min, the first 01:30, which has
+        # just passed: the tick moves it to the second 01:30, as Start would
+        # (through reset_commit_state's passed-time branch, settle_typed_time).
+        old_tz = os.environ.get("TZ")
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+        try:
+            raw = datetime(2026, 11, 1, 5, 10, tzinfo=timezone.utc)      # 01:10 EDT
+            first = datetime(2026, 11, 1, 5, 30, tzinfo=timezone.utc)    # 01:30 EDT
+            second = datetime(2026, 11, 1, 6, 30, tzinfo=timezone.utc)   # 01:30 EST
+            offset = int((first - raw).total_seconds())
+            moved, error = refusal_on_tick(raw, "01:30", DUE_NOW, offset, 0,
+                                           first + timedelta(seconds=5))
+            self.assertIsNone(error)
+            self.assertEqual(moved, int((second - raw).total_seconds()))
+        finally:
+            if old_tz is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = old_tz
+            time.tzset()
+
+
+class TestSettleClock(unittest.TestCase):
+    def test_a_typed_time_becomes_an_offset_when_the_estimate_comes(self):
+        raw = _local_raw(17, 0)
+        self.assertEqual(settle_clock(raw, 0, (17, 42), raw - timedelta(hours=3)),
+                         (42 * 60, None))
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset to pin the timezone")
+    def test_a_time_in_the_skipped_hour_is_not_moved_earlier(self):
+        # Helsinki skips 03:00-04:00 on 2027-03-28. Against a 02:50 EET estimate,
+        # "03:30" is +40 min (04:30 summer time); the earlier reading, 02:30 EET, is
+        # -20 min, before the estimate and an hour before the time asked.
+        from claude_continue import schedule
+        old_tz = os.environ.get("TZ")
+        os.environ["TZ"] = "Europe/Helsinki"
+        time.tzset()
+        try:
+            raw = datetime(2027, 3, 28, 0, 50, tzinfo=timezone.utc)   # 02:50 EET
+            self.assertEqual(schedule.offset_from_clock(raw, 3, 30), 40 * 60)
+            self.assertEqual(schedule.settle_typed_time(raw, 3, 30, raw - timedelta(hours=1)),
+                             40 * 60)
+        finally:
+            if old_tz is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = old_tz
+            time.tzset()
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset to pin the timezone")
+    def test_the_second_pass_through_a_repeated_hour_is_still_ahead(self):
+        # New York falls back 02:00 -> 01:00 on 2026-11-01. At 01:10 EST (the second
+        # pass), 01:30 EST is still ahead though 01:30 EDT has gone.
+        from claude_continue import schedule
+        old_tz = os.environ.get("TZ")
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+        try:
+            now = datetime(2026, 11, 1, 6, 10, tzinfo=timezone.utc)   # 01:10 EST
+            raw = datetime(2026, 11, 1, 6, 20, tzinfo=timezone.utc)   # 01:20 EST
+            self.assertEqual(schedule.settle_typed_time(raw, 1, 30, now), 600)
+            # and Start re-reads the shown 01:30 as the same instant, not the first
+            # 01:30 an hour earlier (which is still ahead at 00:30 EDT)
+            early = datetime(2026, 11, 1, 4, 30, tzinfo=timezone.utc)  # 00:30 EDT
+            self.assertEqual(schedule.settle_typed_time(raw, 1, 30, early), 600)
+            self.assertEqual(reset_commit_state(raw, "01:30", 600, now=early)[0], 600)
+        finally:
+            if old_tz is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = old_tz
+            time.tzset()
+
+    def test_a_typed_time_never_settles_into_the_past(self):
+        # At 14:00, 13:00 typed (for tomorrow) measured against a 17:00 estimate: the
+        # nearest 13:00 is today's, already gone, and a past target fires at once.
+        raw = _local_raw(17, 0)
+        now = raw - timedelta(hours=3)
+        offset, clock = settle_clock(raw, 0, (13, 0), now)
+        self.assertIsNone(clock)
+        self.assertGreaterEqual(raw + timedelta(seconds=offset), now)
+
+    def test_a_typed_time_far_from_the_window_keeps_the_estimate(self):
+        # 08:00 typed at 14:00 (meaning tomorrow), then a 19:00 window: -11 h today is
+        # past, +13 h tomorrow is no correction of this window. The estimate stands,
+        # not a correction left from before (-4 h would make it past again).
+        raw = _local_raw(19, 0)
+        self.assertEqual(settle_clock(raw, -4 * 3600, (8, 0), raw - timedelta(hours=5)),
+                         (0, None))
+
+    def test_unchanged_while_there_is_no_estimate(self):
+        self.assertEqual(settle_clock(None, 0, (17, 42)), (0, (17, 42)))
+        self.assertEqual(settle_clock(_local_raw(17, 0), 600, None), (600, None))
 
 
 class TestPickFamily(unittest.TestCase):
@@ -1533,28 +2109,204 @@ class TestParseResetInput(unittest.TestCase):
 
 class TestResetCommitState(unittest.TestCase):
     def test_valid_sets_new_offset_no_error(self):
-        offset, error = reset_commit_state(_local_raw(17, 0), "17:42", 0)
-        self.assertEqual(offset, 42 * 60)
-        self.assertIsNone(error)
+        self.assertEqual(reset_commit_state(_local_raw(17, 0), "17:42", 0), (42 * 60, None, None))
 
     def test_invalid_keeps_offset_and_reports_error(self):
         # a bad time keeps the current offset (doesn't wipe a good correction) and
         # surfaces the error message that blocks starting.
-        offset, error = reset_commit_state(_local_raw(17, 0), "99:99", 1234)
-        self.assertEqual(offset, 1234)
+        offset, clock, error = reset_commit_state(_local_raw(17, 0), "99:99", 1234)
+        self.assertEqual((offset, clock), (1234, None))
         self.assertIsNotNone(error)
 
     def test_empty_field_clears_error_and_keeps_offset(self):
-        # the regression guard: clearing the field after a typo must NOT carry a stale
-        # error (which would dead-end the Start button) — it's a clean no-op.
-        offset, error = reset_commit_state(_local_raw(17, 0), "", 1234)
-        self.assertEqual(offset, 1234)   # current offset preserved
-        self.assertIsNone(error)         # error cleared -> Start is unblocked
+        # clearing the field after a typo must NOT carry a stale error (which would
+        # dead-end the Start button) — it's a clean no-op.
+        self.assertEqual(reset_commit_state(_local_raw(17, 0), "", 1234), (1234, None, None))
+        self.assertEqual(reset_commit_state(None, " ", 0, (9, 5)), (0, (9, 5), None))
 
-    def test_no_estimate_is_a_clean_noop(self):
-        offset, error = reset_commit_state(None, "17:42", 555)
-        self.assertEqual(offset, 555)
-        self.assertIsNone(error)
+    def test_a_time_already_passed_is_not_taken(self):
+        # At 14:00 against a 17:00 estimate, 13:00 is past: a -4 h correction fired
+        # at once while the button said "Wait until 13:00".
+        raw = _local_raw(17, 0)
+        now = raw - timedelta(hours=3)
+        offset, clock, error = reset_commit_state(raw, "13:00", 600, now=now)
+        self.assertEqual((offset, clock, error), (600, None, HINT_PAST_TIME))
+        # just after midnight's estimate, the next 00:10 is the answer, not refused
+        raw = _local_raw(23, 50)
+        self.assertEqual(reset_commit_state(raw, "00:10", 0, now=raw - timedelta(hours=1))[0],
+                         20 * 60)
+
+    def test_a_kept_correction_whose_time_has_come_still_starts(self):
+        # -1 h in force, estimate 14:00, field 13:00, Start at 13:30: re-committing
+        # the shown time must not refuse it as past (it fires now, as it always did).
+        raw = _local_raw(14, 0)
+        now = raw - timedelta(minutes=30)
+        self.assertEqual(reset_commit_state(raw, "13:00", -3600, now=now), (-3600, None, None))
+        # but the same time typed anew, over another correction, is refused
+        self.assertEqual(reset_commit_state(raw, "13:00", 0, now=now)[2], HINT_PAST_TIME)
+
+    def test_only_an_action_that_settles_the_field_moves_what_is_in_force(self):
+        # A key commits a half-typed value, and alt-tab or a closing dialog moves the
+        # focus: neither may make that value the one later keys are measured from.
+        for action in ("key", "focus"):
+            self.assertEqual(field_anchor(action, -4 * 3600, 6 * 3600), 6 * 3600, action)
+        for action in ("return", "start", "estimate", "settled"):
+            self.assertEqual(field_anchor(action, -4 * 3600, 6 * 3600), -4 * 3600, action)
+
+    def test_a_time_settled_under_the_cursor_is_checked_again(self):
+        # 23:00 typed at 10:00, cursor still in the field; a 15:00 estimate drops it
+        # for the estimate. The field kept saying 23:00 while the button said 15:00.
+        self.assertTrue(recheck_field((23, 0), None, focused=True))
+        self.assertFalse(recheck_field((23, 0), None, focused=False))  # repainted
+        self.assertFalse(recheck_field(None, None, focused=True))
+        self.assertFalse(recheck_field((23, 0), (23, 0), focused=True))  # still pending
+
+    def test_what_happens_to_a_typed_time_once_it_has_passed(self):
+        at = datetime(2026, 6, 14, 8, tzinfo=timezone.utc)
+        before, after = at - timedelta(minutes=1), at + timedelta(minutes=2)
+
+        def fate(now, *, bad=False, focused=False):
+            return typed_time_fate(bad, (8, 0), at, now, focused=focused)
+
+        self.assertEqual(fate(before), "keep")
+        self.assertEqual(fate(before, bad=True, focused=True), "keep")
+        self.assertEqual(fate(after), "drop")                    # repainted
+        self.assertEqual(fate(after, focused=True), "refuse")    # text kept, error
+        # a time kept behind an entry with an error still goes once it passes (its
+        # text and error stay); kept, it became tomorrow's correction
+        self.assertEqual(fate(after, bad=True, focused=True), "drop")
+        self.assertEqual(fate(after, bad=True), "drop")
+        self.assertEqual(typed_time_fate(False, None, None, after, focused=False), "keep")
+
+    def test_a_typed_time_means_its_nearest_occurrence(self):
+        # No estimate: a time that came less than twelve hours ago has passed, and
+        # is never read as the same time tomorrow (which nothing on screen shows,
+        # and parked sessions would wait a day for).
+        at = typed_instant((8, 0), None, None, datetime(2026, 6, 14, tzinfo=timezone.utc))
+        self.assertEqual(commit_typed(0, (8, 0), None, None, at - timedelta(hours=2)),
+                         (0, (8, 0), at, None, 0))
+        for came in (timedelta(0), timedelta(seconds=5), timedelta(hours=11),
+                     timedelta(hours=12) - timedelta(seconds=1)):
+            self.assertEqual(commit_typed(0, (8, 0), None, None, at + came),
+                             (0, None, None, HINT_PAST_TIME, 0), came)
+        # twelve hours or more after it, 08:00 is as near ahead as behind: tomorrow's
+        for came in (timedelta(hours=12), timedelta(hours=13)):
+            self.assertEqual(commit_typed(0, (8, 0), None, None, at + came),
+                             (0, (8, 0), at + timedelta(days=1), None, 0), came)
+        self.assertEqual(commit_typed(5, None, None, None, at, 5), (5, None, None, None, 5))
+
+    def test_a_refused_new_time_keeps_the_pending_one(self):
+        # 11:00 pending; at 10:05 a half-typed 10:3 (10:03, passed) is refused: the
+        # 11:00, its instant and the corrections stay, as for any refusal. Wiping
+        # them let an emptied field start at once, before 11:00.
+        eleven = typed_instant((11, 0), None, None, datetime(2026, 6, 14, tzinfo=timezone.utc))
+        now = eleven - timedelta(minutes=55)
+        self.assertEqual(commit_typed(1200, (10, 3), (11, 0), eleven, now, 1200),
+                         (1200, (11, 0), eleven, HINT_PAST_TIME, 1200))
+
+    def test_the_pending_time_passing_drops_it_and_the_correction_in_force(self):
+        # Read again once its instant has passed: gone, with the correction and the
+        # one in force, as the tick drops it (a kept anchor exempted a past time
+        # typed later from refusal once an estimate came).
+        at = typed_instant((11, 0), None, None, datetime(2026, 6, 14, tzinfo=timezone.utc))
+        self.assertEqual(commit_typed(-7200, (11, 0), (11, 0), at,
+                                      at + timedelta(seconds=1), -7200),
+                         (0, None, None, HINT_PAST_TIME, 0))
+        # not yet passed: kept, whatever the clock says of the reading
+        self.assertEqual(commit_typed(-7200, (11, 0), (11, 0), at,
+                                      at - timedelta(seconds=1), -7200),
+                         (-7200, (11, 0), at, None, -7200))
+
+    def test_retyping_a_time_after_it_passed_never_names_tomorrow(self):
+        at = typed_instant((8, 0), None, None, datetime(2026, 6, 14, tzinfo=timezone.utc))
+        # a typo fixed after it passed: the pending time's own instant is gone
+        self.assertEqual(commit_typed(0, (8, 0), (8, 0), at, at + timedelta(minutes=2)),
+                         (0, None, None, HINT_PAST_TIME, 0))
+        # 08:00, then 08:01 before it, then 08:0 again just after 08:00
+        typo = commit_typed(0, (8, 1), (8, 0), at, at - timedelta(seconds=2))
+        self.assertEqual(typo, (0, (8, 1), at + timedelta(minutes=1), None, 0))
+        self.assertEqual(commit_typed(0, (8, 0), (8, 1), typo[2], at + timedelta(seconds=5)),
+                         (0, (8, 1), typo[2], HINT_PAST_TIME, 0))
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset to pin the timezone")
+    def test_the_twelve_hours_are_counted_on_the_clock_across_a_change(self):
+        # Helsinki, 2027. The evening before summer time (20:30 on 27 March), 08:45
+        # came 11 h 45 min ago on the clock: refused, though tomorrow's is only
+        # 11 h 15 min of real time away. At 15:40 that day 03:30 came 12 h 10 min
+        # ago: tomorrow's (04:30, the hour skipped), though the wall reading of that
+        # is 12 h 50 min ahead. The evening before winter time (21:30 on 30
+        # October), 09:00 came 12 h 30 min ago: tomorrow's, though 12 h 30 min of
+        # real time away.
+        old_tz = os.environ.get("TZ")
+        os.environ["TZ"] = "Europe/Helsinki"
+        time.tzset()
+        try:
+            spring = datetime(2027, 3, 27, 18, 30, tzinfo=timezone.utc)   # 20:30 EET
+            self.assertEqual(commit_typed(0, (8, 45), None, None, spring)[3], HINT_PAST_TIME)
+            skip = datetime(2027, 3, 27, 13, 40, tzinfo=timezone.utc)     # 15:40 EET
+            that_at = datetime(2027, 3, 28, 1, 30, tzinfo=timezone.utc)
+            self.assertEqual(commit_typed(0, (3, 30), None, None, skip)[2], that_at)
+            # the field repainted 04:30 for it, read back a minute later: the same
+            # pending time, not a newly typed 04:30 that "came" 11 h ago
+            self.assertEqual(commit_typed(0, (4, 30), (3, 30), that_at,
+                                          skip + timedelta(minutes=1)),
+                             (0, (4, 30), that_at, None, 0))
+            autumn = datetime(2027, 10, 30, 18, 30, tzinfo=timezone.utc)  # 21:30 EEST
+            self.assertIsNone(commit_typed(0, (9, 0), None, None, autumn)[3])
+        finally:
+            if old_tz is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = old_tz
+            time.tzset()
+
+    def test_a_typed_time_keeps_the_instant_it_named(self):
+        # 08:00 typed at 06:00 names 08:00 today; Start re-reads the field at 08:10
+        # and must not move it to tomorrow, so it is seen to have passed.
+        now = datetime(2026, 6, 14, 6, tzinfo=timezone.utc)
+        at = typed_instant((8, 0), None, None, now)
+        self.assertEqual(typed_instant((8, 0), (8, 0), at, now + timedelta(hours=2, minutes=10)), at)
+        self.assertTrue(typed_time_expired((8, 0), at, at + timedelta(minutes=10)))
+        self.assertFalse(typed_time_expired((8, 0), at, at - timedelta(minutes=1)))
+        # typed again, before it or after it: still today's, never moved a day on
+        for when in (at - timedelta(minutes=5), at + timedelta(minutes=5)):
+            self.assertEqual(typed_instant((8, 0), (8, 0), at, when), at)
+        # once dropped (none pending), the same time typed afresh names the next one
+        self.assertEqual(typed_instant((8, 0), None, None, at + timedelta(minutes=5)),
+                         at + timedelta(days=1))
+        # another time typed names its own next instant; none pending, none
+        self.assertNotEqual(typed_instant((9, 0), (8, 0), at, now), at)
+        self.assertIsNone(typed_instant(None, (8, 0), at, now))
+
+    def test_a_settled_time_shows_the_wall_time_it_runs_at(self):
+        # 03:30 typed on the night the clocks skip 03:00-04:00 runs at 04:30: the
+        # field says so; the same time, or text that isn't a time, is left alone.
+        self.assertEqual(settled_field_text("03:30", "04:30"), "04:30")
+        self.assertEqual(settled_field_text("3:30", "03:30"), None)
+        self.assertEqual(settled_field_text("03:3", "04:30"), None)  # still typing
+
+    def test_a_time_the_window_settles_becomes_the_one_in_force(self):
+        # -4 h in force, 16:00 typed before usage was read; at 14:00 a 17:00 estimate
+        # settles it to -1 h. 13:00 typed then is past; measured from the old -4 h,
+        # it passed as "already in force" and Start sent at once.
+        raw = _local_raw(17, 0)
+        now = raw - timedelta(hours=3)
+        offset, clock, entered = settle_field(raw, -4 * 3600, (16, 0), -4 * 3600, now)
+        self.assertEqual((offset, clock, entered), (-3600, None, -3600))
+        self.assertEqual(reset_commit_state(raw, "13:00", offset, now=now, in_force=entered)[2],
+                         HINT_PAST_TIME)
+        # with nothing pending, the reference stays where it was
+        self.assertEqual(settle_field(raw, -3600, None, 600, now)[2], 600)
+
+    def test_a_time_typed_with_no_estimate_is_kept(self):
+        # It used to be dropped: with ccusage still being asked, unavailable or
+        # showing no window, a typed time went nowhere.
+        self.assertEqual(reset_commit_state(None, "17:42", 555), (555, (17, 42), None))
+
+    def test_an_invalid_time_with_no_estimate_is_still_an_error(self):
+        offset, clock, error = reset_commit_state(None, "25:00", 0, (9, 5))
+        self.assertEqual((offset, clock), (0, (9, 5)))
+        self.assertIsNotNone(error)
 
 
 class TestFittedGeometry(unittest.TestCase):
@@ -1624,18 +2376,29 @@ class TestFittedGeometry(unittest.TestCase):
 
 
 class TestOpeningSize(unittest.TestCase):
-    def test_opens_at_the_baseline_when_the_content_is_smaller(self):
-        self.assertEqual(opening_size((432, 500), (0, 0, 1920, 1040)), ((470, 600), (450, 590)))
+    def test_the_minimum_width_holds_the_widest_row_of_controls(self):
+        # a fixed 450 px minimum let the footer's controls be cut at 200% scaling
+        self.assertEqual(opening_size((900, 783), (0, 0, 1920, 1040), controls_w=760)[1],
+                         (760, 420))
+        self.assertEqual(opening_size((900, 783), (0, 0, 700, 1040), controls_w=760)[1][0],
+                         700 - gui._HIDDEN_CHROME[0])  # never more than the screen
+        self.assertEqual(opening_size((532, 783), (0, 0, 1920, 1040), controls_w=300)[1],
+                         (450, 420))
+
+    def test_opens_at_the_baseline_width_and_the_contents_height(self):
+        # The height is what the content needs: a fixed 600 left an empty band under
+        # the footer once the window said less.
+        self.assertEqual(opening_size((432, 500), (0, 0, 1920, 1040)), ((500, 500), (450, 420)))
 
     def test_opens_big_enough_for_the_content(self):
-        self.assertEqual(opening_size((532, 783), (0, 0, 1920, 1040)), ((532, 783), (450, 590)))
+        self.assertEqual(opening_size((532, 783), (0, 0, 1920, 1040)), ((532, 783), (450, 420)))
 
     def test_stays_inside_a_work_area_shorter_than_the_baseline(self):
         # 1366x768 at 150% scaling: the minimum must give way along with the size.
-        self.assertEqual(opening_size((532, 783), (0, 0, 910, 480)), ((532, 432), (450, 432)))
+        self.assertEqual(opening_size((532, 783), (0, 0, 910, 480)), ((532, 432), (450, 420)))
 
     def test_stays_inside_a_narrow_work_area(self):
-        self.assertEqual(opening_size((532, 600), (0, 40, 416, 1040)), ((400, 600), (400, 590)))
+        self.assertEqual(opening_size((532, 600), (0, 40, 416, 1040)), ((400, 600), (400, 420)))
 
     def test_measured_borders_larger_than_the_estimate_shrink_it(self):
         self.assertEqual(opening_size((532, 783), (0, 0, 910, 480), chrome=(20, 60)),
@@ -1795,6 +2558,233 @@ class TestBeginUpdateCheck(unittest.TestCase):
         self.assertTrue(gui.begin_update_check(upd, auto=True, now=1000.0))
         upd["phase"] = "idle"
         self.assertFalse(gui.begin_update_check(upd, auto=True, now=1001.0))
+
+
+class TestStartOnAUsedUpTime(unittest.TestCase):
+    def test_a_refused_time_stops_the_start_too(self):
+        # only "drop" stopped it; a refusal went on to a commit that could keep it
+        self.assertEqual(start_blocked_by("drop"), "passed")
+        self.assertEqual(start_blocked_by("refuse"), "field")
+        self.assertIsNone(start_blocked_by("keep"))
+
+    def test_a_pending_typed_time_is_not_read_again_against_a_new_estimate(self):
+        # settle_field keeps the instant it named (a fall-back night's first 03:30);
+        # read afresh, the second 03:30 nearer the estimate was taken
+        self.assertFalse(recommit_on_estimate(True, True, False, pending=True))
+        self.assertTrue(recommit_on_estimate(True, True, False, pending=False))
+        self.assertFalse(recommit_on_estimate(False, True, False, pending=False))
+        self.assertFalse(recommit_on_estimate(True, True, True, pending=False))
+
+
+class TestTheUpdateLineFollowsTheWatch(unittest.TestCase):
+    def test_ready_and_waits_swap_with_the_watch(self):
+        ready, waits = gui.UPDATE_LINE_READY % "0.16.0", gui.UPDATE_LINE_WAITS % "0.16.0"
+        self.assertEqual(gui.update_line(ready, True), waits)
+        self.assertEqual(gui.update_line(waits, False), ready)
+        self.assertEqual(gui.update_line(ready, False), ready)
+        self.assertEqual(gui.update_line("up to date (v0.15.2)", True), "up to date (v0.15.2)")
+
+
+class TestAFarTypedTimeIsNotDroppedSilently(unittest.TestCase):
+    def test_a_far_pending_time_is_rechecked_wherever_the_cursor_is(self):
+        # with the cursor elsewhere it became the estimate, with no word said
+        now = utc(2026, 6, 14, 13)
+        raw = utc(2026, 6, 14, 18)
+        far_clock = utc(2026, 6, 15, 0).astimezone()
+        clock = (far_clock.hour, far_clock.minute)
+        self.assertTrue(gui.too_far_to_settle(raw, clock, now, utc(2026, 6, 15, 0)))
+        near = utc(2026, 6, 14, 19).astimezone()
+        self.assertFalse(gui.too_far_to_settle(raw, (near.hour, near.minute), now,
+                                               utc(2026, 6, 14, 19)))
+        self.assertTrue(gui.recheck_field(clock, None, focused=False, dropped=True))
+        self.assertFalse(gui.recheck_field(clock, None, focused=False))
+
+    def test_a_far_typed_time_armed_is_still_set_by_you_in_its_buffer(self):
+        # the typed time is used up at its moment (settled 0), a buffer before the
+        # fire: the hint said "Estimated from your usage" for that buffer
+        # (by then the window it waited past has ended: no estimate)
+        armed, now = utc(2026, 6, 15, 7, 1, 30), utc(2026, 6, 15, 7)
+        hint = fire_view(None, 0, watching=True, armed=armed, now=now, source="none",
+                         typed_armed=armed)[2]
+        self.assertEqual(hint, gui.HINT_SET)
+        # any other armed fire is not: a re-arm on a session's own stated reset
+        self.assertEqual(fire_view(None, 0, watching=True, armed=armed, now=now,
+                                   source="none")[2], gui.HINT_ESTIMATE)
+        self.assertEqual(fire_view(None, 0, watching=True, armed=armed, now=now,
+                                   source="none", typed_armed=utc(2026, 6, 14, 7))[2],
+                         gui.HINT_ESTIMATE)
+
+    def test_a_watch_shows_a_far_typed_time_it_waits_for(self):
+        # it showed the estimate, hours before the time it now waits for
+        now, raw, at = utc(2026, 6, 14, 20), utc(2026, 6, 15, 1), utc(2026, 6, 15, 7)
+        local = at.astimezone()
+        shown = fire_view(raw, 0, watching=True, clock=(local.hour, local.minute),
+                          clock_at=at, now=now)[0]
+        self.assertEqual(shown, local.strftime("%H:%M"))
+
+
+class TestAPressIsTimedFromTheMouseDown(unittest.TestCase):
+    def test_a_press_begun_within_the_guard_is_refused_though_let_go_after(self):
+        # the guard measured the release (a click acts on it): a second click begun
+        # 0.2 s after Stop's swap and let go at 0.6 s started a watch
+        swapped = 100.0
+        self.assertFalse(gui.swap_settled(swapped, gui.press_moment(100.2, 100.6)))
+        self.assertTrue(gui.swap_settled(swapped, gui.press_moment(None, 100.6)))  # a key
+        self.assertTrue(gui.swap_settled(swapped, gui.press_moment(90.0, 100.6)))  # stale
+
+
+class TestTheTimeShownIsTheWatchsFloor(unittest.TestCase):
+    def test_a_correction_gives_the_instant_shown(self):
+        raw = utc(2026, 6, 14, 17)
+        self.assertEqual(gui.shown_time(raw, 3600, None), utc(2026, 6, 14, 18))
+        self.assertIsNone(gui.shown_time(raw, 0, (18, 0)))  # a typed time has its own
+        self.assertIsNone(gui.shown_time(None, 0, None))
+
+
+class TestFieldStateIsAppliedWithFocus(unittest.TestCase):
+    def test_a_focused_field_locked_by_a_watch_is_opened_after_it(self):
+        # the state was set only to a field without the keyboard: one that kept
+        # focus through a watch stayed disabled after Stop
+        self.assertEqual(gui.entry_state_change("disabled", True), "normal")
+        self.assertEqual(gui.entry_state_change("normal", False), "disabled")
+        self.assertIsNone(gui.entry_state_change("normal", True))
+
+
+class TestNoStartDuringRemove(unittest.TestCase):
+    def test_the_note_says_why_start_is_off_until_removes_outcome_is_shown(self):
+        # the buttons are off in every phase but idle: a note that said "Sends
+        # nothing until then" under them gave no reason
+        for phase in ("removing", "error", "done_warn", "closing"):
+            self.assertEqual(gui.idle_note_kind("idle", phase), "removing", phase)
+            self.assertFalse(gui.can_start_watch("idle", phase), phase)
+        self.assertEqual(gui.idle_note_kind("idle", "idle"), "idle")
+        self.assertEqual(gui.idle_note_kind("applying", "idle"), "updating")
+
+    def test_remove_is_said_over_a_watch_error_and_while_the_watch_stops(self):
+        # the line was blank while the watch Remove stopped wound down, and an
+        # error stayed over Remove's line
+        self.assertEqual(gui.stopped_note(error=True, removing=True), "removing")
+        self.assertEqual(gui.stopped_note(error=False, removing=True), "removing")
+        self.assertEqual(gui.stopped_note(error=True, removing=False), "error")
+        self.assertEqual(gui.stopped_note(error=False, removing=False), "")
+
+    def test_painting_idle_says_remove_over_an_error_and_leaves_it_otherwise(self):
+        # an early return on any error left it over Remove's line until a refresh
+        self.assertEqual(gui.idle_line("removing", error=True), "removing")
+        self.assertIsNone(gui.idle_line("idle", error=True))
+        self.assertIsNone(gui.idle_line("updating", error=True))
+        self.assertEqual(gui.idle_line("idle", error=False), "idle")
+        self.assertEqual(gui.idle_line("removing", error=False), "removing")
+        self.assertEqual(gui.idle_line("updating", error=False), "updating")
+
+    def test_an_error_is_told_once_and_only_when_it_is_the_line_shown(self):
+        # it was marked told while "Removing" stood in its place: a cut error
+        # was then never shown in a dialog
+        self.assertFalse(gui.tell_error_now("removing", None, "watch stopped: x"))
+        self.assertTrue(gui.tell_error_now("error", None, "watch stopped: x"))
+        self.assertFalse(gui.tell_error_now("error", "watch stopped: x", "watch stopped: x"))
+        self.assertTrue(gui.tell_error_now("error", "watch stopped: old", "watch stopped: new"))
+        self.assertFalse(gui.tell_error_now("removing", "watch stopped: x", "watch stopped: x"))
+
+    def test_start_is_off_while_remove_runs(self):
+        # Start was refused silently while the buttons looked ready
+        self.assertTrue(gui.can_start_watch("idle"))
+        self.assertFalse(gui.can_start_watch("idle", "removing"))
+        self.assertFalse(gui.can_start_watch("idle", "error"))
+        self.assertFalse(gui.can_start_watch("applying"))
+
+
+class TestStartAndStopSafety(unittest.TestCase):
+    def test_after_stop_the_keyboard_goes_to_the_field_not_the_main_button(self):
+        # Space held on Stop autorepeats: on the main button, once the swap guard
+        # lapsed, it started a new watch the user meant to stop.
+        self.assertEqual(focus_after_swap(False), "field")
+        self.assertEqual(focus_after_swap(True), "stop")
+
+    def test_a_start_on_an_estimate_the_field_didnt_show_is_refused(self):
+        a = datetime(2026, 12, 18, 17, 0, tzinfo=timezone.utc)
+        self.assertTrue(estimate_moved_under(False, a, None))
+        self.assertTrue(estimate_moved_under(False, a, a + timedelta(minutes=10)))
+        self.assertFalse(estimate_moved_under(False, a, a))
+        # what is typed in the field is read as typed, against the new one
+        self.assertFalse(estimate_moved_under(True, a, None))
+
+    def test_a_focused_field_not_edited_follows_the_estimate(self):
+        # After Stop the cursor lands in the field: its 17:00 stayed while the
+        # estimate moved to 19:00, and Start read it as a correction of -2 h.
+        self.assertTrue(field_follows(True, "17:00", "17:00"))
+        self.assertFalse(field_follows(True, "17:05", "17:00"))   # edited
+        self.assertTrue(field_follows(False, "17:05", "17:00"))
+        self.assertFalse(field_follows(True, "17:00", None))      # never painted
+
+    def test_an_edit_cleared_back_is_still_an_edit(self):
+        # select-all + Backspace before any estimate: "" equals the "" painted,
+        # and the repaint put the old time back under the cursor
+        self.assertFalse(field_follows(True, "", "", edited=True))
+        self.assertTrue(field_follows(False, "", "", edited=True))  # cursor gone
+
+    def test_the_estimate_is_applied_on_the_ui_thread_only(self):
+        # The poll thread wrote reset_at while a Start press was being read: it
+        # hands it over instead, applied between handlers.
+        a = datetime(2026, 12, 18, 17, 0, tzinfo=timezone.utc)
+        poll = {"reset_at": a, "note": "", "source": "window",
+                "incoming": (None, "no active window yet", "none")}
+        self.assertEqual(poll["reset_at"], a)  # untouched until applied
+        self.assertTrue(apply_poll(poll))
+        self.assertEqual((poll["reset_at"], poll["source"]), (None, "none"))
+        self.assertNotIn("incoming", poll)
+        self.assertFalse(apply_poll(poll))
+
+    def test_the_poll_thread_hands_over_and_never_writes_the_estimate(self):
+        a = datetime(2026, 12, 18, 17, 0, tzinfo=timezone.utc)
+        b = a + timedelta(hours=1)
+        poll = {"reset_at": a, "note": "", "source": "window"}
+        hand_over(poll, lambda: type("Block", (), {"reset_at": b})())
+        self.assertEqual(poll["reset_at"], a)          # untouched by the thread
+        self.assertEqual(poll["incoming"][0], b)
+
+        def fail():
+            raise RuntimeError("ccusage")
+
+        hand_over(poll, fail)
+        self.assertEqual(poll["reset_at"], a)
+        self.assertEqual(poll["incoming"], (None, "ccusage unavailable", "unavailable"))
+
+    def test_a_field_with_an_error_is_read_as_typed(self):
+        # nothing is painted over an error, so the guard would refuse every press
+        self.assertTrue(field_edited(False, "17:3", "17:00", bad=True))
+        self.assertFalse(field_edited(False, "17:00", "17:00", bad=False))
+        self.assertTrue(field_edited(True, "17:05", "17:00", bad=False))
+
+    def test_the_time_shown_read_back_keeps_its_offset(self):
+        # Re-reading the field's own text moved it to the HH:MM nearest the
+        # estimate: seconds dropped here; on the night the clocks go back, the
+        # other 01:30.
+        raw = datetime(2026, 12, 18, 15, 0, tzinfo=timezone.utc)
+        offset = 42 * 60 + 30
+        shown = (raw + timedelta(seconds=offset)).astimezone().strftime("%H:%M")
+        got = reset_commit_state(raw, shown, offset, None, raw - timedelta(hours=1))
+        self.assertEqual(got[0], offset)
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset to pin the timezone")
+    def test_a_settled_first_0130_stays_first_at_start(self):
+        old_tz = os.environ.get("TZ")
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+        try:
+            raw = datetime(2026, 11, 1, 6, 45, tzinfo=timezone.utc)     # 01:45 EST
+            first = datetime(2026, 11, 1, 5, 30, tzinfo=timezone.utc)   # 01:30 EDT
+            offset = int((first - raw).total_seconds())
+            got = reset_commit_state(raw, "01:30", offset, None,
+                                     datetime(2026, 11, 1, 5, 0, tzinfo=timezone.utc),
+                                     in_force=0)
+            self.assertEqual(got[0], offset)
+        finally:
+            if old_tz is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = old_tz
+            time.tzset()
 
 
 if __name__ == "__main__":

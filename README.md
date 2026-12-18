@@ -29,13 +29,25 @@ blocks from your local Claude Code transcripts — the only local source for thi
 `~/.claude.json` and the `claude` CLI expose nothing), waits until reset + a
 small buffer, fires the configured action, then re-arms for the next window.
 
-Before it types anything, it checks each session's own transcript for the
-"You've hit your session limit · resets HH:MM" entry Claude Code writes when it
-cuts a session off. Only sessions parked on a limit whose reset has arrived get
-a `continue`; a session that simply finished its work is left alone, and so is one
-whose limit is more than 12 hours stale (that is an abandoned session, not one
-waiting to be nudged). This is the **limit gate**, on by default
-(`--no-require-limit` turns it off).
+Before it types anything, it checks the transcripts for the "You've hit your
+session limit · resets HH:MM" entry Claude Code writes when it cuts a session off,
+and sends nothing when no session is parked on a limit whose reset has arrived (a
+limit more than 12 hours stale is an abandoned session, not one waiting to be
+nudged). This is the **limit gate**, on by default (`--no-require-limit` turns it
+off). A session's state is read from Claude's last reply or error in its
+transcript, so one resumed by hand still reads as parked until Claude answers, and
+a limit whose reset time can't be read counts as reset, unless it is a model's
+cap. How finely it tells
+sessions apart depends on the mode: on native Windows in continue-all mode
+(`--keystroke-all`, the GUI's default there) each session is judged by the newest
+Claude Code transcript recorded for its working folder, so a session that simply
+finished is left alone unless it shares that answer (two sessions in one folder, or
+folders whose paths give the same transcript folder name, such as `foo.bar` and
+`foo-bar`), and a session that hit the limit can be held back when another session
+there, or a new or cleared one, wrote after it. The broadcast modes (iTerm2, tmux,
+single-window keystroke) can't tell sessions apart: once any recent session is
+parked, every session they reach gets the `continue`. With `--exec` the command
+runs at each reset and the gate isn't asked.
 
 Runs on **macOS, Windows, and WSL**, and on Linux with `--tmux` or `--exec` — the
 reset detection and scheduling are portable; only the "fire" action and the
@@ -134,69 +146,74 @@ Ready, with warnings.
 
 ## GUI
 
-`claude-continue gui` opens a tiny Tkinter window: two buttons (**Continue
-terminals** and **Start quota**) each start watching, and the running one turns
-into **Stop**; there's a live "fires 19:42 · in 2h 13m" countdown and a last-fired
-indicator.
-It watches **only while the window is open** — closing it stops the watch (no
-agent is installed). Tkinter ships with Python, so there are no extra
-dependencies; for an unattended, survives-reboot setup use `install` instead.
+`claude-continue gui` opens a small Tkinter window built around one question: when
+does it continue, and is it watching? It watches **only while the window is open** —
+closing it stops the watch (no agent is installed). Tkinter ships with Python, so there
+are no extra dependencies; for an unattended, survives-reboot setup use `install`
+instead.
 
 ```
-┌──────── claude-continue ────────────┐
-│            ●  WATCHING               │
-│   fires 19:42 · in 2h 13m            │
-│   Claude instances (2):              │
-│     ● working  -- skipped (busy)  …  │
-│     ○ idle     -> will resume     …  │
-│   Fire at: [ 19:42 ]  use estimate   │
-│   fires at 19:42 every reset · in 2… │
-│   [x] Only continue sessions that h… │
-│      [  ⏹  Stop  ]                   │
-│      [  ＋ Start quota  ]            │
-│   [ 🟢 Update ]                      │
-│        Remove app…                   │
-└──────────────────────────────────────┘
+┌──────── claude-continue ─────────────────┐
+│ ● Not watching                            │
+│ CONTINUE AT                               │
+│ [ 19:42 ]  in 2h 13m   Use estimate       │
+│ Estimated from your usage                 │
+│ [x] Only continue sessions that hit the…  │
+│ [  Wait until 19:42, then continue  ]     │
+│ Sends nothing until then.                 │
+│ Claude instances (2): …                   │
+│ Keep a usage window open                  │
+│ How it works        Update   Remove app…  │
+└───────────────────────────────────────────┘
 ```
 
-Two action buttons:
-- **▶ Continue terminals** — start watching; at each reset, resume your paused
-  Claude sessions (the default). Click again to stop. On macOS this broadcasts
-  `continue` to iTerm2; on **Windows/WSL** the GUI works zero-config too — it
+- **CONTINUE AT** — the time it continues, the largest thing in the window, with the
+  time left beside it. It is pre-filled with ccusage's estimate and can be typed over
+  whenever the app isn't watching. ccusage floors the window start to the whole hour,
+  so its estimate can run *early*; type the real time and claude-continue reuses that
+  same gap on **every** later window. A typed time is checked as you go, and the
+  error shows under the field. **Use estimate** (shown while not watching, when you
+  have a correction or a typed time waiting for an estimate, or an entry with an
+  error while there is an estimate) goes back to it. An edit here is not saved: it
+  lasts until the app closes. Set `reset_offset` in the config file, or
+  `--reset-offset SECONDS` on the CLI, for an unattended `watch`/`install`.
+- **Wait until 19:42, then continue** — the one main button. It starts waiting and
+  sends nothing before the time shown. A minute or two after it (the buffer), it
+  resumes your paused Claude sessions, or at once if that moment has already
+  passed ("Continue in a moment"). On native Windows (not WSL), in its default
+  mode of looking at every running Claude session, with the limit gate on, when
+  your usage can't show a window and the sessions themselves report their reset,
+  it continues the ones that hit the limit (as the gate below judges them) at the
+  time shown. A time
+  you typed is never continued before, even when the next window is far from it
+  (unless your settings, the config file or a `CLAUDE_CONTINUE_` environment
+  variable, give a negative `buffer` or a fixed schedule with `at` or `every_hours`,
+  which the loop follows instead). On
+  macOS that broadcasts `continue` to iTerm2; on **Windows** the GUI works
+  zero-config too — it writes `continue` into each running Claude session's
+  console (with the gate on, those it judges to have hit the limit); on **WSL** it
   defaults to keystroke mode and types `continue` into your terminal window
   (`--window-title`, default "Windows Terminal"). The CLI keeps keystroke opt-in.
-- **＋ Start quota** — start watching in *quota mode*: open a fresh 5-hour window
-  **headlessly, without touching any terminal** (a tiny `claude -p`), right away
-  if you have none and again at each reset — so windows stay back-to-back even
-  when you're not resuming work. The automated version of "type something to
-  start the window". (CLI: `--start-window`, with `--window-cmd` to customise.)
+  While watching, the same place shows **Watching · continues at 19:42** and
+  **Stop watching**.
+- **Only continue sessions that hit the limit** — the limit gate (`require_limit`).
+  How finely it tells sessions apart depends on the mode (see the top of this
+  page): per working folder in native Windows continue-all mode, so sessions
+  sharing a folder's transcripts are judged together; not at all in the broadcast
+  modes.
+  It's the one setting the GUI saves: toggling it writes `require_limit` to
+  `config.json`, so the choice survives a restart (and the CLI and agent, which
+  read the same file, follow it unless a flag or env var overrides it).
+- **Keep a usage window open** — start watching in *quota mode*: open a fresh 5-hour
+  window **headlessly, without touching any terminal** (a tiny `claude -p`), right
+  away if you have none and again at each reset — so windows stay back-to-back even
+  when you're not resuming work. (CLI: `--start-window`, with `--window-cmd` to
+  customise.)
+- **How it works** — what watching will do with your config, in full; the main view
+  keeps to a line per control. Hovering or tabbing to a control shows its tooltip.
 
-**Only continue sessions that hit the limit** — the checkbox under *Fire at* is
-the limit gate (`require_limit`). It's the one setting the GUI saves: toggling it
-writes `require_limit` to `config.json`, so the choice survives a restart (and the
-CLI and agent, which read the same file, follow it unless a flag or env var
-overrides it).
-
-Before you start, the window spells out **what watching will do** given your
-config (e.g. "sends 'continue' to idle Claude sessions in iTerm2 … Busy
-sessions are skipped") so there are no surprises. That line is shown in the
-idle state and hidden once watching.
-
-**Fire at** — the reset time both buttons act on. It's pre-filled with ccusage's
-estimate; if you can see the estimate is landing wrong (ccusage floors the window
-start to the whole hour, so its estimate can run *early* by however many minutes
-past the hour your first message was), type the real time and claude-continue
-reuses that same gap on **every** later window — so it keeps hitting the reset
-without you re-typing. *use estimate* clears the correction. The field starts from
-the config's `reset_offset` (rounded to whole minutes), but an edit made here is not
-saved — it lasts until the app closes; set `reset_offset` in the config file, or
-`--reset-offset SECONDS` on the CLI, to bake a fixed correction into an unattended
-`watch`/`install` (and into the field's starting value).
-
-The hint under the field always says both *when* it fires and *how long* that is
-from now ("fires at 19:42 every reset · in 2h 13m"), so you can tell at a glance
-whether the next continue is minutes or hours away. It counts down live, and
-reads "due now" once the moment arrives.
+The window opens tall enough for every control; when the screen is too short, the
+explanatory lines give way first and the controls stay.
 
 It also shows a live **Claude instances** panel. On macOS it reads iTerm2 (each
 session's status — working/idle — and, while watching, whether it'll be resumed
@@ -225,7 +242,7 @@ an idle one:
 - **amber** — parked on a limit, and nothing is watching. This is the row you
   came to the window about.
 - **green** — the same row once a watch is running: that session is covered and
-  will get its `continue`. Pressing **Continue terminals** turns the amber rows
+  will get its `continue`. Pressing **Wait until …, then continue** turns the amber rows
   green, which is the confirmation that the button did something for them.
 - **plain** — everything else: sessions that are not limited, freshly cleared
   ones, and limits too old to act on (the watcher leaves those alone).
@@ -238,7 +255,9 @@ that are actually getting a `continue`.
 
 The **⟳ Update** button checks the latest GitHub release and, if a newer one
 exists, downloads it and restarts the app in place (the standalone macOS `.app`
-bundle / Windows install folder). It's checked once on launch and tinted green
+bundle / Windows install folder). The restart would end a running watch, so while
+one runs Update only says the new version is ready: press Stop watching first (after
+the continue you were waiting for, if you like), then Update. It's checked once on launch and tinted green
 when an update is waiting, gray when you're up to date. Run from source instead?
 It tells you to `git pull`.
 
@@ -422,7 +441,7 @@ Caveats for the Windows resume modes:
   drift forward each cycle.
   - **Correcting a wrong estimate:** ccusage floors the window start to the hour,
     so its reset estimate can run early. `reset_offset` (seconds; `--reset-offset`,
-    or the GUI's **Fire at** field) is added to the estimate before firing — a
+    or the GUI's **CONTINUE AT** field) is added to the estimate before firing — a
     signed correction reused on every window. Default 0 (trust the estimate).
     A correction that fires *before* the real reset is safe: the limit gate holds
     the fire until a session is genuinely resumable, and if the corrected time

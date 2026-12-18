@@ -4,7 +4,7 @@ All notable changes to `claude-continue`. Format follows
 [Keep a Changelog](https://keepachangelog.com/); this project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.16.0] — 2026-12-18
 
 A whole-tool audit (`docs/audits/audit-2026-12-18.md`). Items marked *(decision)* are
 built as separate commits the owner may leave out.
@@ -102,6 +102,25 @@ built as separate commits the owner may leave out.
   without a warning), and two windows saving the checkbox at once no longer share a
   temp file.
 - **"Already running" names the lock file**, to check or clear it by hand.
+
+### Changed
+- **The main window is rebuilt around the time it continues.** The time is the largest
+  thing in it, with the time left beside it, and it can be typed over at every start
+  (it was locked until ccusage answered, and for good when it couldn't). One main
+  button says what it does ("Wait until 19:42, then continue") and sends nothing
+  before the time it names, nor before a time typed: a window that appears more
+  than five hours from a typed time is waited past, not continued at. A negative
+  `buffer` in the config file or the environment still moves a window's continue,
+  and a typed time within five hours of it, earlier; a fixed schedule there
+  (`at`, `every_hours`) is followed instead of either time. Helper text in the main
+  view went from about 100 words to 15; the full explanation is behind "How it
+  works". Renames: "Continue terminals" → "Wait until
+  …, then continue", "Start quota" → "Keep a usage window open", "Stop" → "Stop
+  watching", "Fire at" → "CONTINUE AT". Rules: `docs/design/main-window.md`.
+- **The update question says when it stops a running watch** (where decision U3 is
+  left out; with it, Update waits until the watch is stopped).
+- *(decision)* **Update waits while a watch runs.** Updating restarts the app, which
+  ended the watch and missed its time; Update now says to stop the watch first.
 
 ### Documentation
 - README, AGENTS, CONTRIBUTING, ARCHITECTURE, llms.txt and TODO brought back in line with

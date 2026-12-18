@@ -1,7 +1,7 @@
 import os
 import time
 import unittest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 import _support  # noqa: F401
 from _support import utc
@@ -97,6 +97,24 @@ class TestFixedTarget(unittest.TestCase):
             now = datetime(2026, 3, 8, 1, 30).astimezone()
             target = schedule.fixed_target(now, every_hours=24, anchor="02:30")
             self.assertGreater(target, now)
+        finally:
+            if old_tz is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = old_tz
+            time.tzset()
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset to pin the timezone")
+    def test_at_a_time_in_the_skipped_hour_is_not_an_hour_early(self):
+        # Helsinki skips 03:00-04:00 on 2027-03-28. "--at 03:30" fired at 02:30 EET,
+        # an hour before the time asked; it now fires at 04:30 summer time.
+        old_tz = os.environ.get("TZ")
+        os.environ["TZ"] = "Europe/Helsinki"
+        time.tzset()
+        try:
+            now = datetime(2027, 3, 28, 0, 10, tzinfo=timezone.utc)   # 02:10 EET
+            target = schedule.fixed_target(now, at="03:30")
+            self.assertEqual(target, datetime(2027, 3, 28, 1, 30, tzinfo=timezone.utc))
         finally:
             if old_tz is None:
                 os.environ.pop("TZ", None)

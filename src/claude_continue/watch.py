@@ -23,7 +23,7 @@ from __future__ import annotations
 import signal
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import datetime, timedelta, timezone
 from typing import Callable, Optional
 
@@ -58,6 +58,12 @@ class _Plan:
     target: datetime | None = None
     block: Block | None = None
     reason: str = ""
+    # Set when a wall-clock fire time (see run's fire_clock) was turned into an
+    # offset against this plan's window: the loop keeps it for every later window.
+    settled_offset: int | None = None
+    # The target is the user's typed time (settled on this window, waited for when
+    # far from it, or a sessions' fire raised to it): told on the "armed" record.
+    typed: bool = False
 
 
 @dataclass
@@ -89,8 +95,21 @@ def _fire(cfg: Config, perform: Performer, logger) -> _FireResult:
         return _FireResult()
 
 
+def _use_typed_time(fire_clock, cfg: Config, logger):
+    """A typed time whose moment has come: as a floor ("not before") it has done its
+    job, whatever the attempt at it does — retries come after it anyway, and kept, it
+    would be read as the same time tomorrow. Later windows use the estimate, not a
+    correction from before (nor the typed time, which measured against one of them
+    would only be hours away). Returns the new ``(fire_clock, cfg)``."""
+    logger.info("the typed time %02d:%02d has come; later windows use the estimate",
+                fire_clock[0], fire_clock[1], extra={"cc_settled_offset": 0})
+    return None, replace(cfg, reset_offset=0)
+
+
 def _next_plan(cfg: Config, now: datetime, get_block: BlockGetter, logger,
-               fired: Optional[dict] = None) -> _Plan:
+               fired: Optional[dict] = None, fire_clock=None,
+               fire_at: Optional[datetime] = None,
+               not_before: Optional[datetime] = None) -> _Plan:
     # A configured fixed schedule is treated as the primary trigger.
     if cfg.at or cfg.every_hours:
         target = schedule.fixed_target(
@@ -111,6 +130,20 @@ def _next_plan(cfg: Config, now: datetime, get_block: BlockGetter, logger,
             return _Plan("fire", target=now, reason="quota: no active window — opening one")
         return _Plan("poll", reason="idle (no active window)")
 
+    settled = None
+    far = False  # a typed time no correction of this window: still not continued before
+    if fire_clock is not None:
+        # The instant the window handed over (``fire_at``) when it fits, by the rule
+        # the window settles by too (schedule.settle_pending).
+        settled = schedule.settle_pending(block.reset_at, fire_clock[0], fire_clock[1],
+                                          now, at=fire_at)
+        if settled is None:
+            far = True
+            logger.warning("the typed time %02d:%02d is more than 5 h from this window's "
+                           "reset (%s); continuing at the later of the two",
+                           fire_clock[0], fire_clock[1], _fmt(block.reset_at))
+            settled = 0  # the estimate itself, not a correction from before
+        cfg = replace(cfg, reset_offset=settled)
     already = (fired or {}).get(block.id, ())
     target = schedule.next_target(block, cfg.buffer, cfg.reset_offset)
     if cfg.reset_offset:
@@ -119,6 +152,25 @@ def _next_plan(cfg: Config, now: datetime, get_block: BlockGetter, logger,
             _fmt(block.reset_at), _fmt(corrected), round(cfg.reset_offset / 60))
     else:
         reason = "reset %s" % _fmt(block.reset_at)
+    shown = not_before + timedelta(seconds=cfg.buffer) if not_before is not None else None
+    if shown is not None and target < shown:
+        # The main button promised not to continue before the time it showed (the
+        # estimate it read, corrected, plus the buffer); an estimate read again here
+        # may be earlier. Raised before the dedupe below, so a fire at it is one
+        # tried time of this window, not one more on every pass.
+        target = shown
+        reason = "%s; not before %s, the time shown" % (
+            reason, shown.astimezone().strftime("%H:%M"))
+    # (a negative buffer would continue before this typed time: never earlier than it.
+    # A typed time that settles on a window follows the buffer as configured.)
+    late = fire_at + timedelta(seconds=max(cfg.buffer, 0)) if fire_at is not None else None
+    if far and late is not None and target < late and late not in already:
+        # A typed time is a promise not to continue before it (as on the sessions'
+        # path): the estimate is waited past, and the typed time stays pending until
+        # it comes (then used up, and later windows run on the estimate). The buffer
+        # follows it, as it follows a typed time that settles on a window.
+        return _Plan("fire", target=late, block=block, typed=True,
+                     reason="%s; not before the typed %02d:%02d" % (reason, *fire_clock))
 
     if target in already:
         # The corrected time has already been tried for this window and didn't take.
@@ -134,9 +186,12 @@ def _next_plan(cfg: Config, now: datetime, get_block: BlockGetter, logger,
         raw = schedule.next_target(block, cfg.buffer, 0)
         if raw > target and raw not in already:
             return _Plan("fire", target=raw, block=block,
-                         reason="%s — retrying at the uncorrected reset" % reason)
-        return _Plan("poll", block=block, reason="window %s already handled" % block.id)
-    return _Plan("fire", target=target, block=block, reason=reason)
+                         reason="%s — retrying at the uncorrected reset" % reason,
+                         settled_offset=settled)
+        return _Plan("poll", block=block, reason="window %s already handled" % block.id,
+                     settled_offset=settled)
+    return _Plan("fire", target=target, block=block, reason=reason, settled_offset=settled,
+                 typed=settled is not None and not far)
 
 
 def _sessions_can_drive(cfg: Config) -> bool:
@@ -341,6 +396,14 @@ def _prune(fired_targets: dict, keep: str) -> None:
         del fired_targets[key]
 
 
+def session_floor(fire_clock, typed_floor, not_before):
+    """The earliest a fire the sessions start (no window) may be: a pending typed
+    time's instant, else the time the window showed at the start. Pure."""
+    if fire_clock is not None and typed_floor is not None:
+        return typed_floor
+    return not_before
+
+
 def run(
     cfg: Config,
     *,
@@ -353,7 +416,20 @@ def run(
     use_lock: bool = True,
     max_fires: Optional[int] = None,
     snapshot: Optional[Callable] = None,
+    fire_clock=None,
+    fire_at: Optional[datetime] = None,
+    not_before: Optional[datetime] = None,
 ) -> None:
+    """Run the loop until ``stop``. ``fire_clock`` is an ``(hour, minute)`` the user
+    typed as the fire time before any window was known (the GUI's "Fire at" with
+    no estimate): the first window the loop sees turns it into ``reset_offset``,
+    kept for every window after, as a correction typed against an estimate is.
+    ``fire_at`` is the instant that time named when it was typed; without it, the
+    next HH:MM after the start (a start a moment after it would read tomorrow's).
+    ``not_before`` is the time the window's main button showed at the start ("Wait
+    until 18:00"): a fire the sessions start with no window isn't made before it,
+    nor one for a window before that time plus the buffer (its estimate, read again
+    here, may differ from the one the window showed)."""
     logger = logger or get_logger()
     clock = clock or _utc_now
     get_block = get_block or ccusage_mod.get_active_block
@@ -437,13 +513,53 @@ def run(
         else:
             action_label = "send %r" % cfg.text
         logger.info("watch started (action: %s)", action_label)
+        # A typed time, as the instant it named when it was typed (``fire_at``, from
+        # the window), else the next HH:MM after the start: the floor for a fire the
+        # sessions start with no window. Fixed once, so a retry a minute after it
+        # isn't put off to the same time tomorrow.
+        typed_floor = (fire_at if fire_at is not None
+                       else schedule.next_clock(clock(), fire_clock[0], fire_clock[1])
+                       if fire_clock is not None else None)
+
+        def use_typed_time_if_come():
+            # Passed (polling, planning, waiting): left, it would be measured against
+            # tomorrow's first window as a correction of it, or a restart would read
+            # it as the same time tomorrow.
+            nonlocal fire_clock, cfg
+            if fire_clock is not None and typed_floor is not None and clock() >= typed_floor:
+                fire_clock, cfg = _use_typed_time(fire_clock, cfg, logger)
+
+        def wait_until(target):
+            # Every wait of the loop: one that runs past a pending typed time is split
+            # at it, so it is used up on time even if the watch stops before target.
+            use_typed_time_if_come()
+            if fire_clock is not None and typed_floor is not None \
+                    and clock() < typed_floor < target:
+                if _sleep_until(typed_floor, clock=clock, sleep=sleep, stop=stop) == "stopped":
+                    return "stopped"
+                use_typed_time_if_come()
+            result = _sleep_until(target, clock=clock, sleep=sleep, stop=stop)
+            use_typed_time_if_come()  # also when stopped: the window must hear of it
+            return result
+
         while not stop():
+            use_typed_time_if_come()
             if pending is not None:
                 plan = _Plan("fire", target=pending, block=pending_block,
                              reason="the sessions' own stated reset")
                 pending = pending_block = None
             else:
-                plan = _next_plan(cfg, clock(), get_block, logger, fired_targets)
+                plan = _next_plan(cfg, clock(), get_block, logger, fired_targets,
+                                  fire_clock=fire_clock, fire_at=typed_floor,
+                                  not_before=not_before)
+                if plan.settled_offset is not None:
+                    cfg = replace(cfg, reset_offset=plan.settled_offset)
+                    # cc_settled_offset lets a GUI show, and keep, what the loop runs on
+                    logger.info("fire time %02d:%02d settled at %+d min from this window's "
+                                "estimate; kept for later windows", fire_clock[0],
+                                fire_clock[1], round(plan.settled_offset / 60),
+                                extra={"cc_settled_offset": plan.settled_offset})
+                    fire_clock = None
 
             if plan.kind == "poll" and plan.block is None and snapshot is not None \
                     and not (cfg.at or cfg.every_hours) and _sessions_can_drive(cfg) \
@@ -471,10 +587,18 @@ def run(
                                    "window ccusage can see; leaving them to the next window",
                                    snap.ready, orphan_fires)
                 plan = _plan_from_sessions(snap, clock(), orphan_fires, cfg, logger) or plan
+                floor = session_floor(fire_clock, typed_floor, not_before)
+                if floor is not None and plan.kind == "fire" and plan.target is not None \
+                        and plan.target < floor:
+                    # A time the user typed, or the one the button showed, is a promise
+                    # not to continue before it.
+                    plan = replace(plan, target=floor, reason="%s; not before %s"
+                                   % (plan.reason, floor.astimezone().strftime("%H:%M")),
+                                   typed=fire_clock is not None and floor == typed_floor)
 
             if plan.kind == "poll":
                 logger.info("%s; polling in %ds", plan.reason, cfg.poll_interval)
-                if _sleep_until(clock() + timedelta(seconds=cfg.poll_interval), clock=clock, sleep=sleep, stop=stop) == "stopped":
+                if wait_until(clock() + timedelta(seconds=cfg.poll_interval)) == "stopped":
                     break
                 continue
 
@@ -483,8 +607,8 @@ def run(
             # loop is really waiting for (buffer, retries and re-arms included)
             # instead of re-deriving one from the estimate.
             logger.info("armed: fire at %s (%s)", _fmt(plan.target), plan.reason,
-                        extra={"cc_fire_at": plan.target})
-            if _sleep_until(plan.target, clock=clock, sleep=sleep, stop=stop) == "stopped":
+                        extra={"cc_fire_at": plan.target, "cc_typed_fire": plan.typed})
+            if wait_until(plan.target) == "stopped":
                 break
 
             result = _fire(cfg, perform, logger)
@@ -517,8 +641,8 @@ def run(
                     # quota opened from idle but no window registered: back off at
                     # poll cadence instead of re-opening back-to-back forever.
                     if plan.block is None and not verdict.confirmed:
-                        if _sleep_until(clock() + timedelta(seconds=cfg.poll_interval),
-                                        clock=clock, sleep=sleep, stop=stop) == "stopped":
+                        if wait_until(clock() + timedelta(seconds=cfg.poll_interval)) \
+                                == "stopped":
                             break
             elif result.gated:
                 # Nothing was waiting on a spent limit. Come back when the sessions
@@ -527,8 +651,7 @@ def run(
                 pending, pending_block = _rearm(result.retry_at, plan.block, clock())
                 if pending is None:
                     logger.info("nothing fired; polling in %ds", cfg.poll_interval)
-                    if _sleep_until(clock() + timedelta(seconds=cfg.poll_interval),
-                                    clock=clock, sleep=sleep, stop=stop) == "stopped":
+                    if wait_until(clock() + timedelta(seconds=cfg.poll_interval)) == "stopped":
                         break
                 else:
                     logger.info("nothing fired; next attempt %s", _fmt(pending))
@@ -547,14 +670,13 @@ def run(
                     and not (cfg.at or cfg.every_hours):
                 # fired on the sessions' word: give the continue time to land before
                 # the transcripts are asked again
-                if _sleep_until(clock() + timedelta(seconds=cfg.retry_interval),
-                                clock=clock, sleep=sleep, stop=stop) == "stopped":
+                if wait_until(clock() + timedelta(seconds=cfg.retry_interval)) == "stopped":
                     break
 
             if not result.acted and not result.gated:
                 # Back off before re-arming, otherwise the (now past) target would
                 # re-fire in a tight loop.
-                if _sleep_until(clock() + timedelta(seconds=cfg.retry_interval), clock=clock, sleep=sleep, stop=stop) == "stopped":
+                if wait_until(clock() + timedelta(seconds=cfg.retry_interval)) == "stopped":
                     break
     finally:
         if lock is not None:
