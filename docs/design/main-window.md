@@ -64,20 +64,17 @@ way; an empty label takes no space (`grid_remove`).
   named when typed, drops it too, so later windows use the estimate and a restart
   doesn't read it as the same time tomorrow. In the hour the clocks skip, a typed
   time runs at the later reading (03:30 at 04:30), and the field says so.
-  The window keeps the instant a typed time named when typed (the next time the
-  clock shows it) and hands it to the loop. While the same time stays pending it
-  keeps that instant, whatever is typed meanwhile: it never moves to tomorrow on a
-  key. Once the instant passes the time is used up (`typed_time_fate`): dropped,
-  and the field shows the estimate, unless the cursor is in it on other text (a
-  half-retyped 08:0, an emptied field), which is left to the user. A time used
-  up while the cursor is in the field stays used up there, typed again even after
-  another time (`commit_typed`), until the cursor leaves or Start; any other time
-  is taken afresh. A field holding an invalid entry keeps it, with its
-  error and the disabled Start. Only a time typed afresh, after the old one was
-  used up and the cursor left the field, names a later day.
-  With an estimate, a newly typed time already past is refused ("That time has
-  passed"); a correction already in force is not, as the shown time is
-  re-committed at Start. Without one, a typed time names its next occurrence.
+  Without an estimate a typed time means its nearest occurrence (`commit_typed`):
+  one that came less than twelve hours ago has passed, and is refused like a past
+  time with an estimate ("That time has passed", the text kept, Start disabled). It
+  is never read as the same time tomorrow, which the field could not show. The
+  window keeps the instant the time named and hands it to the loop; while the same
+  time stays pending a re-read keeps that instant. Once it passes, the time is used
+  up (`typed_time_fate`): with the cursor elsewhere it is dropped and the field
+  shows the estimate; with the cursor in the field the text stays and is refused as
+  above. A field holding an invalid entry keeps it, with its error and the disabled
+  Start. With an estimate, a newly typed time already past is refused too; a
+  correction already in force is not, as the shown time is re-committed at Start.
   "In force" is the correction last settled by Return, Start, "Use estimate" or a
   typed time settling (`field_anchor`); a key or the focus moving doesn't change it.
   *(Decision T12:)* a newly typed time more than five hours from the estimate is

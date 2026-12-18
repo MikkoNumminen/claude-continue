@@ -1000,11 +1000,15 @@ def reset_commit_state(raw_reset, text: str, current_offset: int, current_clock=
     return (offset, None, None)
 
 
+# With no estimate a typed time means its nearest occurrence. One that came up to
+# twelve hours ago has passed ("That time has passed"); it is never read as the same
+# time tomorrow, which the field couldn't show and the sessions would wait a day for.
+_TYPED_NEAREST = timedelta(hours=12)
+
+
 def typed_instant(clock, old_clock, old_at, now: datetime):
-    """The instant a pending typed time names: fixed when it is typed (the next
-    HH:MM after then), and kept for as long as the same time is pending, whatever
-    is typed or re-read meanwhile. It never moves to tomorrow on a key: once passed,
-    it is used up (``typed_time_fate``) and the sessions may continue. Pure."""
+    """The instant a typed time names: kept while the same time stays pending (so a
+    re-read can't move it), else its next occurrence after ``now``. Pure."""
     if clock is None:
         return None
     if clock == old_clock and old_at is not None:
@@ -1012,45 +1016,28 @@ def typed_instant(clock, old_clock, old_at, now: datetime):
     return schedule.next_clock(now, clock[0], clock[1])
 
 
-def field_shows_clock(text: str, clock) -> bool:
-    """Whether the field's text reads as the pending time, by the parser that took
-    it in (08:0 is 08:00 there too). Pure."""
-    if clock is None or not text.strip():
-        return False
-    try:
-        return schedule.parse_hhmm(text) == tuple(clock)
-    except ValueError:
-        return False
+def commit_typed(clock, old_clock, old_at, now: datetime):
+    """``(clock, clock_at, error)`` for a typed time read with no estimate: the
+    pending time, the instant it names, and ``HINT_PAST_TIME`` (with nothing pending)
+    when that instant has passed or is its nearest occurrence's tomorrow, i.e. the
+    time came less than twelve hours ago. Pure."""
+    at = typed_instant(clock, old_clock, old_at, now)
+    if at is None:
+        return (None, None, None)
+    if at <= now or at - now > _TYPED_NEAREST:
+        return (None, None, HINT_PAST_TIME)
+    return (clock, at, None)
 
 
-def typed_time_fate(bad: bool, clock, clock_at, now: datetime, *, focused: bool,
-                    text: str) -> str:
-    """What to do with a pending typed time on a tick or at Start: ``"keep"`` it
-    (not passed, or the field holds an invalid entry, whose error and disabled
-    Start stay). Once passed it goes: ``"drop"`` (no cursor in the field: the field
-    is repainted); ``"clear"`` (the cursor in a field showing it whole, as 08:00:
-    the field shows the estimate); ``"use_up"`` (the cursor on other text, such as
-    08:0 half-retyped or an emptied field: the text is left to the user, and that
-    time stays used up while they edit, see ``commit_typed``). Pure."""
+def typed_time_fate(bad: bool, clock, clock_at, now: datetime, *, focused: bool) -> str:
+    """What to do with a pending typed time on a tick or at Start: ``"keep"`` it (not
+    passed, or the field holds an invalid entry, whose error stays); once passed,
+    ``"drop"`` it (no cursor in the field: it is repainted with the estimate) or
+    ``"refuse"`` it (the cursor in the field: the text stays, with "That time has
+    passed" and Start disabled, as for a passed time typed afresh). Pure."""
     if bad or not typed_time_expired(clock, clock_at, now):
         return "keep"
-    if not focused:
-        return "drop"
-    whole = re.fullmatch(r"\d{1,2}:\d{2}", text.strip()) is not None
-    return "clear" if whole and field_shows_clock(text, clock) else "use_up"
-
-
-def commit_typed(clock, old_clock, old_at, used, now: datetime):
-    """``(clock, clock_at)`` after the field is read: the pending typed time and the
-    instant it names. ``used`` holds the times used up while the cursor has been in
-    the field (``typed_time_fate`` clearing or using one up there); read again, any
-    of them stays used up, whatever was typed in between, so finishing 08:0 into
-    08:00 after 08:00 passed names nothing rather than tomorrow. Any other time is
-    taken afresh. The caller forgets ``used`` when the cursor leaves and at Start.
-    Pure."""
-    if clock is not None and tuple(clock) in used:
-        return (None, None)
-    return (clock, typed_instant(clock, old_clock, old_at, now))
+    return "refuse" if focused else "drop"
 
 
 def typed_time_expired(clock, clock_at, now: datetime) -> bool:
@@ -1451,8 +1438,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         _seed_offset = 0
     # "clock": an (hour, minute) typed while there was no estimate (reset_commit_state)
     override: dict[str, Any] = {"offset": _seed_offset, "bad": False, "clock": None,
-                                "entered": _seed_offset, "clock_at": None,
-                                "used": set()}
+                                "entered": _seed_offset, "clock_at": None}
     # "seen": largest content size the window has been fitted to, None until the first
     # fit; "capped": see capped_in; "told"/"warned": the watch error, and whether the current run of warnings,
     # was already taken care of (see tell_if_hidden)
@@ -1975,17 +1961,20 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # time tomorrow. Gone, as the loop drops it at its moment (typed_time_fate).
         focused = str(root.tk.call("focus")) == str(reset_entry)
         fate = typed_time_fate(override["bad"], override["clock"], override["clock_at"],
-                               datetime.now(timezone.utc), focused=focused,
-                               text=reset_entry.get())
+                               datetime.now(timezone.utc), focused=focused)
         if fate == "keep":
             return
-        if focused:  # used up under the cursor: retyping it there doesn't revive it
-            override["used"].add(tuple(override["clock"]))
         override["offset"], override["clock"], override["entered"] = 0, None, 0
         override["clock_at"] = None
-        if fate == "clear":
-            reset_entry.delete(0, "end")
-            reset_entry.insert(0, fire_view(poll["reset_at"], 0, source=poll["source"])[0])
+        if fate == "refuse":
+            override["bad"] = True
+            show_field_error(HINT_PAST_TIME)
+
+    def show_field_error(error):
+        reset_hint.configure(text=error, foreground=_NOTE_WARN)
+        time_left.configure(text="")
+        render_action(False, False, "")
+        share_height()  # this hint just became the most important text
 
     def commit_reset_time(*_):
         # Resolve the typed time via the pure reset_commit_state. Invalid input flags
@@ -1997,19 +1986,17 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                                                   override["offset"], override["clock"],
                                                   now=datetime.now(timezone.utc),
                                                   in_force=override["entered"])
-        clock_was = clock
-        clock, override["clock_at"] = commit_typed(
-            clock, override["clock"], override["clock_at"], override["used"],
-            datetime.now(timezone.utc))
-        if clock is None and clock_was is not None:
-            offset = 0  # a time used up while the cursor stayed in the field
+        if error is None and clock is not None:
+            clock, override["clock_at"], error = commit_typed(
+                clock, override["clock"], override["clock_at"], datetime.now(timezone.utc))
+            if error is not None:
+                offset = 0  # nothing pending: a time that has passed
+        elif error is None:
+            override["clock_at"] = None
         override["offset"], override["clock"] = offset, clock
         override["bad"] = error is not None
         if error is not None:
-            reset_hint.configure(text=error, foreground=_NOTE_WARN)
-            time_left.configure(text="")
-            render_action(False, False, "")
-            share_height()  # this hint just became the most important text
+            show_field_error(error)
         else:
             render_reset_field()
 
@@ -2036,11 +2023,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         return "break"        # don't ring the bell / insert a newline
 
     reset_entry.bind("<Return>", commit_on_return)
-    def leave_field(_e=None):
-        commit_reset_time()
-        override["used"].clear()  # the edit is over: a time typed later is a new one
-
-    reset_entry.bind("<FocusOut>", leave_field)
+    reset_entry.bind("<FocusOut>", commit_reset_time)
     # Checked as it is typed: the error, the countdown and the button's time follow
     # the field, not the last time it was left.
     reset_entry.bind("<KeyRelease>", commit_reset_time)
@@ -2189,7 +2172,6 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # A time typed with no estimate yet: the loop measures it against the first
         # window it sees (watch.run's fire_clock).
         override["entered"] = field_anchor("start", override["offset"], override["entered"])
-        override["used"].clear()
         controller.start(cfg, fire_clock=override["clock"],
                          fire_at=override["clock_at"] if override["clock"] else None)
         render_limit_mode()  # lock the switch now: a toggle after Start wouldn't apply
