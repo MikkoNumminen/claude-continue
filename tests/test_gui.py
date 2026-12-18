@@ -21,7 +21,20 @@ from claude_continue.gui import (
     ROW_LIMITED,
     format_countdown,
     format_instances,
-    format_reset_field,
+    HELPER_LINES,
+    HINT_CHECKING,
+    HINT_ESTIMATE,
+    HINT_NEXT_WINDOW,
+    HINT_NO_WINDOW,
+    HINT_OPENING,
+    HINT_SET,
+    HINT_UNKNOWN,
+    NOTE_IDLE,
+    fire_view,
+    how_it_works,
+    primary_label,
+    status_text,
+    watch_panel_text,
     height_to_give,
     instance_mark,
     instance_rows,
@@ -48,7 +61,8 @@ from claude_continue.gui import (
     win_instances_mode,
 )
 from claude_continue.gui import (_BTN_UPDATE_AVAILABLE, _BTN_UP_TO_DATE, _HIDDEN_CHROME, _MAX_DIALOG_CHARS,
-                                 _MAX_MESSAGE_CHARS, _MAX_SESSIONS_SHOWN, _PALETTE, _pick_family)
+                                 _MAX_MESSAGE_CHARS, _MAX_SESSIONS_SHOWN, _NOTE_OK, _NOTE_WARN, _PALETTE,
+                                 _pick_family)
 from claude_continue.lock import AlreadyRunning
 from claude_continue.update import UpdateInfo
 
@@ -682,6 +696,23 @@ class TestRowTintContrast(unittest.TestCase):
             self.assertGreaterEqual(ratio, 4.5,
                                     "%s is %.4f:1 on the card" % (key, ratio))
 
+    def test_every_text_colour_clears_aa_where_it_is_drawn(self):
+        # Every colour the window paints text in, on what it is painted on. The
+        # disabled grey is left out: WCAG exempts inactive controls.
+        P = _PALETTE
+        pairs = [("text", P["text"], P["bg"]), ("muted", P["muted"], P["bg"]),
+                 ("muted on card", P["muted"], P["surface"]),
+                 ("button text", P["accent_fg"], P["accent"]),
+                 ("pressed button", P["accent_fg"], P["accent_hi"]),
+                 ("secondary", P["sec_text"], P["bg"]), ("warning", _NOTE_WARN, P["bg"]),
+                 ("fired", _NOTE_OK, P["bg"]), ("up to date", _BTN_UP_TO_DATE, P["bg"]),
+                 ("update ready", _BTN_UPDATE_AVAILABLE, P["bg"]),
+                 ("tooltip", P["text"], P["surface"])]
+        for name, fg, bg in pairs:
+            fg = "#" + "".join(c * 2 for c in fg[1:]) if len(fg) == 4 else fg
+            ratio = _contrast(fg, bg)
+            self.assertGreaterEqual(ratio, 4.5, "%s is %.2f:1" % (name, ratio))
+
     def test_the_helper_agrees_with_known_values(self):
         # Guards the maths itself. Black-on-white (21:1) and white-on-white (1:1) are
         # not enough on their own — any monotonic luminance passes both, including one
@@ -935,7 +966,7 @@ class TestWatchingNote(unittest.TestCase):
         text, color = watching_note(None, fired, 3)
         self.assertIn("last fired 14:30", text)
         self.assertIn("(3 total)", text)
-        self.assertEqual(color, "#2a2")
+        self.assertEqual(color, _NOTE_OK)
 
     def test_warning_newer_than_fire_wins(self):
         fired = datetime(2026, 6, 16, 14, 30)
@@ -950,7 +981,7 @@ class TestWatchingNote(unittest.TestCase):
         warn = (fired - timedelta(minutes=1), "earlier hiccup")  # before the fire
         text, color = watching_note(warn, fired, 1)
         self.assertIn("last fired", text)
-        self.assertEqual(color, "#2a2")
+        self.assertEqual(color, _NOTE_OK)
 
     def test_warning_with_no_fire_shows(self):
         warn = (datetime(2026, 6, 16, 14, 30), "boom")
@@ -1122,165 +1153,100 @@ class TestFormatCountdown(unittest.TestCase):
         self.assertEqual(format_countdown(-90 * 60), "due now")
 
 
-class TestFormatResetField(unittest.TestCase):
-    def test_none_waits_for_a_window(self):
-        entry, hint = format_reset_field(None, 0)
-        self.assertEqual(entry, "")
-        self.assertIn("waiting", hint)
-        self.assertIn("next Claude message", hint)  # says how a window opens
-        self.assertNotIn("correction", hint)        # no phantom correction at offset 0
+class TestFireView(unittest.TestCase):
+    """The fire time block: (time, time left, hint)."""
 
-    def test_none_while_watching_explains_it_arms_on_next_window(self):
-        # WATCHING with no active window (the reset passed with no usage since):
-        # there is no fire time to show, so the hint must say what happens next
-        # instead of the idle "waiting…" wording.
-        entry, hint = format_reset_field(None, 0, watching=True)
-        self.assertEqual(entry, "")
-        self.assertIn("no active window", hint)
-        self.assertIn("next reset", hint)
-
-    def test_none_while_watching_quota_says_it_opens_a_window_itself(self):
-        # quota mode does NOT wait for the user: with no active window the worker
-        # fires immediately to open one (watch.py's quota idle-open), so the hint
-        # must not claim it's waiting for the next Claude message.
-        entry, hint = format_reset_field(None, 0, watching=True, quota=True)
-        self.assertEqual(entry, "")
-        self.assertIn("opening one", hint)
-        self.assertNotIn("once you use Claude", hint)
-
-    def test_none_while_idle_ignores_a_stale_quota_flag(self):
-        # idle wording is mode-independent: quota only matters while watching (the
-        # caller passes the LAST watch's mode, which is stale when stopped).
-        _, hint = format_reset_field(None, 0, watching=False, quota=True)
-        self.assertIn("waiting", hint)
-        self.assertNotIn("opening one", hint)
-
-    def test_none_with_correction_says_the_set_time_is_kept(self):
-        # A manual correction must not silently disappear with the estimate — the
-        # field blanking right after Start otherwise reads as "my time was lost".
-        _, hint = format_reset_field(None, 42 * 60, watching=True)
-        self.assertIn("+42", hint)
-        self.assertIn("kept", hint)
-        _, idle_hint = format_reset_field(None, -20 * 60, watching=False)
-        self.assertIn("-20", idle_hint)
-        self.assertIn("kept", idle_hint)
-
-    def test_a_typed_time_shows_with_no_estimate(self):
-        entry, hint = format_reset_field(None, 0, clock=(9, 5))
-        self.assertEqual(entry, "09:05")
-        self.assertIn("applies once", hint)
-
-    def test_the_hint_says_why_there_is_no_estimate(self):
-        # Every start used to say "waiting for an active window" even while ccusage
-        # was still being asked, and when it was missing altogether.
-        self.assertIn("checking", format_reset_field(None, 0, source="checking")[1])
-        self.assertIn("type the time", format_reset_field(None, 0, source="unavailable")[1])
-        self.assertIn("waiting", format_reset_field(None, 0, source="none")[1])
-
-    def test_none_with_sub_minute_offset_reads_as_no_correction(self):
-        # a stray sub-minute offset (e.g. a 20s CLI --reset-offset) is not a set time
-        _, hint = format_reset_field(None, 20, watching=True)
-        self.assertNotIn("kept", hint)
-
-    def test_no_offset_is_auto_estimated_and_invites_override(self):
-        entry, hint = format_reset_field(_local_raw(17, 0), 0)
-        self.assertEqual(entry, "17:00")            # the fire time is shown in the field
-        self.assertIn("auto-estimated", hint)       # flagged as a guess, not authoritative
-        self.assertIn("set the real time", hint)    # invites a manual override
-
-    def test_manual_offset_leads_with_the_locked_fire_time_not_the_estimate(self):
-        entry, hint = format_reset_field(_local_raw(17, 0), 42 * 60)
-        self.assertEqual(entry, "17:42")           # the locked-in fire time
-        self.assertIn("17:42", hint)               # the hint reinforces the fire time
-        self.assertIn("every reset", hint)         # reused, not one-shot
-        self.assertNotIn("17:00", hint)            # the (often-wrong) raw estimate is NOT surfaced
-        self.assertNotIn("correction", hint)       # not framed as an estimate + correction
-
-    def test_negative_offset_still_shows_the_corrected_fire_time(self):
-        entry, hint = format_reset_field(_local_raw(17, 30), -20 * 60)
-        self.assertEqual(entry, "17:10")
-        self.assertIn("17:10", hint)               # leads with the corrected time
-        self.assertNotIn("17:30", hint)            # not the raw estimate
-
-    def test_sub_minute_offset_reads_as_estimate_not_a_correction(self):
-        # a nonzero correction that rounds to 0 minutes (e.g. a 20s CLI --reset-offset)
-        # reads as the plain auto-estimate, not a manual fire time.
-        entry, hint = format_reset_field(_local_raw(17, 0), 20)
-        self.assertIn("auto-estimated", hint)
-        self.assertNotIn("every reset", hint)
-
-    def test_field_round_trips_through_offset_from_clock(self):
-        # typing the displayed entry text back in yields the same offset (the
-        # property the GUI relies on so a Return on an unchanged field is a no-op)
-        raw = _local_raw(14, 0)
-        entry, _ = format_reset_field(raw, 42 * 60)
-        hh, mm = (int(p) for p in entry.split(":"))
-        self.assertEqual(offset_from_clock(raw, hh, mm), 42 * 60)
-
-    def test_idle_uses_future_tense_not_active_firing(self):
-        # toggle OFF (idle): the hint must NOT claim it's actively firing — it's a
-        # queued setting that only takes effect once started.
-        _, hint = format_reset_field(_local_raw(17, 0), 42 * 60, watching=False)
-        self.assertIn("will fire at 17:42", hint)
-        self.assertNotIn("fires at 17:42", hint)   # no present-tense active claim while idle
-
-    def test_watching_uses_present_tense_active_firing(self):
-        # toggle ON (watching): it IS firing at the locked time, on every reset.
-        _, hint = format_reset_field(_local_raw(17, 0), 42 * 60, watching=True)
-        self.assertIn("fires at 17:42 every reset", hint)
-        self.assertNotIn("will fire", hint)
-
-    def test_watching_auto_estimate_also_reads_as_active(self):
-        # even with no manual correction, while watching the time is locked and firing.
-        _, hint = format_reset_field(_local_raw(17, 0), 0, watching=True)
-        self.assertIn("fires at 17:00 every reset", hint)
-
-
-    def test_watching_hint_says_how_long_until_it_fires(self):
-        # the whole point: a bare "fires at 17:42" makes the reader subtract against
-        # a reset hours away, which is the one thing they want to know.
+    def test_the_estimate(self):
         raw = _local_raw(17, 0)
-        _, hint = format_reset_field(raw, 42 * 60, watching=True,
-                                     now=raw - timedelta(hours=4, minutes=27))
-        self.assertIn("fires at 17:42 every reset", hint)
-        self.assertIn("in 5h 09m", hint)   # 4h27m to the ESTIMATE + the 42m correction
+        time_text, left, hint = fire_view(raw, 0, now=raw - timedelta(hours=2, minutes=9))
+        self.assertEqual((time_text, left, hint), ("17:00", "in 2h 09m", HINT_ESTIMATE))
 
-    def test_idle_hint_counts_down_to_the_queued_time(self):
+    def test_a_correction_is_the_users_time(self):
         raw = _local_raw(17, 0)
-        _, hint = format_reset_field(raw, 42 * 60, watching=False,
-                                     now=raw - timedelta(minutes=18))
-        self.assertIn("will fire at 17:42", hint)
-        self.assertIn("in 1h 00m", hint)
-        self.assertNotIn("fires at 17:42 every", hint)  # still no active-firing claim
+        time_text, _, hint = fire_view(raw, 42 * 60, now=raw - timedelta(hours=1))
+        self.assertEqual((time_text, hint), ("17:42", HINT_SET))
 
-    def test_auto_estimate_hint_counts_down_too(self):
-        # the default first-run state — it also has a fire time, so it also says when.
-        raw = _local_raw(17, 0)
-        _, hint = format_reset_field(raw, 0, now=raw - timedelta(hours=2))
-        self.assertIn("auto-estimated", hint)
-        self.assertIn("in 2h 00m", hint)
-        self.assertIn("set the real time", hint)   # the override invite survives
-
-    def test_countdown_tracks_the_corrected_time_not_the_raw_estimate(self):
-        # a NEGATIVE correction fires earlier than ccusage guessed; the countdown has
-        # to shrink with it, or it contradicts the time shown right next to it.
+    def test_a_negative_correction_crosses_the_hour(self):
         raw = _local_raw(17, 30)
-        entry, hint = format_reset_field(raw, -20 * 60, watching=True,
-                                         now=raw - timedelta(hours=1))
-        self.assertEqual(entry, "17:10")
-        self.assertIn("in 40m", hint)
+        self.assertEqual(fire_view(raw, -20 * 60)[0], "17:10")
 
-    def test_passed_fire_time_reads_as_due_not_negative(self):
+    def test_while_watching_it_shows_the_armed_instant(self):
+        # the loop's own target (buffer, retries, re-arms), so the big time and the
+        # countdown agree with what will happen
         raw = _local_raw(17, 0)
-        _, hint = format_reset_field(raw, 0, watching=True, now=raw + timedelta(minutes=5))
-        self.assertIn("due now", hint)
-        self.assertNotIn("-", hint.split("·")[-1])
+        armed = raw + timedelta(minutes=3)
+        time_text, left, _ = fire_view(raw, 0, watching=True, armed=armed,
+                                       now=armed - timedelta(minutes=30))
+        self.assertEqual((time_text, left), (armed.astimezone().strftime("%H:%M"), "in 30m"))
 
-    def test_no_estimate_has_nothing_to_count_down_to(self):
-        # no window, no fire time — a countdown there would be invented.
-        _, hint = format_reset_field(None, 0, watching=True)
-        self.assertNotIn("in ", hint.split("·")[-1])
-        self.assertNotIn("due now", hint)
+    def test_a_time_typed_with_no_estimate_counts_down_to_its_next_occurrence(self):
+        now = datetime.now(timezone.utc)
+        at = (now + timedelta(hours=3)).astimezone()
+        time_text, left, hint = fire_view(None, 0, clock=(at.hour, at.minute), now=now)
+        self.assertEqual((time_text, hint), (at.strftime("%H:%M"), HINT_SET))
+        self.assertTrue(left.startswith("in 2h") or left.startswith("in 3h"), left)
+
+    def test_why_there_is_no_time(self):
+        # Each start used to say "waiting for an active window", even while ccusage
+        # was still being asked or was missing altogether.
+        self.assertEqual(fire_view(None, 0, source="checking"), ("", "", HINT_CHECKING))
+        self.assertEqual(fire_view(None, 0, source="unavailable"), ("", "", HINT_UNKNOWN))
+        self.assertEqual(fire_view(None, 0, source="none"), ("", "", HINT_NO_WINDOW))
+
+    def test_watching_with_no_window_says_what_happens_next(self):
+        self.assertEqual(fire_view(None, 0, watching=True)[2], HINT_NEXT_WINDOW)
+        self.assertEqual(fire_view(None, 0, watching=True, quota=True)[2], HINT_OPENING)
+
+    def test_a_kept_correction_is_said_so(self):
+        # an emptied field right after Start otherwise reads as "my time vanished"
+        self.assertIn("+42 min kept", fire_view(None, 42 * 60, watching=True)[2])
+        self.assertIn("-20 min kept", fire_view(None, -20 * 60)[2])
+
+    def test_a_passed_time_is_due_now(self):
+        raw = _local_raw(17, 0)
+        self.assertEqual(fire_view(raw, 0, now=raw + timedelta(minutes=5))[1], "due now")
+
+
+class TestWindowWords(unittest.TestCase):
+    """What the window says: labels that say what a control does, and at most 25
+    words of helper text in the main view."""
+
+    def test_the_primary_label_says_it_waits_and_for_what(self):
+        self.assertEqual(primary_label("09:21"), "Wait until 09:21, then continue")
+        self.assertEqual(primary_label(""), "Wait for the reset, then continue")
+
+    def test_the_watch_panel_shows_state_and_time(self):
+        self.assertEqual(watch_panel_text(quota=False, time_text="09:21", stopping=False),
+                         "Watching · continues at 09:21")
+        self.assertIn("opens a usage window at 09:21",
+                      watch_panel_text(quota=True, time_text="09:21", stopping=False))
+        self.assertIn("next reset", watch_panel_text(quota=False, time_text="", stopping=False))
+        self.assertIn("Stopping", watch_panel_text(quota=False, time_text="", stopping=True))
+
+    def test_status_words(self):
+        self.assertEqual(status_text(watching=False, stopping=False, error=False), "Not watching")
+        self.assertEqual(status_text(watching=True, stopping=False, error=False), "Watching")
+        self.assertEqual(status_text(watching=True, stopping=True, error=False), "Stopping…")
+        self.assertEqual(status_text(watching=False, stopping=False, error=True), "Stopped")
+
+    def test_the_helper_text_stays_within_25_words(self):
+        # One hint line under the time, one note under the action, the session card's
+        # heading and the update line are the helper text the main view can show at
+        # once; the longest of each must fit the budget together.
+        longest_hint = max(len(h.split()) for h in HELPER_LINES)
+        update_line = len("up to date (v0.15.2)".split())
+        card_heading = len("Claude instances (3):".split())
+        total = longest_hint + len(NOTE_IDLE.split()) + update_line + card_heading
+        self.assertLessEqual(total, 25)
+        # and each is one short line, not a paragraph
+        for line in HELPER_LINES + (NOTE_IDLE,):
+            self.assertLessEqual(len(line.split()), 6, line)
+
+    def test_how_it_works_carries_what_moved_out_of_the_window(self):
+        text = how_it_works(Config(keystroke_all=True), True)
+        self.assertIn("When you start watching", text)
+        self.assertIn("Use estimate", text)
+        self.assertIn("Keep a usage window open", text)
 
 
 class TestOffsetFromClockInTheLocalZone(unittest.TestCase):
@@ -1334,7 +1300,7 @@ class TestOffsetFromClockDST(unittest.TestCase):
             time.tzset()
 
     @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset to pin the timezone")
-    def test_format_reset_field_round_trips_across_spring_forward(self):
+    def test_fire_view_round_trips_across_spring_forward(self):
         # the display must mirror offset_from_clock's re-localization: a correction to
         # 03:30 across the seam must RENDER as "03:30", not "02:30" from a naive
         # fixed-offset add (which would then overwrite the user's typed value).
@@ -1343,7 +1309,7 @@ class TestOffsetFromClockDST(unittest.TestCase):
         time.tzset()
         try:
             raw = datetime(2026, 3, 8, 1, 30).astimezone().astimezone(timezone.utc)
-            entry, _ = format_reset_field(raw, offset_from_clock(raw, 3, 30))
+            entry = fire_view(raw, offset_from_clock(raw, 3, 30))[0]
             self.assertEqual(entry, "03:30")  # not "02:30"
         finally:
             if old_tz is None:
@@ -1519,18 +1485,20 @@ class TestFittedGeometry(unittest.TestCase):
 
 
 class TestOpeningSize(unittest.TestCase):
-    def test_opens_at_the_baseline_when_the_content_is_smaller(self):
-        self.assertEqual(opening_size((432, 500), (0, 0, 1920, 1040)), ((470, 600), (450, 590)))
+    def test_opens_at_the_baseline_width_and_the_contents_height(self):
+        # The height is what the content needs: a fixed 600 left an empty band under
+        # the footer once the window said less.
+        self.assertEqual(opening_size((432, 500), (0, 0, 1920, 1040)), ((500, 500), (450, 420)))
 
     def test_opens_big_enough_for_the_content(self):
-        self.assertEqual(opening_size((532, 783), (0, 0, 1920, 1040)), ((532, 783), (450, 590)))
+        self.assertEqual(opening_size((532, 783), (0, 0, 1920, 1040)), ((532, 783), (450, 420)))
 
     def test_stays_inside_a_work_area_shorter_than_the_baseline(self):
         # 1366x768 at 150% scaling: the minimum must give way along with the size.
-        self.assertEqual(opening_size((532, 783), (0, 0, 910, 480)), ((532, 432), (450, 432)))
+        self.assertEqual(opening_size((532, 783), (0, 0, 910, 480)), ((532, 432), (450, 420)))
 
     def test_stays_inside_a_narrow_work_area(self):
-        self.assertEqual(opening_size((532, 600), (0, 40, 416, 1040)), ((400, 600), (400, 590)))
+        self.assertEqual(opening_size((532, 600), (0, 40, 416, 1040)), ((400, 600), (400, 420)))
 
     def test_measured_borders_larger_than_the_estimate_shrink_it(self):
         self.assertEqual(opening_size((532, 783), (0, 0, 910, 480), chrome=(20, 60)),

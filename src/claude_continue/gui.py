@@ -480,7 +480,7 @@ def update_decision(info, *, frozen):
 
 
 _BTN_UPDATE_AVAILABLE = "#1a7f37"  # green: an installable update is waiting
-_BTN_UP_TO_DATE = "#888888"        # gray: current / nothing to install
+_BTN_UP_TO_DATE = "#736d65"        # the muted text grey: current / nothing to install
 # (readable as TEXT colour — we tint the button's text + the status line, never
 # the button background: a coloured highlightbackground paints an ugly box on the
 # macOS native button.)
@@ -496,12 +496,13 @@ def should_auto_recheck(last_check, now, *, min_interval=_UPDATE_MIN_AUTO_S):
 
 
 _NOTE_WARN = "#a00"
-_NOTE_OK = "#2a2"
+_NOTE_OK = "#2a7d38"  # the covered-row green: 4.6:1 on the window
 
 
 # --- visual theme -----------------------------------------------------------
 # A calm, light palette with ONE warm accent (terracotta) used only for the
-# primary action and the focused field. The status dot carries semantic colour
+# primary action. Every text colour clears 4.5:1 on what it is drawn on
+# (TestTextContrast); focus is a dark ring, not the accent. The status dot carries semantic colour
 # (grey idle / green watching / amber stopping / red error); everything else is
 # neutral text on a near-white surface. Driven entirely through a restyled
 # ``clam`` ttk theme so the same drawn look renders on macOS, Windows and Linux
@@ -512,7 +513,6 @@ _PALETTE = {
     "border": "#e3e0da",    # hairline border / field outline
     "text": "#23201d",      # near-black, slightly warm body text
     "muted": "#736d65",     # secondary text (detail, explanation)
-    "faint": "#9a948b",     # tertiary hints (Fire-at hint, update status)
     "accent": "#b2531d",    # warm terracotta — the single accent
     "accent_hi": "#974618",  # accent pressed/hover
     "accent_fg": "#ffffff",  # text on the accent button
@@ -536,8 +536,8 @@ _PALETTE = {
 }
 # Baseline window size, and the floor the user can shrink it to. The window opens at
 # the larger of the baseline and what its content needs (see fitted_geometry).
-_BASE_SIZE = (470, 600)
-_MIN_SIZE = (450, 590)
+_BASE_SIZE = (500, 0)  # height: whatever the content needs
+_MIN_SIZE = (450, 420)
 _PADDING = (24, 20, 24, 16)  # around the content: left, top, right, bottom
 # Kept clear at the top and at the bottom of the screen where its real work area is
 # unknown (everywhere but Windows): room for a menu bar, panel or dock.
@@ -553,7 +553,7 @@ _MAX_DIALOG_LINES = 12
 _DIALOG_CUT = " […] "
 # Longest excerpt of the configured continue text quoted under the limit switch.
 _MAX_PROMPT_CHARS = 60
-_DOT_PX = 20  # diameter of the status indicator canvas dot
+_DOT_PX = 12  # diameter of the status indicator canvas dot
 
 # Preferred UI / monospace families, best-first. The first one actually installed
 # wins; if none are present we fall back to Tk's own default family, so the app
@@ -582,7 +582,10 @@ def _build_fonts(root):  # pragma: no cover - needs a display; logic is in _pick
     ui = _pick_family(available, _UI_FONT_STACK, tkfont.nametofont("TkDefaultFont").cget("family"))
     mono = _pick_family(available, _MONO_FONT_STACK, tkfont.nametofont("TkFixedFont").cget("family"))
     return {
-        "status": tkfont.Font(root=root, family=ui, size=16, weight="bold"),
+        "time": tkfont.Font(root=root, family=ui, size=28, weight="bold"),
+    "left": tkfont.Font(root=root, family=ui, size=13),
+    "caption": tkfont.Font(root=root, family=ui, size=9, weight="bold"),
+    "status": tkfont.Font(root=root, family=ui, size=10, weight="bold"),
         "body": tkfont.Font(root=root, family=ui, size=10),
         "small": tkfont.Font(root=root, family=ui, size=9),
         "button": tkfont.Font(root=root, family=ui, size=10, weight="bold"),
@@ -611,30 +614,44 @@ def _build_style(root, fonts, p):  # pragma: no cover - needs a display
     style.configure("Body.TLabel", background=p["bg"], foreground=p["text"], font=fonts["body"])
     style.configure("Status.TLabel", background=p["bg"], foreground=p["text"], font=fonts["status"])
     style.configure("Detail.TLabel", background=p["bg"], foreground=p["muted"], font=fonts["body"])
-    style.configure("Hint.TLabel", background=p["bg"], foreground=p["faint"], font=fonts["small"])
+    style.configure("Hint.TLabel", background=p["bg"], foreground=p["muted"], font=fonts["body"])
+    style.configure("Caption.TLabel", background=p["bg"], foreground=p["muted"],
+                    font=fonts["caption"])
+    style.configure("Left.TLabel", background=p["bg"], foreground=p["text"], font=fonts["left"])
+    style.configure("Tip.TLabel", background=p["surface"], foreground=p["text"],
+                    font=fonts["body"])
     style.configure("Note.TLabel", background=p["bg"], foreground=p["muted"], font=fonts["body"])
     style.configure("Mono.TLabel", background=p["surface"], foreground=p["text"], font=fonts["mono"])
     # checkbutton — the limit-mode switch. Explicit background/foreground because a
     # bare ttk.Checkbutton keeps the OS default panel colour and reads as a foreign
     # element dropped on the app's surface.
     style.configure("Body.TCheckbutton", background=p["bg"], foreground=p["text"],
-                    font=fonts["body"], focuscolor=p["bg"])
+                    font=fonts["body"], focuscolor=p["text"], focusthickness=1)
     style.map("Body.TCheckbutton",
               background=[("active", p["bg"])],
-              foreground=[("disabled", p["faint"])])
+              foreground=[("disabled", p["disabled_fg"])])
     # entry — flat field with an accent focus ring
     style.configure("TEntry", fieldbackground=p["field"], foreground=p["text"],
                     bordercolor=p["border"], lightcolor=p["border"], darkcolor=p["border"],
                     insertcolor=p["text"], relief="flat", padding=4)
     style.map("TEntry",
-              bordercolor=[("focus", p["accent"]), ("disabled", p["border"])],
-              lightcolor=[("focus", p["accent"])], darkcolor=[("focus", p["accent"])],
+              bordercolor=[("focus", p["text"]), ("disabled", p["border"])],
+              lightcolor=[("focus", p["text"])], darkcolor=[("focus", p["text"])],
               fieldbackground=[("disabled", p["bg"])],
-              foreground=[("disabled", p["faint"])])
+              foreground=[("disabled", p["disabled_fg"])])
+    # the fire time: the largest thing in the window. While a watch runs the field
+    # is locked but its time is the one that matters, so it stays in full text colour.
+    style.configure("Time.TEntry", padding=(6, 0))
+    style.map("Time.TEntry",
+              bordercolor=[("focus", p["text"]), ("disabled", p["bg"])],
+              lightcolor=[("focus", p["text"]), ("disabled", p["bg"])],
+              darkcolor=[("focus", p["text"]), ("disabled", p["bg"])],
+              fieldbackground=[("disabled", p["bg"])],
+              foreground=[("disabled", p["text"])])
     # primary action — the one filled accent button
     style.configure("Primary.TButton", background=p["accent"], foreground=p["accent_fg"],
-                    font=fonts["button"], borderwidth=0, focuscolor=p["accent"],
-                    relief="flat", padding=(16, 9))
+                    font=fonts["button"], borderwidth=0, focuscolor=p["accent_fg"],
+                    focusthickness=1, relief="flat", padding=(16, 9))
     style.map("Primary.TButton",
               background=[("disabled", p["disabled_bg"]), ("pressed", p["accent_hi"]),
                           ("active", p["accent_hi"])],
@@ -642,16 +659,16 @@ def _build_style(root, fonts, p):  # pragma: no cover - needs a display
     # secondary action — outlined, quieter than primary
     style.configure("Secondary.TButton", background=p["bg"], foreground=p["sec_text"],
                     font=fonts["body"], bordercolor=p["border"], lightcolor=p["border"],
-                    darkcolor=p["border"], borderwidth=1, focuscolor=p["bg"],
-                    relief="solid", padding=(16, 7))
+                    darkcolor=p["border"], borderwidth=1, focuscolor=p["text"],
+                    focusthickness=1, relief="solid", padding=(16, 7))
     style.map("Secondary.TButton",
               background=[("disabled", p["bg"]), ("pressed", p["sec_hi"]), ("active", p["sec_hi"])],
               foreground=[("disabled", p["disabled_fg"])])
     # update button — small outlined control; colour variants carry the signal
     style.configure("Update.TButton", background=p["bg"], foreground=p["muted"],
                     font=fonts["small"], bordercolor=p["border"], lightcolor=p["border"],
-                    darkcolor=p["border"], borderwidth=1, focuscolor=p["bg"],
-                    relief="solid", padding=(10, 5))
+                    darkcolor=p["border"], borderwidth=1, focuscolor=p["text"],
+                    focusthickness=1, relief="solid", padding=(10, 5))
     style.map("Update.TButton",
               background=[("active", p["sec_hi"]), ("disabled", p["bg"])],
               foreground=[("disabled", p["disabled_fg"])])
@@ -659,13 +676,14 @@ def _build_style(root, fonts, p):  # pragma: no cover - needs a display
     # update-available signal — green when installable, grey when current.
     style.configure("Pos.Update.TButton", foreground=_BTN_UPDATE_AVAILABLE)
     style.configure("Muted.Update.TButton", foreground=_BTN_UP_TO_DATE)
-    # link — flat, borderless, muted (Remove app… / use estimate)
+    # link — flat, borderless, muted (How it works / Use estimate / Remove app…);
+    # quiet, so the accent stays on the one primary action
     style.configure("Link.TButton", background=p["bg"], foreground=p["muted"],
-                    font=fonts["small"], borderwidth=0, focuscolor=p["bg"],
-                    relief="flat", padding=(4, 2))
+                    font=fonts["body"], borderwidth=0, focuscolor=p["text"],
+                    focusthickness=1, relief="flat", padding=(4, 2))
     style.map("Link.TButton",
               background=[("active", p["bg"]), ("pressed", p["bg"])],
-              foreground=[("active", p["accent"]), ("disabled", p["disabled_fg"])])
+              foreground=[("active", p["text"]), ("disabled", p["disabled_fg"])])
     return style
 
 
@@ -717,74 +735,116 @@ def format_countdown(seconds: int) -> str:
     return "in %dm" % mins
 
 
-def format_reset_field(raw_reset, offset_seconds: int, *, watching: bool = False,
-                       quota: bool = False, now: datetime | None = None,
-                       clock=None, source: str = "none"):
-    """Render the GUI "Fire at" control as ``(entry_text, hint_text)``.
+def _next_local(clock, now: datetime) -> datetime:
+    """The next local instant showing ``clock`` (hour, minute) after ``now``."""
+    local = now.astimezone()
+    at = local.replace(hour=clock[0], minute=clock[1], second=0, microsecond=0)
+    if at <= local:
+        at = (at + timedelta(days=1)).replace(hour=clock[0], minute=clock[1])
+    return at
 
-    ``entry_text`` is the time the watcher will actually fire (the ccusage estimate
-    plus any manual correction) as local HH:MM — i.e. the time that's "locked in".
-    ``hint_text`` says, in plain terms, what that time means. ``('', 'waiting…')``
-    when there's no estimate yet (idle / ccusage down). Pure and testable.
 
-    Whenever there IS a fire time, the hint carries a live countdown to it
-    ("fires at 17:42 every reset · in 4h 27m"). A bare wall-clock time makes the
-    reader do the subtraction against a reset that is hours away, which is the one
-    thing they actually want to know: whether to wait for it or go do something else.
-    ``now`` (tz-aware UTC) is injectable purely so the countdown is testable; it
-    defaults to the real clock.
+# The fire time's one-line hints. Short on purpose: the window shows at most 25
+# words of helper text (see HELPER_LINES), and the rest is in tooltips and in
+# "How it works".
+HINT_ESTIMATE = "Estimated from your usage"
+HINT_SET = "Set by you"
+HINT_CHECKING = "Checking your usage…"
+HINT_UNKNOWN = "Usage unknown: type a time"
+HINT_NO_WINDOW = "No usage window yet"
+HINT_NEXT_WINDOW = "At your next usage window"
+HINT_OPENING = "Opening a usage window now"
+HINT_BAD_TIME = "Enter a time like 17:42"
+NOTE_IDLE = "Sends nothing until then."
+# Every hint the fire time can show, and the note under the action: one of each is
+# on screen at a time, and the budget test adds the longest of each.
+HELPER_LINES = (HINT_ESTIMATE, HINT_SET, HINT_CHECKING, HINT_UNKNOWN, HINT_NO_WINDOW,
+                HINT_NEXT_WINDOW, HINT_OPENING, HINT_BAD_TIME)
 
-    ``watching`` reflects the on/off toggle: watching is the ONLY state that actually
-    fires, so the hint uses the present tense ("fires at …") only then. While idle
-    (toggle off) it must NOT claim active behaviour — it's a queued setting ("will
-    fire …" / an editable auto-estimate). The hint also deliberately never surfaces
-    the raw ccusage estimate when a manual time is set: that estimate is frequently
-    wrong (it's why the user corrected it), so it just obscures the locked-in time.
 
-    With no estimate there IS no fire time to show (a window opens on the next
-    Claude message, and only then is its reset known), so the empty state must say
-    what happens next — and that a manual correction is kept, not lost: the field
-    going blank right after Start otherwise reads as "the time I set vanished".
-    ``quota`` distinguishes what "next" means while watching with no window: a
-    quota watch opens a window ITSELF right away (watch.py fires immediately when
-    idle), so it must not claim to be waiting for the user; a resume watch really
-    does wait for the next Claude message to open one."""
-    if raw_reset is None:
-        if clock is not None:
-            typed = "%02d:%02d" % clock
-            if watching:
-                return (typed, "fires at %s once Claude reports the window" % typed)
-            return (typed, "your time · applies once Claude reports the window")
-        if not watching and source == "checking":
-            return ("", "checking your usage…")
-        if not watching and source == "unavailable":
-            return ("", "usage unknown — type the time yourself")
-        mins = int(round(offset_seconds / 60.0))
-        kept = (" · your %+d min correction is kept" % mins) if mins else ""
-        if watching and quota:
-            return ("", "no active window — opening one now" + kept)
-        if watching:
-            return ("", "no active window — fires at the next reset once you use Claude" + kept)
-        return ("", "waiting for an active window — opens on your next Claude message" + kept)
-    # Add the offset to the UTC INSTANT, then re-localize — mirroring offset_from_clock.
-    # Adding to a fixed-offset local datetime would keep the pre-seam offset and render
-    # the wrong wall-clock across a DST transition (the inverse asymmetry).
-    corrected = (raw_reset + timedelta(seconds=offset_seconds)).astimezone()
-    entry = corrected.strftime("%H:%M")
+def fire_view(raw_reset, offset_seconds: int, *, watching: bool = False,
+              quota: bool = False, now: datetime | None = None, clock=None,
+              source: str = "none", armed: datetime | None = None):
+    """The fire time block as ``(time, left, hint)``: the HH:MM in the big field,
+    the time left beside it ("in 2h 09m", or ""), and one short line under it. Pure.
+
+    ``time`` is when the watch fires: the ccusage estimate plus the user's
+    correction, a time typed before there was an estimate (``clock``), or, while
+    watching, the instant the loop is armed for (``armed``), so the field and the
+    countdown agree with what will happen. The hint says where the time comes from,
+    or why there is none; a correction kept with no window to apply it to is said
+    so, or an emptied field after Start would read as "my time vanished"."""
     if now is None:
         now = datetime.now(timezone.utc)
-    left = format_countdown(int((corrected - now).total_seconds()))
-    if watching:
-        # toggle ON: it IS firing at this (locked) time on every reset.
-        return (entry, "fires at %s every reset · %s" % (entry, left))
-    # toggle OFF (idle): describe the queued setting, never active firing.
+    corrected = mins = None
+    if watching and armed is not None:
+        corrected = armed.astimezone()
+    elif raw_reset is not None:
+        # The offset goes on the UTC instant and is localised after (see
+        # offset_from_clock): a local datetime would keep the pre-DST offset.
+        corrected = (raw_reset + timedelta(seconds=offset_seconds)).astimezone()
+    elif clock is not None:
+        corrected = _next_local(clock, now)
     mins = int(round(offset_seconds / 60.0))
-    if mins == 0:
-        # on the raw ccusage guess (no manual correction) — invite an override. The
-        # countdown goes early in the line so it survives a wrap on the longest hint.
-        return (entry, "auto-estimated · %s — set the real time above if it fires early or late"
-                % left)
-    return (entry, "will fire at %s every reset when started · %s" % (entry, left))
+    by_user = clock is not None or mins != 0
+    if corrected is not None:
+        left = format_countdown(int((corrected - now).total_seconds()))
+        return (corrected.strftime("%H:%M"), left, HINT_SET if by_user else HINT_ESTIMATE)
+    kept = (" · %+d min kept" % mins) if mins else ""
+    if watching:
+        return ("", "", (HINT_OPENING if quota else HINT_NEXT_WINDOW) + kept)
+    if source == "checking":
+        return ("", "", HINT_CHECKING)
+    if source == "unavailable":
+        return ("", "", HINT_UNKNOWN)
+    return ("", "", HINT_NO_WINDOW + kept)
+
+
+def primary_label(time_text: str) -> str:
+    """The primary button: what pressing it does. It starts a wait and sends
+    nothing now, so it names the time it waits for."""
+    if time_text:
+        return "Wait until %s, then continue" % time_text
+    return "Wait for the reset, then continue"
+
+
+QUOTA_LABEL = "Keep a usage window open"
+STOP_LABEL = "Stop watching"
+
+
+def status_text(*, watching: bool, stopping: bool, error: bool) -> str:
+    """The one-word state at the top of the window."""
+    if error:
+        return "Stopped"
+    if stopping:
+        return "Stopping…"
+    return "Watching" if watching else "Not watching"
+
+
+def watch_panel_text(*, quota: bool, time_text: str, stopping: bool) -> str:
+    """What takes the primary button's place while a watch runs: the state and the
+    fire time (the stop control sits beside it)."""
+    if stopping:
+        return "Stopping after this cycle"
+    when = ("at " + time_text) if time_text else "at the next reset"
+    if quota:
+        return "Watching · opens a usage window %s" % when
+    return "Watching · continues %s" % when
+
+
+def how_it_works(cfg, require_limit: bool) -> str:
+    """The text behind "How it works": everything the window used to say in grey."""
+    return "\n\n".join((
+        watch_explanation(cfg),
+        "Only continue sessions that hit the limit: when on, " + limit_mode_hint(
+            True, cfg.text).rstrip(".") + ". When off, " + limit_mode_hint(False, cfg.text),
+        "The time: estimated from your Claude usage. If it lands early or late, type "
+        "the real time; the difference is kept for later windows. “Use estimate” "
+        "drops it. The time can be changed only while not watching.",
+        "Keep a usage window open: opens a fresh usage window at each reset, so your "
+        "5-hour windows run back to back. It types into no terminal.",
+        "Nothing is sent when you press a button: the app waits for the time shown.",
+    ))
 
 
 def parse_reset_input(raw_reset, text: str):
@@ -1166,100 +1226,65 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     palette = _PALETTE
     fonts = _build_fonts(root)
     _build_style(root, fonts, palette)
+    # Pixel sizes below are for 96 dpi; scaled with the display (125–200 %) so a
+    # wrapped line or the check box doesn't stay 100 %-sized beside bigger text.
+    ui_scale = max(1.0, root.winfo_fpixels("1i") / 96.0)
+
+    def px(n):
+        return int(round(n * ui_scale))
+
+    ttk.Style(root).configure("Body.TCheckbutton", indicatorsize=px(12))
     root.configure(background=palette["bg"])
 
     # One padded container holds everything on a 4/8/16/24 spacing grid.
-    outer = ttk.Frame(root, style="App.TFrame", padding=_PADDING)
+    pad = tuple(px(n) for n in _PADDING)
+    outer = ttk.Frame(root, style="App.TFrame", padding=pad)
     outer.pack(fill="both", expand=True)
 
     # Every widget placed directly in `outer` gets its row in one table further down
     # ("Window layout"), which also decides what gives way when space runs out.
-    remove_button = ttk.Button(outer, text="Remove app…", style="Link.TButton")
-    update_button = ttk.Button(outer, text="⟳  Update", width=14, style="Update.TButton")
-    update_status = ttk.Label(outer, text="", style="Hint.TLabel",
-                              anchor="center", justify="center", wraplength=400)
+    # One spacing scale: 4, 8, 16, 24. Everything left-aligned in one column.
 
-    # Header: the status dot is a real filled focal element (a Canvas oval whose
-    # colour tracks state), under it the status word and a one-line detail.
+    # The state, in one line: a small dot and a word.
     header = ttk.Frame(outer, style="App.TFrame")
-    dot_canvas = tk.Canvas(header, width=_DOT_PX, height=_DOT_PX, highlightthickness=0,
+    dot = px(_DOT_PX)
+    dot_canvas = tk.Canvas(header, width=dot, height=dot, highlightthickness=0,
                            background=palette["bg"], bd=0)
-    dot_canvas.pack()
-    dot_item = dot_canvas.create_oval(1, 1, _DOT_PX - 1, _DOT_PX - 1,
+    dot_canvas.pack(side="left", padx=(0, px(8)))
+    dot_item = dot_canvas.create_oval(1, 1, dot - 1, dot - 1,
                                       fill=palette["idle"], outline=palette["idle"])
 
     def set_dot(color):
         dot_canvas.itemconfig(dot_item, fill=color, outline=color)
 
-    status = ttk.Label(header, text="Idle", style="Status.TLabel", anchor="center")
-    status.pack(pady=(10, 0))
-    detail = ttk.Label(header, text="press Start to watch the quota", style="Detail.TLabel",
-                       anchor="center", justify="center", wraplength=400)
-    detail.pack(pady=(3, 0))
+    status = ttk.Label(header, text="Not watching", style="Status.TLabel")
+    status.pack(side="left")
 
-    # Instances panel as its own bordered "card" on a white surface, monospaced so
-    # the name … PID columns line up.
-    card = ttk.Frame(outer, style="Card.TFrame", padding=12)
-    # wraplength fits the widest instance row (bullet 4 + label 24 + annotation 17 +
-    # "(pid 12345)" 11 ≈ 57 mono chars — format_instances caps the label at 24);
-    # fit_to_content() grows the window to match on the first populated poll, so
-    # the wider rows don't wrap inside the card.
-    # One label PER ROW rather than one multi-line label: a Tk label carries a single
-    # foreground, and the limited rows have to be painted differently from the rest
-    # (instance_tone). The pool grows on demand and unused rows are grid_remove()d,
-    # so the card is exactly as tall as the panel it holds.
-    card.columnconfigure(0, weight=1)
-    session_rows: list[Any] = []
-
-    def session_row(i):
-        while len(session_rows) <= i:
-            row = ttk.Label(card, text="", style="Mono.TLabel",
-                            justify="left", anchor="w", wraplength=460)
-            row.grid(row=len(session_rows), column=0, sticky="w")
-            session_rows.append(row)
-        return session_rows[i]
-
-    _ROW_TINTS = {ROW_LIMITED: palette["row_limited"], ROW_COVERED: palette["row_covered"]}
-
-    def render_panel(rows):
-        for i, (text, tone) in enumerate(rows):
-            row = session_row(i)
-            row.config(text=text, foreground=_ROW_TINTS.get(tone, palette["text"]))
-            row.grid()
-        for row in session_rows[len(rows):]:
-            row.grid_remove()
-
-    render_panel([("Claude instances: checking…", None)])
-
-    explain = ttk.Label(outer, text="", style="Detail.TLabel", wraplength=400,
-                        justify="center", anchor="center")
-
-    # "Fire at" row: the reset time both buttons act on. Pre-filled with ccusage's
-    # estimate; edit it when the estimate is landing wrong and the gap is reused on
-    # every later window (see offset_from_clock / format_reset_field).
-    reset_frame = ttk.Frame(outer, style="App.TFrame")
-    ttk.Label(reset_frame, text="Fire at", style="Body.TLabel").pack(side="left")
-    reset_entry = ttk.Entry(reset_frame, width=7, justify="center", font=fonts["body"])
-    reset_entry.pack(side="left", padx=(8, 8))
-    reset_estimate_btn = ttk.Button(reset_frame, text="use estimate", style="Link.TButton")
-    reset_estimate_btn.pack(side="left")
-    reset_hint = ttk.Label(outer, text="", style="Hint.TLabel", wraplength=400,
-                           justify="center", anchor="center")
+    # The fire time: the largest thing in the window, the time left beside it, and
+    # one small control back to the estimate. It takes a time whenever no watch runs.
+    caption = ttk.Label(outer, text="CONTINUE AT", style="Caption.TLabel")
+    time_row = ttk.Frame(outer, style="App.TFrame")
+    reset_entry = ttk.Entry(time_row, width=5, font=fonts["time"], style="Time.TEntry")
+    reset_entry.pack(side="left")
+    time_left = ttk.Label(time_row, text="", style="Left.TLabel")
+    time_left.pack(side="left", padx=(px(16), 0))
+    reset_estimate_btn = ttk.Button(time_row, text="Use estimate", style="Link.TButton")
+    reset_estimate_btn.pack(side="right")
+    reset_hint = ttk.Label(outer, text="", style="Hint.TLabel", wraplength=px(400),
+                           justify="left", anchor="w")
 
     # Limit-mode switch: continue ONLY the sessions Claude cut off, or every
-    # terminal. This is the difference between resuming paused work and telling a
-    # session that already finished to go do something else, and it is invisible
-    # until a reset lands hours later — so it belongs here, next to the fire time,
-    # not only behind a CLI flag. Persisted on toggle (config.save_setting): the
-    # GUI is the only interface most people use, and a mode that silently reverted
-    # every restart would be worse than no switch.
+    # terminal. Persisted on toggle (config.save_setting): the GUI is the only
+    # interface most people use, and a mode that silently reverted every restart
+    # would be worse than no switch. What each mode does is in its tooltip.
     limit_var = tk.BooleanVar(value=bool(app_cfg.require_limit))
     limit_frame = ttk.Frame(outer, style="App.TFrame")
     limit_check = ttk.Checkbutton(limit_frame, text=LIMIT_MODE_LABEL, variable=limit_var,
                                   style="Body.TCheckbutton")
-    limit_check.pack(anchor="center")
-    limit_hint = ttk.Label(outer, text="", style="Hint.TLabel", wraplength=400,
-                           justify="center", anchor="center")
+    limit_check.pack(anchor="w")
+    # Says something only when the switch couldn't be saved.
+    limit_hint = ttk.Label(outer, text="", style="Hint.TLabel", wraplength=px(400),
+                           justify="left", anchor="w")
 
     # Mirror of limit_var readable off the UI thread. Tk variables are backed by the
     # Tcl interpreter and are NOT thread-safe: the session poller runs in a worker
@@ -1286,36 +1311,164 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     limit_check.config(command=on_limit_toggle)
 
     def render_limit_mode():
-        limit_hint.config(text=limit_mode_hint(limit_state["on"], app_cfg.text,
-                                               save_failed=limit_state["save_failed"]))
+        limit_hint.config(text="Not saved: applies until you close the app"
+                          if limit_state["save_failed"] else "")
+        tips[limit_check] = limit_mode_hint(limit_state["on"], app_cfg.text)
         watching = controller.is_watching() or controller.is_stopping()
         limit_check.config(
             state="normal" if limit_mode_enabled(watching=watching) else "disabled")
 
-    # Primary action carries the accent weight; quota is the quieter secondary.
-    button = ttk.Button(outer, text="▶  Continue terminals", style="Primary.TButton")
-    quota_button = ttk.Button(outer, text="＋  Start quota", style="Secondary.TButton")
-    note = ttk.Label(outer, text="", style="Note.TLabel", wraplength=400,
-                     justify="center", anchor="center")
+    # The one primary action. While a watch runs, the same place shows the state, the
+    # fire time and the way to stop (the panel), so the button that starts a wait
+    # never doubles as the one that ends it.
+    action_cell = ttk.Frame(outer, style="App.TFrame")
+    button = ttk.Button(action_cell, text=primary_label(""), style="Primary.TButton")
+    watch_panel = ttk.Frame(action_cell, style="App.TFrame")
+    panel_text = ttk.Label(watch_panel, text="", style="Status.TLabel")
+    panel_text.pack(side="left")
+    stop_button = ttk.Button(watch_panel, text=STOP_LABEL, style="Secondary.TButton")
+    stop_button.pack(side="right")
+    button.pack(fill="x")
+    note = ttk.Label(outer, text="", style="Note.TLabel", wraplength=px(400),
+                     justify="left", anchor="w")
+
+    # Sessions as their own bordered card on a white surface, monospaced so the
+    # name … PID columns line up. One label PER ROW: a Tk label carries a single
+    # foreground, and the limited rows are painted differently (instance_tone). The
+    # pool grows on demand and unused rows are grid_remove()d.
+    card = ttk.Frame(outer, style="Card.TFrame", padding=12)
+    card.columnconfigure(0, weight=1)
+    session_rows: list[Any] = []
+
+    def session_row(i):
+        while len(session_rows) <= i:
+            row = ttk.Label(card, text="", style="Mono.TLabel",
+                            justify="left", anchor="w", wraplength=px(460))
+            row.grid(row=len(session_rows), column=0, sticky="w")
+            session_rows.append(row)
+        return session_rows[i]
+
+    _ROW_TINTS = {ROW_LIMITED: palette["row_limited"], ROW_COVERED: palette["row_covered"]}
+
+    def render_panel(rows):
+        for i, (text, tone) in enumerate(rows):
+            row = session_row(i)
+            row.config(text=text, foreground=_ROW_TINTS.get(tone, palette["text"]))
+            row.grid()
+        for row in session_rows[len(rows):]:
+            row.grid_remove()
+
+    render_panel([("Claude instances: checking…", None)])
+
+    # The quieter second way to use the app.
+    quota_button = ttk.Button(outer, text=QUOTA_LABEL, style="Secondary.TButton")
+
+    update_status = ttk.Label(outer, text="", style="Hint.TLabel",
+                              anchor="w", justify="left", wraplength=px(400))
+    footer = ttk.Frame(outer, style="App.TFrame")
+    help_button = ttk.Button(footer, text="How it works", style="Link.TButton")
+    help_button.pack(side="left")
+    remove_button = ttk.Button(footer, text="Remove app…", style="Link.TButton")
+    remove_button.pack(side="right")
+    update_button = ttk.Button(footer, text="⟳  Update", width=14, style="Update.TButton")
+    update_button.pack(side="right", padx=(0, px(8)))
+
+    # Tooltips: on hover AND on keyboard focus, so they reach the keyboard too.
+    tips: dict[Any, str] = {
+        reset_entry: "A 24-hour time. It is kept as a difference from the estimate "
+                     "and used for later windows too.",
+        reset_estimate_btn: "Drop your time and fire at the estimate.",
+        button: watch_explanation(app_cfg),
+        quota_button: "Opens a fresh usage window at each reset. Types into no terminal.",
+        stop_button: "Stops waiting. Nothing is sent.",
+        help_button: "What the app does, in full.",
+        remove_button: "Removes the app, its settings and its logs.",
+    }
+    tip_state: dict[str, Any] = {"win": None, "job": None}
+
+    def hide_tip(_e=None):
+        if tip_state["job"] is not None:
+            root.after_cancel(tip_state["job"])
+            tip_state["job"] = None
+        if tip_state["win"] is not None:
+            tip_state["win"].destroy()
+            tip_state["win"] = None
+
+    def show_tip(widget):
+        tip_state["job"] = None
+        text = tips.get(widget)
+        if not text or not widget.winfo_ismapped():
+            return
+        win = tk.Toplevel(root)
+        win.wm_overrideredirect(True)
+        frame = ttk.Frame(win, style="Card.TFrame", padding=(8, 4))
+        frame.pack()
+        ttk.Label(frame, text=text, style="Tip.TLabel", wraplength=px(320),
+                  justify="left").pack()
+        win.update_idletasks()
+        x = widget.winfo_rootx()
+        y = widget.winfo_rooty() + widget.winfo_height() + 4
+        if y + win.winfo_reqheight() > root.winfo_screenheight():
+            y = widget.winfo_rooty() - win.winfo_reqheight() - 4
+        win.wm_geometry("+%d+%d" % (x, y))
+        tip_state["win"] = win
+
+    def schedule_tip(widget):
+        hide_tip()
+        tip_state["job"] = root.after(500, show_tip, widget)
+
+    def tip_on(widget: Any) -> None:
+        def show(_e: Any) -> None:
+            schedule_tip(widget)
+        widget.bind("<Enter>", show, add="+")
+        widget.bind("<FocusIn>", show, add="+")
+
+    for _w in (reset_entry, reset_estimate_btn, limit_check, button, quota_button,
+               stop_button, help_button, remove_button, update_button):
+        tip_on(_w)
+        for _ev in ("<Leave>", "<FocusOut>", "<ButtonPress>", "<KeyPress>"):
+            _w.bind(_ev, hide_tip, add="+")
+
+    def show_help():
+        # A window of its own rather than a message box: those cut long text.
+        win = tk.Toplevel(root)
+        win.title("How claude-continue works")
+        win.configure(background=palette["bg"])
+        win.transient(root)
+        body = ttk.Frame(win, style="App.TFrame", padding=24)
+        body.pack(fill="both", expand=True)
+        ttk.Label(body, text=how_it_works(app_cfg, limit_state["on"]), style="Body.TLabel",
+                  wraplength=px(440), justify="left").pack(anchor="w")
+        close = ttk.Button(body, text="Close", style="Secondary.TButton",
+                           command=win.destroy)
+        close.pack(anchor="w", pady=(16, 0))
+        win.bind("<Escape>", lambda _e: win.destroy())
+        close.focus_set()
+
+    help_button.config(command=show_help)
+
     # Window layout, top to bottom: (widget, space above, fills the width).
     outer.columnconfigure(0, weight=1)
-    rows = ((header, 0, True), (card, 16, True), (explain, 16, True),
-            (reset_frame, 16, False), (reset_hint, 6, True),
-            (limit_frame, 14, True), (limit_hint, 4, True),
-            (button, 16, True), (quota_button, 8, True), (note, 12, True),
-            (update_status, 0, True), (update_button, 12, False), (remove_button, 8, False))
+    # Takes the spare height, so the footer sits at the bottom edge.
+    spacer = ttk.Frame(outer, style="App.TFrame", height=0)
+    rows: tuple[tuple[Any, int, bool], ...] = ((header, 0, True), (caption, 16, True), (time_row, 4, True),
+            (reset_hint, 4, True), (limit_frame, 16, True), (limit_hint, 4, True),
+            (action_cell, 16, True), (note, 8, True), (card, 24, True),
+            (quota_button, 16, False), (spacer, 0, True), (update_status, 16, True),
+            (footer, 8, True))
+    rows = tuple((widget, px(above), fills) for widget, above, fills in rows)
     for index, (widget, above, fills) in enumerate(rows):
-        widget.grid(row=index, column=0, sticky="new" if fills else "n", pady=(above, 0))
+        widget.grid(row=index, column=0, sticky="new" if fills else "nw", pady=(above, 0))
     # What gives way, in this order, when the window is too short for everything (a
     # small screen, a manual resize). Controls aren't listed, so they never do,
-    # however long a message gets. The header is the last resort: the buttons' own
-    # labels still say whether a watch is running.
+    # however long a message gets. The state line is the last resort: the action
+    # cell still says whether a watch is running.
     row_of = {widget: (index, above) for index, (widget, above, _) in enumerate(rows)}
 
     def giving_order():
-        order = [explain, card, reset_hint, limit_hint, update_status, note, header]
+        order = [card, update_status, caption, limit_hint, reset_hint, note, header]
         if override["bad"]:
-            # It says why the start buttons refuse to act, so nothing outranks it.
+            # It says why the start button refuses to act, so nothing outranks it.
             order.remove(reset_hint)
             order.append(reset_hint)
         return [(widget,) + row_of[widget] for widget in order]
@@ -1325,17 +1478,25 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     text_rows = [row_of[widget][0] for widget, _, _ in giving_order()]
     fixed_rows = [(widget, above) for index, (widget, above, _) in enumerate(rows)
                   if index not in text_rows]
-    full_gaps = [above for _, above in fixed_rows] + [_PADDING[1], _PADDING[3]]
+    full_gaps = [above for _, above in fixed_rows] + [pad[1], pad[3]]
     spacing: dict[str, Any] = {"gaps": full_gaps}
 
     def share_height(_event=None):
         # Grid takes missing height from rows in proportion to their weight, so a
         # weight equal to the pixels a row should lose makes it lose exactly that.
         # (Fixed weights don't do it: Tk doesn't reliably empty one row before the
-        # next.) Spare height goes to the explanation's row, which keeps the controls
-        # at the bottom edge.
+        # next.) Spare height goes to the sessions card's row, which keeps the
+        # controls together at the top.
         giving = giving_order()
-        heights = [widget.winfo_reqheight() + above for widget, _, above in giving]
+        # An empty text takes no room at all, its gap included.
+        for widget, _, _ in giving:
+            empty = isinstance(widget, ttk.Label) and not str(widget.cget("text"))
+            if empty and widget.winfo_manager():
+                widget.grid_remove()
+            elif not empty and not widget.winfo_manager():
+                widget.grid()
+        heights = [widget.winfo_reqheight() + above if widget.winfo_manager() else 0
+                   for widget, _, above in giving]
         # Summed from full spacing rather than read off `outer`, whose request already
         # reflects any tightening done below and would make it flip back and forth.
         full = sum(heights) + sum(widget.winfo_reqheight() for widget, _ in fixed_rows)
@@ -1346,9 +1507,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             spacing["gaps"] = gaps
             for (widget, _), gap in zip(fixed_rows, gaps):
                 widget.grid_configure(pady=(gap, 0))
-            outer.configure(padding=(_PADDING[0], gaps[-2], _PADDING[2], gaps[-1]))
-        if deficit <= 0:
-            weights[0] = 1
+            outer.configure(padding=(pad[0], gaps[-2], pad[2], gaps[-1]))
+        outer.rowconfigure(row_of[spacer][0], weight=1 if deficit <= 0 else 0)
         for (_, index, _), weight in zip(giving, weights):
             outer.rowconfigure(index, weight=weight)
 
@@ -1469,89 +1629,77 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
 
         threading.Thread(target=work, daemon=True).start()
 
-    def countdown_text():
-        if not controller.is_watching():
-            return "stopped"
-        # The time the loop itself is armed for (see WatchController.next_fire), not
-        # the estimate plus the offset: that missed the buffer, a retry at the
-        # uncorrected reset, a re-arm on the sessions' own reset, and a fixed --at.
-        corrected = controller.next_fire
-        if corrected is None:
-            return "watching · " + poll["note"] if poll["note"] else "watching…"
-        secs = int((corrected - datetime.now(timezone.utc)).total_seconds())
-        # Lead with the locked-in fire time — no "(corrected)" tag implying a hidden,
-        # different (and likely wrong) estimate; this IS when it fires. The countdown
-        # comes from the same helper as the "Fire at" hint, so the two lines can't
-        # disagree about how long is left.
-        return "fires %s · %s" % (corrected.astimezone().strftime("%H:%M"),
-                                  format_countdown(secs))
-
-    def set_buttons(active, stopping=False):
-        # active: None (idle/error), "continue", or "quota". The active mode's
-        # button becomes Stop; the other is disabled while a watch runs.
-        if active is None:
-            button.config(text="▶  Continue terminals", state="normal")
-            quota_button.config(text="＋  Start quota", state="normal")
-        elif active == "continue":
-            button.config(text="Stopping…" if stopping else "⏹  Stop", state="disabled" if stopping else "normal")
-            quota_button.config(text="＋  Start quota", state="disabled")
-        else:  # quota
-            quota_button.config(text="Stopping…" if stopping else "⏹  Stop", state="disabled" if stopping else "normal")
-            button.config(text="▶  Continue terminals", state="disabled")
+    def render_action(watching, stopping, time_text):
+        # Idle: the primary button, named after what it does. Watching: in its place,
+        # the state, the fire time and Stop watching.
+        if watching or stopping:
+            button.pack_forget()
+            panel_text.config(text=watch_panel_text(quota=watch_mode["quota"],
+                                                    time_text=time_text, stopping=stopping))
+            stop_button.config(text="Stopping…" if stopping else STOP_LABEL,
+                               state="disabled" if stopping else "normal")
+            if not watch_panel.winfo_manager():
+                watch_panel.pack(fill="x")
+            quota_button.config(state="disabled")
+        else:
+            watch_panel.pack_forget()
+            # Refuses to start on a time that isn't one; the error beside the field
+            # says why, and the keyboard goes back there.
+            button.config(text=primary_label(time_text),
+                          state="disabled" if override["bad"] else "normal")
+            if not button.winfo_manager():
+                button.pack(fill="x")
+            quota_button.config(state="normal")
 
     def render_reset_field():
-        # Repaint the "Fire at" entry/hint from the live estimate + current offset.
-        # Skipped only while an invalid value is pending — the red hint stays up until
-        # the user fixes or clears it.
-        if override["bad"]:
-            return
-        # The toggle state drives both the hint wording (present tense only while it's
-        # actually firing) and the field lock below.
+        # Repaint the fire time from the live estimate + current correction. The hint
+        # is skipped only while an invalid value is pending: the red error stays up
+        # until the user fixes or clears it.
         watching = controller.is_watching() or controller.is_stopping()
         if not watching:
             # An estimate has arrived for a time typed before it: measure it now.
             override["offset"], override["clock"] = settle_clock(
                 poll["reset_at"], override["offset"], override["clock"])
-        entry_text, hint_text = format_reset_field(
-            poll["reset_at"], override["offset"],
+        entry_text, left, hint_text = fire_view(
+            poll["reset_at"], watch_mode["offset"] if watching else override["offset"],
             watching=watching, quota=watch_mode["quota"],
             clock=watch_mode["clock"] if watching else override["clock"],
-            source=poll["source"])
-        # The HINT is repainted whatever the cursor is doing. It carries a live
-        # countdown now, so the old "skip the whole repaint while this field has
-        # focus" guard froze it at whatever it said when the cursor landed — a cursor
-        # merely LEFT in the field was enough to stop the clock.
+            source=poll["source"], armed=controller.next_fire if watching else None)
         # Asked of Tcl, not root.focus_get(): that raises KeyError while one of Tk's own
         # dialogs (X11 draws them as Tcl widgets) has the focus, and an exception here
         # ends the refresh loop for good.
         focused = str(root.tk.call("focus")) == str(reset_entry)
-        reset_hint.configure(text=hint_text, foreground=palette["faint"])
+        if not override["bad"]:
+            reset_hint.configure(text=hint_text, foreground=palette["muted"])
+        time_left.configure(text="" if override["bad"] else left)
         # The entry TEXT is what must not move under the user: retyping it mid-edit
         # would stomp a half-typed time.
-        if not focused and reset_entry.get() != entry_text:
+        if not focused and reset_entry.get() != entry_text and not override["bad"]:
             reset_entry.config(state="normal")  # an Entry must be enabled to edit it
             reset_entry.delete(0, "end")
             reset_entry.insert(0, entry_text)
-        # Lock the field while a watch runs (settings apply at start) or before an
-        # estimate exists (nothing to correct against yet) — pure decision in
-        # reset_controls_state so it's unit-tested apart from this Tk glue. The lock
-        # still applies with the cursor in the field once a watch is RUNNING, because
-        # clicking a button doesn't reliably move focus off a ttk.Entry (see
-        # start_watch) — skipping it there leaves an editable-looking field for the
-        # whole watch, on a value that is already snapshotted and can't take effect.
-        # An estimate going away mid-edit is the case that must NOT disable it: that
-        # would strand a half-typed time behind a dead field.
+        # Locked only while a watch runs (settings apply at start) — see
+        # reset_controls_state. The lock applies with the cursor in the field too,
+        # because clicking a button doesn't reliably move focus off a ttk.Entry.
         entry_enabled, btn_enabled = reset_controls_state(
             watching=watching, offset=override["offset"], pending=override["clock"] is not None)
         if watching or not focused:
             reset_entry.config(state="normal" if entry_enabled else "disabled")
         reset_estimate_btn.config(state="normal" if btn_enabled else "disabled")
+        # Shown only when there is something to go back from.
+        if btn_enabled and not reset_estimate_btn.winfo_manager():
+            reset_estimate_btn.pack(side="right")
+        elif not btn_enabled and reset_estimate_btn.winfo_manager():
+            if str(root.tk.call("focus")) == str(reset_estimate_btn):
+                reset_entry.focus_set()  # don't strand the keyboard on a hidden control
+            reset_estimate_btn.pack_forget()
+        render_action(watching, controller.is_stopping(),
+                      entry_text if not override["bad"] else "")
 
     def commit_reset_time(*_):
-        # Resolve the typed time into (offset, error) via the pure reset_commit_state.
-        # Invalid input flags "bad" (the red hint survives the next refresh); a valid
-        # value OR an emptied field clears it — so clearing after a typo un-blocks the
-        # Start button, which refuses to run while "bad" is set.
+        # Resolve the typed time via the pure reset_commit_state. Invalid input flags
+        # "bad" (the red error survives the next refresh); a valid value OR an emptied
+        # field clears it, so clearing after a typo un-blocks the start button.
         if controller.is_watching() or controller.is_stopping():
             return  # settings are locked while watching; ignore a stray late commit
         offset, clock, error = reset_commit_state(poll["reset_at"], reset_entry.get(),
@@ -1559,7 +1707,9 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         override["offset"], override["clock"] = offset, clock
         override["bad"] = error is not None
         if error is not None:
-            reset_hint.configure(text=error, foreground=_NOTE_WARN)
+            reset_hint.configure(text=HINT_BAD_TIME, foreground=_NOTE_WARN)
+            time_left.configure(text="")
+            render_action(False, False, "")
             share_height()  # this hint just became the most important text
         else:
             render_reset_field()
@@ -1620,38 +1770,25 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
 
     def refresh():
         watching, stopping = controller.is_watching(), controller.is_stopping()
-        mode = "quota" if watch_mode["quota"] else "continue"
-        # the pre-watch explanation is only relevant before you start
-        explain.config(text="" if watching or stopping else watch_explanation(app_cfg))
+        status.config(text=status_text(watching=watching, stopping=stopping,
+                                       error=bool(controller.error)))
         if controller.error:
             set_dot(palette["error"])
-            status.config(text="Stopped")
-            detail.config(text="")
             note.configure(text=short_message(controller.error), foreground=_NOTE_WARN)
-            set_buttons(None)
             if layout["told"] != controller.error:
                 layout["told"] = controller.error  # once per failure, not every second
                 # after(): a dialog opened right here would hold up this refresh loop
                 root.after(0, tell_if_hidden, note, "Watch stopped", controller.error)
         elif stopping:
             set_dot(palette["stopping"])
-            status.config(text="Stopping…")
-            detail.config(text="finishing the current cycle")
             note.configure(text="", foreground=palette["muted"])
-            set_buttons(mode, stopping=True)
         elif watching:
             set_dot(palette["watching"])
-            status.config(text="WATCHING · quota" if watch_mode["quota"] else "WATCHING")
-            detail.config(text=countdown_text())
-            set_buttons(mode)
             text, color = watching_note(controller.last_warning, controller.last_fired, controller.fires)
             note.configure(text=short_message(text), foreground=color or palette["muted"])
         else:
             set_dot(palette["idle"])
-            status.config(text="Idle")
-            detail.config(text="resume terminals at each reset, or just keep a window open")
-            note.configure(text="", foreground=palette["muted"])
-            set_buttons(None)
+            note.configure(text=NOTE_IDLE, foreground=palette["muted"])
         if win_instances_mode(app_cfg):
             live = should_annotate_continue(watching, watch_mode["quota"], app_cfg.keystroke_all)
             render_panel(instance_rows(
@@ -1688,7 +1825,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         commit_reset_time()
         if override["bad"]:
             # Invalid time typed: don't start on a stale value, and say why.
-            tell_if_hidden(reset_hint, "Fire at", reset_hint.cget("text"))
+            reset_entry.focus_set()  # back to the field that needs fixing
+            tell_if_hidden(reset_hint, "Continue at", reset_hint.cget("text"))
             return
         # Then take focus OFF the field. A ttk.Entry keeps keyboard focus even after
         # being disabled, so a click into the field followed by a click on Start left
@@ -1892,7 +2030,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             update_status.configure(foreground=color)
         else:
             update_button.configure(style="Update.TButton")
-            update_status.configure(foreground=palette["faint"])
+            update_status.configure(foreground=palette["muted"])
         root.update_idletasks()
         share_height()
         root.after(500, update_poll)
