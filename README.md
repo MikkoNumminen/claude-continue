@@ -171,8 +171,9 @@ instead.
   passed ("Continue in a moment"). When your usage can't show a window and the
   sessions themselves report their reset, it continues at the time shown. A time
   you typed is never continued before, even when the next window is far from it
-  (unless the config file sets a negative `buffer`, or a fixed schedule with `at` or
-  `every_hours`, which the loop follows instead). On
+  (unless your settings, the config file or a `CLAUDE_CONTINUE_` environment
+  variable, give a negative `buffer` or a fixed schedule with `at` or `every_hours`,
+  which the loop follows instead). On
   macOS that broadcasts `continue` to iTerm2; on **Windows/WSL** the GUI works
   zero-config too — it defaults to keystroke mode and types `continue` into your
   terminal window (`--window-title`, default "Windows Terminal"). The CLI keeps

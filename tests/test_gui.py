@@ -1573,6 +1573,11 @@ class TestDroppedFieldText(unittest.TestCase):
         # with a 01:00 estimate: the error stood beside 07:01, a time never typed.
         self.assertEqual(dropped_field_text((7, 0), editing=False), "07:00")
 
+    def test_a_newer_entry_with_an_error_keeps_its_text(self):
+        # 07:00 pending, then 07:99 typed and the focus moved: the estimate's arrival
+        # put 07:00 back over it and changed the error
+        self.assertIsNone(dropped_field_text((7, 0), editing=False, bad=True))
+
     def test_a_field_being_edited_keeps_its_text(self):
         self.assertIsNone(dropped_field_text((7, 0), editing=True))
         self.assertIsNone(dropped_field_text(None, editing=False))
@@ -1716,8 +1721,17 @@ class TestWindowWords(unittest.TestCase):
             text = how_it_works(c, True)
             self.assertNotIn("never continued before", text)
             self.assertNotIn("Nothing is typed into a terminal before", text)
-            self.assertIn("Your config file sets", text)
-        self.assertIn("-300 s", timing_explanation(Config(buffer=-300)))
+            self.assertIn("CLAUDE_CONTINUE_ environment variable", text)
+        self.assertIn("continues 5 min before", timing_explanation(Config(buffer=-300)))
+        self.assertIn("more than five hours", timing_explanation(Config(buffer=-300)))
+
+    def test_the_timing_explanation_names_the_buffer_in_force(self):
+        # "a minute or two after it" was said whatever the buffer was
+        self.assertIn("10 min after it", timing_explanation(Config(buffer=600)))
+        self.assertIn("90 s after it", timing_explanation(Config(buffer=90)))
+        self.assertIn("continues at the reset", timing_explanation(Config(buffer=0)))
+        self.assertIn("sessions report their reset, it continues at the time shown",
+                      timing_explanation(Config(buffer=90)))
 
     def test_how_it_works_carries_what_moved_out_of_the_window(self):
         text = how_it_works(Config(keystroke_all=True), True)

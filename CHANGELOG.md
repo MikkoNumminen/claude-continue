@@ -110,7 +110,8 @@ built as separate commits the owner may leave out.
   button says what it does ("Wait until 19:42, then continue") and sends nothing
   before the time it names, nor before a time typed: a window that appears more
   than five hours from it is waited past, not continued at (with a negative
-  `buffer` or a fixed schedule in the config file, those decide instead). Helper text in the main
+  `buffer` or a fixed schedule in the config file or the environment, those decide
+  instead). Helper text in the main
   view went from about 100 words to 15; the full explanation is behind "How it
   works". Renames: "Continue terminals" → "Wait until
   …, then continue", "Start quota" → "Keep a usage window open", "Stop" → "Stop
