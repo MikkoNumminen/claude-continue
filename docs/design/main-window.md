@@ -120,8 +120,8 @@ way; an empty label takes no space (`grid_remove`).
   countdown and the button follow the field (a pending typed time keeps its instant,
   `recommit_on_estimate`). A Start press reads the clock once (settling,
   committing and using up a typed time see one moment; a dialog lets go of it), and
-  a typed time used
-  up at it, dropped or refused, starts nothing (`start_blocked_by`). A repaint keeps the cursor where it was.
+  a typed time used up at it, dropped or refused, starts nothing
+  (`start_blocked_by`). A repaint keeps the cursor where it was.
 - **What the time means**: before Start it is the reset (estimated, or typed).
   While watching, once the loop is armed, it is the moment it is armed for: the
   reset plus the buffer, so it moves on by the buffer at that point. Until then it
