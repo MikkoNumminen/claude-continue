@@ -983,14 +983,16 @@ class TestUpdateMovesOnlyTheAppsOwnFolder(unittest.TestCase):
                                update._SWAP_LOCK_OWNER + " " * 8 + "my notes", 7200)
         self.assertFalse(update.swap_lock_left_by_us(lock))
 
-    def test_a_lock_dated_a_little_ahead_is_still_in_progress(self):
+    def test_a_lock_dated_up_to_five_minutes_ahead_is_still_in_progress(self):
+        # Pinned in seconds, not from the constant: 300 ahead is fresh, 301 isn't.
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
-        near, far = os.path.join(d, "near"), os.path.join(d, "far")
-        self._lock_with(near, None, -60)
-        self._lock_with(far, None, -(update._LOCK_CLOCK_SKEW_S + 100))
-        self.assertIn("in progress", self._refusal(near))
-        self.assertIn("didn't finish", self._refusal(far))
+        install = os.path.join(d, "app")
+        lock = self._lock_with(install, None, 0)
+        stamp = os.path.getmtime(lock)
+        for ahead, says in ((300, "in progress"), (301, "didn't finish")):
+            with mock.patch("claude_continue.update.time.time", return_value=stamp - ahead):
+                self.assertIn(says, self._refusal(install), ahead)
 
     def test_a_lock_dated_in_the_future_is_one_that_did_not_finish(self):
         # it would otherwise read as in progress until that date
