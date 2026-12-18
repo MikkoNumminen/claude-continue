@@ -137,6 +137,31 @@ def _next_plan(cfg: Config, now: datetime, get_block: BlockGetter, logger,
     return _Plan("fire", target=target, block=block, reason=reason)
 
 
+def _plan_from_sessions(snap, now: datetime, orphan_fires: int, cfg: Config,
+                        logger) -> Optional[_Plan]:
+    """A plan from the transcripts when ccusage reports no window, or None to keep
+    polling. Fires now when a session is parked on a reset that has passed (the
+    action's own gate still decides which sessions get the text), arms on the
+    soonest stated reset when sessions are waiting, and gives up after
+    ``retry_cap`` such fires so a continue that never lands can't repeat forever.
+    Between two of them the loop waits ``retry_interval`` (see run)."""
+    if snap is None or not snap.known:
+        return None
+    if snap.ready:
+        if orphan_fires >= cfg.retry_cap:
+            logger.warning("%d session(s) still parked after %d fire(s) with no window "
+                           "ccusage can see; leaving them to the next window",
+                           snap.ready, orphan_fires)
+            return None
+        return _Plan("fire", target=now,
+                     reason="ccusage sees no window, but %d session(s) are parked on a "
+                            "passed reset" % snap.ready)
+    if snap.soonest is not None and snap.soonest > now:
+        return _Plan("fire", target=snap.soonest,
+                     reason="ccusage sees no window; the sessions' own stated reset")
+    return None
+
+
 def _sleep_until(target: datetime, *, clock: Clock, sleep: Sleeper, stop: Stop, slice_s: int = 60) -> str:
     """Sleep until ``target`` in small slices. Returns "reached" or "stopped"."""
     while True:
@@ -385,6 +410,9 @@ def run(
     # fires in resume mode — so a paused session would sit there indefinitely.
     pending: Optional[datetime] = None
     pending_block: Optional[Block] = None
+    # Fires made on the sessions' word alone, with no window ccusage could see (see
+    # _plan_from_sessions); bounded by retry_cap like the verifier's re-fires.
+    orphan_fires = 0
     try:
         if cfg.exec_cmd:
             action_label = "exec"
@@ -400,6 +428,15 @@ def run(
                 pending = pending_block = None
             else:
                 plan = _next_plan(cfg, clock(), get_block, logger, fired_targets)
+
+            if plan.kind == "poll" and plan.block is None and snapshot is not None \
+                    and not cfg.start_window and not (cfg.at or cfg.every_hours) \
+                    and plan.reason.startswith("idle"):
+                # ccusage sees no window, but its estimate is floored to the hour and
+                # expires before the real reset: a watch (re)started in that gap, or a
+                # fire that failed near the estimate, polled forever while the
+                # sessions sat parked. Ask the sessions themselves.
+                plan = _plan_from_sessions(snapshot(), clock(), orphan_fires, cfg, logger) or plan
 
             if plan.kind == "poll":
                 logger.info("%s; polling in %ds", plan.reason, cfg.poll_interval)
@@ -418,6 +455,10 @@ def run(
 
             result = _fire(cfg, perform, logger)
             attempts += 1
+            if plan.block is None and not cfg.start_window and not (cfg.at or cfg.every_hours):
+                orphan_fires = orphan_fires + 1 if result.acted else orphan_fires
+            else:
+                orphan_fires = 0  # a window ccusage can see takes over again
             if result.acted:
                 fires += 1
                 logger.info("fired -> %s", result.targets or "(no matching sessions)")
@@ -464,6 +505,14 @@ def run(
             if max_fires is not None and attempts >= max_fires:
                 logger.info("max_fires=%d reached; exiting", max_fires)
                 break
+
+            if plan.block is None and result.acted and not cfg.start_window \
+                    and not (cfg.at or cfg.every_hours):
+                # fired on the sessions' word: give the continue time to land before
+                # the transcripts are asked again
+                if _sleep_until(clock() + timedelta(seconds=cfg.retry_interval),
+                                clock=clock, sleep=sleep, stop=stop) == "stopped":
+                    break
 
             if not result.acted and not result.gated:
                 # Back off before re-arming, otherwise the (now past) target would

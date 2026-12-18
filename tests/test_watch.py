@@ -733,6 +733,54 @@ class TestWatchLoop(unittest.TestCase):
                   stop=lambda: False, use_lock=False, max_fires=1)
         self.assertEqual(len(fired), 1)
 
+class TestNoWindowButSessionsParked(unittest.TestCase):
+    """ccusage floors its estimate to the hour, so it reports no window in the gap
+    between that estimate and the real reset. A watch (re)started there used to poll
+    forever while the sessions sat parked."""
+
+    def _run(self, snap_fn, *, max_fires=None, stops_after=None, **cfgkw):
+        T0 = utc(2026, 6, 14, 6)
+        fc = FakeClock(T0)
+        fired = []
+        sleeps = {"n": 0}
+
+        def perform(c, dry_run=False):
+            fired.append(fc.now())
+            return ["s"]
+
+        def stop():
+            sleeps["n"] += 1
+            return stops_after is not None and sleeps["n"] > stops_after
+
+        watch.run(cfg(**cfgkw), clock=fc.now, sleep=fc.sleep, get_block=lambda t: None,
+                  perform=perform, snapshot=lambda: snap_fn(fc.now()), stop=stop,
+                  use_lock=False, max_fires=max_fires)
+        return T0, fired
+
+    def test_a_parked_session_is_resumed_without_a_window(self):
+        T0, fired = self._run(lambda now: action_mod.Snapshot(known=True, ready=1),
+                              max_fires=1, stops_after=200)
+        self.assertEqual(fired, [T0])
+
+    def test_waiting_sessions_arm_on_their_own_reset(self):
+        reset = utc(2026, 6, 14, 7, 30)
+        T0, fired = self._run(
+            lambda now: (action_mod.Snapshot(known=True, waiting=1, soonest=reset)
+                         if now < reset else action_mod.Snapshot(known=True, ready=1)),
+            max_fires=1, stops_after=200)
+        self.assertEqual(fired, [reset])
+
+    def test_unreadable_transcripts_keep_the_old_polling(self):
+        T0, fired = self._run(lambda now: action_mod.Snapshot(known=False), stops_after=50)
+        self.assertEqual(fired, [])
+
+    def test_a_continue_that_never_lands_is_tried_retry_cap_times_then_left(self):
+        T0, fired = self._run(lambda now: action_mod.Snapshot(known=True, ready=1),
+                              stops_after=400, retry_cap=3, retry_interval=120)
+        self.assertEqual(len(fired), 3)
+        gaps = [(b - a).total_seconds() for a, b in zip(fired, fired[1:])]
+        self.assertTrue(all(g >= 120 for g in gaps), gaps)  # never back to back
+
 
 if __name__ == "__main__":
     unittest.main()
