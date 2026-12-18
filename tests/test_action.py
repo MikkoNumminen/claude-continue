@@ -337,6 +337,19 @@ class TestLimitGate(unittest.TestCase):
         self.assertEqual((snap.ready_labels, snap.unknown_labels),
                          (frozenset({"pid 0"}), frozenset({"pid 3"})))
 
+    def test_a_recycled_pid_is_another_session(self):
+        rows = [winterm.Instance("claude", "7", "D:\\a", 111),
+                winterm.Instance("claude", "7", "D:\\a", 222)]
+        keys = []
+        for inst in rows:
+            with _ForcePlatform("windows"), \
+                 mock.patch("claude_continue.action.winterm.list_claude_instances",
+                            return_value=[inst]), \
+                 mock.patch("claude_continue.action.limits.state_for_cwd",
+                            return_value=limits.UNKNOWN):
+                keys.append(action.snapshot(Config(keystroke_all=True), self.NOW).unknown_labels)
+        self.assertNotEqual(keys[0], keys[1])
+
     def test_a_session_keeps_its_key_when_its_folder_cant_be_read(self):
         # Its label falls back to "pid N" exactly when the working directory can't be
         # read; keyed by label, a parked session going unreadable looked like another.

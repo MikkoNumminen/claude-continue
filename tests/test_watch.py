@@ -875,6 +875,31 @@ class TestNoWindowButSessionsParked(unittest.TestCase):
                               poll_interval=600)
         self.assertEqual(len(fired), 2)
 
+    def test_sessions_each_read_as_not_parked_start_the_count_again(self):
+        # A tried to the cap; B parks while A can't be read; B is read idle (A still
+        # unreadable); then A is read idle while B can't be read. Each one seen
+        # parked has been read as not parked, so a later park gets its attempts.
+        seq = [
+            dict(ready=1, ready_labels={"a"}),
+            dict(ready=1, unknown=1, ready_labels={"b"}, unknown_labels={"a"}),
+            dict(ready=0, unknown=1, unknown_labels={"a"}),
+            dict(ready=0, unknown=1, unknown_labels={"b"}),
+            dict(ready=1, ready_labels={"c"}),
+        ]
+        calls = {"n": 0}
+
+        def snap(now):
+            step = seq[min(calls["n"] // 3, 4)]
+            calls["n"] += 1
+            kw = dict(step)
+            kw["ready_labels"] = frozenset(kw.get("ready_labels", ()))
+            kw["unknown_labels"] = frozenset(kw.get("unknown_labels", ()))
+            return action_mod.Snapshot(known=True, **kw)
+
+        T0, fired = self._run(snap, stops_after=1500, retry_cap=2, retry_interval=120,
+                              poll_interval=600)
+        self.assertGreater(len(fired), 2)
+
     def test_the_give_up_is_logged_once(self):
         logger = mock.Mock()
         self._run(lambda now: action_mod.Snapshot(known=True, ready=1,

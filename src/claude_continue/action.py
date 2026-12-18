@@ -104,7 +104,11 @@ def session_states(cfg: Config, now: Optional[datetime] = None) -> list:
 
 
 def _keyed_states(cfg: Config, now: Optional[datetime] = None) -> list:
-    """``[(label, LimitState)]`` for every session this config would resume.
+    """``[(key, label, LimitState)]`` for every session this config would resume:
+    ``key`` names the session for as long as it lives (its process and that
+    process's start time on Windows, else its working directory), ``label`` is
+    what is shown, which on Windows falls back to the pid when the working
+    directory can't be read.
 
     Windows continue-all can enumerate live Claude processes and read each one's
     working directory, so it reports exactly the sessions a fire would touch,
@@ -125,7 +129,10 @@ def _keyed_states(cfg: Config, now: Optional[datetime] = None) -> list:
             label = winterm.dir_label(cwd) or ("pid %s" % inst[1])
             # Keyed by process: the label falls back to the pid exactly when the
             # working directory can't be read, so it can't name a session.
-            out.append(("pid %s" % inst[1], label,
+            started = inst[3] if len(inst) > 3 else None
+            # a recycled pid is another process: its start time tells them apart
+            key = "pid %s" % inst[1] if started is None else "pid %s@%s" % (inst[1], started)
+            out.append((key, label,
                         limits.state_for_cwd(cwd) if cwd else limits.UNKNOWN))
         return out
     return [(cwd, winterm.dir_label(cwd) or cwd, state)

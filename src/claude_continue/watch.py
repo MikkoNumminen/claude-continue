@@ -453,18 +453,17 @@ def run(
                 # fire that failed near the estimate, polled forever while the
                 # sessions sat parked. Ask the sessions themselves.
                 snap = snapshot()
-                if snap is not None and snap.known and snap.ready:
-                    # those parked now, and those parked before that can't be read now
-                    # (they may still be parked)
+                if snap is not None and snap.known:
+                    # Those parked now, and those parked before that can't be read
+                    # now (they may still be parked); one read as not parked drops out.
                     last_parked = snap.ready_labels | (last_parked & snap.unknown_labels)
-                elif snap is not None and snap.known \
-                        and not (last_parked & snap.unknown_labels):
-                    # Nothing parked, and every session last seen parked was read as
-                    # not parked: a fresh start. One that can't be read now may still
-                    # be parked, and resetting then would hand it new attempts each
-                    # time it flickers; a session unreadable all along (a fresh, empty
-                    # one) must not keep the count from ever starting again.
-                    orphan_fires, orphan_told, last_parked = 0, False, frozenset()
+                    if not snap.ready and not last_parked:
+                        # Nothing parked, and every session seen parked has been read as not parked: a
+                        # fresh start. One that can't be read may still be parked, and
+                        # resetting then would hand it new attempts each time it
+                        # flickers; a session unreadable all along (a fresh, empty one)
+                        # never was parked, so it doesn't hold the count.
+                        orphan_fires, orphan_told = 0, False
                 if snap is not None and snap.ready and orphan_fires >= cfg.retry_cap \
                         and not orphan_told:
                     orphan_told = True
