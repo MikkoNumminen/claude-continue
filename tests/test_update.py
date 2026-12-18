@@ -455,6 +455,27 @@ class TestWindowsDirSwapScriptLive(unittest.TestCase):
         self.assertEqual(self._read(old, "_internal", "lib.dll"), "OLDDLL")
         self.assertFalse(os.path.exists(done))
 
+    def test_a_second_swap_of_the_same_install_does_nothing(self):
+        # Two app windows both updating: the second helper would clear the backup
+        # the first had just made. It finds the first one's lock and leaves.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install, new = self._make_trees(d)
+        lock = install + update._SWAP_LOCK_SUFFIX
+        os.mkdir(lock)  # the first helper is mid-swap
+        self._run_script(d, install, new)
+        self.assertEqual(self._read(install, "claude-continue.exe"), "OLD")
+        self.assertFalse(os.path.exists(install + ".old"))
+        self.assertTrue(os.path.isdir(lock))  # not its lock to remove
+
+    def test_a_swap_removes_its_own_lock(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install, new = self._make_trees(d)
+        self._run_script(d, install, new)
+        self.assertEqual(self._read(install, "claude-continue.exe"), "NEW-V2")
+        self.assertFalse(os.path.exists(install + update._SWAP_LOCK_SUFFIX))
+
     def test_rename_path_swaps_a_free_install(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, ignore_errors=True)
@@ -781,6 +802,21 @@ class TestUpdateMovesOnlyTheAppsOwnFolder(unittest.TestCase):
             with self.assertRaises(update.UpdateError) as caught:
                 update._apply_windows_dir(os.path.join(d, "none.zip"), d, True, "9.9.9")
         self.assertIn("tax-return.pdf", str(caught.exception))
+        popen.assert_not_called()
+
+    def test_apply_refuses_while_another_swap_is_under_way(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "app")
+        os.makedirs(os.path.join(install, "_internal"))
+        exe = os.path.join(install, "claude-continue.exe")
+        open(exe, "w").close()
+        os.mkdir(os.path.realpath(install) + update._SWAP_LOCK_SUFFIX)
+        with mock.patch("claude_continue.update.sys.executable", exe), \
+             mock.patch("claude_continue.update.subprocess.Popen") as popen:
+            with self.assertRaises(update.UpdateError) as caught:
+                update._apply_windows_dir(os.path.join(d, "none.zip"), d, True, "9.9.9")
+        self.assertIn("in progress", str(caught.exception))
         popen.assert_not_called()
 
     def test_apply_refuses_while_an_earlier_backup_is_kept(self):

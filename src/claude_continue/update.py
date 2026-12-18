@@ -630,6 +630,7 @@ def windows_dir_swap_script(install_dir: str, new_tree: str, relaunch: bool, *,
     in-place path against a held-open install dir (see the integration tests)."""
     old = install_dir + ".old"
     done = old + _OLD_DONE_SUFFIX
+    lock = install_dir + _SWAP_LOCK_SUFFIX
     exe = install_dir + "\\" + _WIN_EXE_NAME
     # beside the script, in its own private folder (see private_script_path)
     wait_file = "%~dp0cc-update-wait.txt"
@@ -657,6 +658,11 @@ def windows_dir_swap_script(install_dir: str, new_tree: str, relaunch: bool, *,
         "goto ccwait",
         ":ccswap",
         'del "%s" >NUL 2>&1' % wait_file,
+        # One swap of this install at a time: a second helper (two app windows both
+        # updating) would clear the backup the first had just made. mkdir is atomic;
+        # the folder is removed at :ccend by the helper that made it.
+        'mkdir "%s" >NUL 2>&1 || goto ccend' % lock,
+        "set _cclock=1",
         # A backup an earlier update kept (no completion marker) may be the only
         # intact copy: never clear it to make room (assert_no_unresolved_backup
         # refuses before this script is written; this covers a race with it).
@@ -744,6 +750,7 @@ def windows_dir_swap_script(install_dir: str, new_tree: str, relaunch: bool, *,
         # file and exit WITHOUT swapping or relaunching (the install is untouched).
         'del "%s" >NUL 2>&1' % wait_file,
         ":ccend",
+        'if defined _cclock rmdir "%s" >NUL 2>&1' % lock,
         'del "%~f0"',
     ]
     return "\r\n".join(lines) + "\r\n"
@@ -764,12 +771,22 @@ _PENDING_SUFFIX = ".cc-update-pending"
 # a later launch knows the backup is no longer the only intact copy.
 _OLD_DONE_SUFFIX = ".done"
 _OLD_TOLD_SUFFIX = ".told"  # the "kept the backup" warning was shown
+# <install>.swap: a folder a swap helper holds while it works (see the script).
+_SWAP_LOCK_SUFFIX = ".swap"
+_SWAP_LOCK_STALE_S = 3600
 
 
 def assert_no_unresolved_backup(install: str) -> None:
     """Refuse to update while a backup an earlier update kept is still there: the
     swap clears ``<install>.old`` to make room for the new backup, and one without
     a completion marker may be the only intact copy of the app."""
+    lock = install + _SWAP_LOCK_SUFFIX
+    try:
+        if time.time() - os.path.getmtime(lock) < _SWAP_LOCK_STALE_S:
+            raise UpdateError("another update of this app is in progress; try again "
+                              "in a minute")
+    except OSError:
+        pass  # no lock: nothing in progress
     old = install + ".old"
     if os.path.isdir(old) and not os.path.isfile(old + _OLD_DONE_SUFFIX):
         raise UpdateError(
@@ -872,6 +889,10 @@ def cleanup_stale_update() -> str | None:
         for note in (done, told):
             if os.path.isfile(note) and not os.path.isdir(old):
                 os.remove(note)
+        # a swap helper that was killed mid-swap leaves its lock folder (empty)
+        lock = install + _SWAP_LOCK_SUFFIX
+        if os.path.isdir(lock) and time.time() - os.path.getmtime(lock) > _SWAP_LOCK_STALE_S:
+            os.rmdir(lock)  # fails, and keeps it, if anything was put inside
     except OSError:
         pass  # still locked, or vanished — next launch tries again
     # pending stamp: a surviving stamp whose target version is newer than the one
@@ -896,7 +917,6 @@ def cleanup_stale_update() -> str | None:
     # older is a crashed/interrupted leftover).
     try:
         import glob
-        import time
         cutoff = time.time() - 3600
         for d in glob.glob(os.path.join(tempfile.gettempdir(), "cc-update-*")):
             try:
