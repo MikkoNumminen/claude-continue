@@ -707,6 +707,14 @@ class TestSubprocessStdinHardening(unittest.TestCase):
         self.assertEqual(self._captured_kwargs(lambda: winterm._run_window_titles(5)).get("stdin"),
                          subprocess.DEVNULL)
 
+    def test_window_titles_come_as_utf8_whatever_the_code_page(self):
+        # One title outside the console code page ("Müller…" under cp1252 vs cp850)
+        # raised UnicodeDecodeError, and the doctor then skipped the check silently.
+        kw = self._captured_kwargs(lambda: winterm._run_window_titles(5))
+        self.assertEqual((kw.get("encoding"), kw.get("errors")), ("utf-8", "replace"))
+        self.assertIn("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
+                      winterm.build_window_titles_script())
+
     def test_send_keystroke_redirects_stdin(self):
         self.assertEqual(
             self._captured_kwargs(lambda: winterm.send_keystroke("continue", window_title="WT")).get("stdin"),

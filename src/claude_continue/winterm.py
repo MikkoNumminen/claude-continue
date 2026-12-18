@@ -34,9 +34,9 @@ def _ps_quote(s: str) -> str:
     return s.replace("'", "''")
 
 
-# Compiled by build_script's Add-Type: finds the visible top-level windows whose title
-# AppActivate would take for the target (equal, starts with, ends with), and reads the
-# foreground window. One line of C#, inside a PowerShell single-quoted string.
+# Compiled by Add-Type in build_script and in the doctor's window lister: lists the
+# visible top-level windows, finds those whose title AppActivate would take for the
+# target (equal, starts with, ends with), and reads the foreground window. One line of C#, inside a PowerShell single-quoted string.
 _FG_HELPER = (
     "public delegate bool P(IntPtr h, IntPtr l); "
     "[DllImport(\"user32.dll\")] static extern bool EnumWindows(P f, IntPtr l); "
@@ -609,21 +609,22 @@ def dir_skipped(cwd: str, skip_dirs) -> bool:
 
 # --- Window-title listing (used by the doctor to vet the keystroke target) ---
 #
-# send_keystroke activates a window via WScript.Shell.AppActivate(title), which
-# only finds a window whose title EQUALS the string or BEGINS WITH it. If nothing
-# matches, the keystroke goes nowhere (or into the wrong window) — the #1 reason a
-# keystroke watch silently does nothing, because Windows Terminal's window title
-# is the active *tab's* title, not the literal "Windows Terminal". The doctor
-# enumerates open window titles so it can tell the user honestly whether their
-# --window-title will hit anything. We read Get-Process MainWindowTitle rather
-# than calling AppActivate to probe — listing doesn't steal focus.
+# send_keystroke types only when exactly one visible window's title equals, starts
+# with or ends with --window-title (see build_script). The doctor lists the same
+# windows with the same helper, so it can tell the user honestly whether a fire
+# would find none, one or several. Windows Terminal's title is the active tab's
+# title, so a bare "Windows Terminal" target often finds none, or several. Listing
+# activates nothing and steals no focus.
 
 def build_window_titles_script() -> str:
     """Every visible top-level window's title, one per line — the same windows the
     SendKeys script's ``Find`` looks through (it types only when exactly one
     matches), so the doctor counts what a fire will count. It used to list each
     process's main window only, which shows two Windows Terminal windows as one."""
-    return ("Add-Type -Namespace CC -Name Fg -MemberDefinition '%s'; "
+    # UTF-8 out, read as UTF-8 below: the console code page can't carry every title,
+    # and one undecodable title used to make the doctor skip the check silently.
+    return ("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+            "Add-Type -Namespace CC -Name Fg -MemberDefinition '%s'; "
             "[CC.Fg]::Titles() | ForEach-Object { $_ }" % _FG_HELPER)
 
 
@@ -671,6 +672,8 @@ def _run_window_titles(timeout: float) -> str:
             [_powershell_bin(), "-NoProfile", "-NonInteractive", "-Command", build_window_titles_script()],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             stdin=subprocess.DEVNULL,  # don't inherit the GUI's std handle (WinError 6 after a fire)
             **osenv.no_window_kwargs(),

@@ -879,8 +879,9 @@ def cleanup_stale_update() -> str | None:
                 shutil.rmtree(old, ignore_errors=True)
             elif not os.path.exists(told):
                 # Once: a backup left by an older build's swap (which wrote no marker)
-                # is kept for good, and saying so at every launch helps no one. The
-                # next swap clears this note along with the marker.
+                # is kept for good, and saying so at every launch helps no one. No
+                # update runs while it is kept (assert_no_unresolved_backup); this
+                # note goes once the user deletes or restores the folder.
                 warning = ("an update didn't finish cleanly; the previous version is kept "
                            "at %s — if this version misbehaves, copy that folder back; "
                            "otherwise you can delete it" % old)
