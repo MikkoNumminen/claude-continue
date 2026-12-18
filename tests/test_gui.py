@@ -1776,8 +1776,13 @@ class TestResetCommitState(unittest.TestCase):
             spring = datetime(2027, 3, 27, 18, 30, tzinfo=timezone.utc)   # 20:30 EET
             self.assertEqual(commit_typed(0, (8, 45), None, None, spring)[3], HINT_PAST_TIME)
             skip = datetime(2027, 3, 27, 13, 40, tzinfo=timezone.utc)     # 15:40 EET
-            self.assertEqual(commit_typed(0, (3, 30), None, None, skip)[2],
-                             datetime(2027, 3, 28, 1, 30, tzinfo=timezone.utc))
+            that_at = datetime(2027, 3, 28, 1, 30, tzinfo=timezone.utc)
+            self.assertEqual(commit_typed(0, (3, 30), None, None, skip)[2], that_at)
+            # the field repainted 04:30 for it, read back a minute later: the same
+            # pending time, not a newly typed 04:30 that "came" 11 h ago
+            self.assertEqual(commit_typed(0, (4, 30), (3, 30), that_at,
+                                          skip + timedelta(minutes=1)),
+                             (0, (4, 30), that_at, None, 0))
             autumn = datetime(2027, 10, 30, 18, 30, tzinfo=timezone.utc)  # 21:30 EEST
             self.assertIsNone(commit_typed(0, (9, 0), None, None, autumn)[3])
         finally:

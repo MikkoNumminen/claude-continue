@@ -1045,6 +1045,12 @@ def commit_typed(offset, clock, old_clock, old_at, now: datetime, in_force: int 
         if old_at <= now:
             return (0, None, None, HINT_PAST_TIME, 0)
         return (offset, clock, old_at, None, in_force)
+    if (old_at is not None and old_at > now
+            and typed_instant(clock, None, None, now) == old_at):
+        # Another reading of the same instant: 03:30 typed for a night the clocks
+        # skip it is kept for 04:30 and the field is repainted 04:30, which is read
+        # back here. The pending time, not a new one counted from its own reading.
+        return (offset, clock, old_at, None, in_force)
     if came_on_the_clock(clock[0], clock[1], now) < _TYPED_NEAREST:
         return (offset, old_clock, old_at, HINT_PAST_TIME, in_force)
     return (offset, clock, typed_instant(clock, old_clock, old_at, now), None, in_force)
@@ -2155,6 +2161,11 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # button doesn't reliably move focus off a ttk.Entry — so a user who edits the
         # time and clicks the button (without tabbing/Enter) would start on the OLD
         # value. Re-parsing here makes the latest typed time always take effect.
+        # A pending time that has just passed goes first, and the field is repainted
+        # as the tick would (with the cursor elsewhere): read back, its text was a
+        # newly typed past time, refused.
+        expire_typed_time()
+        render_reset_field()
         commit_reset_time()
         expire_typed_time()
         if override["bad"]:

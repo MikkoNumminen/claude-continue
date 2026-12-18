@@ -72,7 +72,9 @@ way; an empty label takes no space (`grid_remove`).
   hours" is counted on the clock to the reading typed (`came_on_the_clock`), so it
   holds the evening before the clocks change and for a time in a skipped hour. The
   window keeps the instant the time named and hands it to the loop; while the same
-  time stays pending a re-read keeps that instant. Once it passes, the time is used
+  time stays pending a re-read keeps that instant, as does a reading of the same
+  instant (03:30 typed for a night the clocks skip it is kept, and repainted, as
+  04:30). Once it passes, at a tick or at Start, the time is used
   up (`typed_time_fate`), with its correction and the one in force: with the cursor
   elsewhere it is dropped and the field is repainted (empty until an estimate
   arrives); with the cursor in the field the text stays and is refused as above;
