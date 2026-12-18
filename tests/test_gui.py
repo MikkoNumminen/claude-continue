@@ -37,6 +37,7 @@ from claude_continue.gui import (
     fire_view,
     how_it_works,
     primary_label,
+    field_anchor,
     UPDATE_RESTARTING,
     UPDATE_LINE_READY,
     UPDATE_LINE_WAITS,
@@ -1623,6 +1624,14 @@ class TestResetCommitState(unittest.TestCase):
         self.assertEqual(reset_commit_state(raw, "13:00", -3600, now=now), (-3600, None, None))
         # but the same time typed anew, over another correction, is refused
         self.assertEqual(reset_commit_state(raw, "13:00", 0, now=now)[2], HINT_PAST_TIME)
+
+    def test_only_an_action_that_settles_the_field_moves_what_is_in_force(self):
+        # A key commits a half-typed value, and alt-tab or a closing dialog moves the
+        # focus: neither may make that value the one later keys are measured from.
+        for action in ("key", "focus"):
+            self.assertEqual(field_anchor(action, -4 * 3600, 6 * 3600), 6 * 3600, action)
+        for action in ("return", "start", "estimate", "settled"):
+            self.assertEqual(field_anchor(action, -4 * 3600, 6 * 3600), -4 * 3600, action)
 
     def test_the_far_check_measures_from_the_correction_in_force_on_entry(self):
         # +6 h in force, "16:00" shown; deleting the "1" commits 6:00 (-4 h) as a key

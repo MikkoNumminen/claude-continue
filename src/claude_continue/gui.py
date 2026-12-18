@@ -933,6 +933,17 @@ def parse_reset_input(raw_reset, text: str):
     return (offset_from_clock(raw_reset, hh, mm), None)
 
 
+# What moves the correction a newly typed time is measured from ("in force"): an
+# action that settles the field, not a key (each key commits, so a half-typed value
+# would become it) nor focus coming and going (alt-tab, a dialog closing).
+_FIELD_SETTLED_BY = ("return", "start", "estimate", "settled")
+
+
+def field_anchor(action: str, offset: int, entered: int) -> int:
+    """The correction in force after ``action`` on the fire time field. Pure."""
+    return offset if action in _FIELD_SETTLED_BY else entered
+
+
 def reset_commit_state(raw_reset, text: str, current_offset: int, current_clock=None,
                        now: datetime | None = None, in_force: int | None = None):
     """Pure decision for committing the "Fire at" field: ``(offset, clock, error)``.
@@ -976,7 +987,8 @@ def reset_commit_state(raw_reset, text: str, current_offset: int, current_clock=
         offset = ahead
     if abs(offset) > _MAX_CORRECTION_S and offset != in_force:
         # (Only a newly typed time: a correction already in force — from the config,
-        # or a resumed watch — is the user's, and the shown time re-commits at Start.)
+        # or the last one settled — is the user's, and the shown time re-commits at
+        # Start.)
         # DECISION T12: a usage window is five hours long, so a time further than that
         # from its estimate is a typo (07:00 for 17:00), not a correction — and it
         # would be kept for every later window.
@@ -1324,8 +1336,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     # which mode the running watch is in, so the right button shows "Stop"; "offset"
     # is the correction the running worker was started with — the countdown reads this
     # snapshot (not the live field), so a mid-watch edit can't make the label lie.
-    watch_mode: dict[str, Any] = {"quota": False, "offset": 0, "clock": None,
-                                  "require_limit": True}
+    watch_mode: dict[str, Any] = {"quota": False, "offset": 0, "clock": None}
     # user override of the fire time: a signed second correction to ccusage's reset
     # estimate (the "Fire at" field). Seeded from config (rounded to whole minutes —
     # the field is minute-granular) so a CLI/env value pre-fills it; a junk config
@@ -1856,6 +1867,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             render_reset_field()
 
     def use_estimate():
+        override["entered"] = field_anchor("estimate", 0, override["entered"])
         override["offset"] = 0
         override["clock"] = None
         override["bad"] = False
@@ -1871,18 +1883,13 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     def commit_on_return(_e):
         commit_reset_time()
         if not override["bad"]:
+            override["entered"] = field_anchor("return", override["offset"],
+                                               override["entered"])
             root.focus_set()  # leave the field so render repaints the canonical hint
         return "break"        # don't ring the bell / insert a newline
 
     reset_entry.bind("<Return>", commit_on_return)
     reset_entry.bind("<FocusOut>", commit_reset_time)
-
-    def remember_in_force(_e=None):
-        # The correction in force as the field is entered: a commit on every key
-        # mustn't make a half-typed value the one later keys are measured from.
-        override["entered"] = override["offset"]
-
-    reset_entry.bind("<FocusIn>", remember_in_force, add="+")
     # Checked as it is typed: the error, the countdown and the button's time follow
     # the field, not the last time it was left.
     reset_entry.bind("<KeyRelease>", commit_reset_time)
@@ -1931,8 +1938,9 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         settled = controller.take_settled_offset()
         if settled is not None:
             # The loop turned a typed time into a correction: show it, and keep it for
-            # the next start and an update's note, as the loop does.
+            # the next start, as the loop does.
             override["offset"], override["clock"] = settled, None
+            override["entered"] = field_anchor("settled", settled, override["entered"])
             watch_mode["offset"], watch_mode["clock"] = settled, None
         status.config(text=status_text(watching=watching, stopping=stopping,
                                        error=bool(controller.error)))
@@ -2024,10 +2032,10 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         watch_mode["quota"] = quota
         watch_mode["offset"] = override["offset"]  # snapshot the offset the worker runs with
         watch_mode["clock"] = override["clock"]
-        watch_mode["require_limit"] = cfg.require_limit  # what this run sends under
         layout["told"], layout["warned"] = None, False  # the same failure twice is news
         # A time typed with no estimate yet: the loop measures it against the first
         # window it sees (watch.run's fire_clock).
+        override["entered"] = field_anchor("start", override["offset"], override["entered"])
         controller.start(cfg, fire_clock=override["clock"])
         render_limit_mode()  # lock the switch now: a toggle after Start wouldn't apply
         render_reset_field()  # lock the field NOW, not on the next refresh tick (~1s later)
