@@ -916,6 +916,12 @@ class TestAFireTimeTypedBeforeAnyWindow(unittest.TestCase):
                    for c in logger.info.call_args_list]
         self.assertIn(25 * 60, settled)
 
+def _raise_if(fail):
+    if fail:
+        raise RuntimeError("the console refused")
+    return True
+
+
 class TestATypedTimeWithSessionsParked(unittest.TestCase):
     """A time typed before any window, with the sessions parked: it holds them until
     then, and only once. (Its own class, beside the parked-session tests above, so
@@ -986,7 +992,7 @@ class TestATypedTimeWithSessionsParked(unittest.TestCase):
         warned = " ".join(str(c.args[0]) for c in logger.warning.call_args_list)
         self.assertNotIn("more than 5 h", warned)
 
-    def _typed_then_window(self, *, reset_offset=0, stop_at):
+    def _typed_then_window(self, *, reset_offset=0, stop_at, sends=("s",), fail=False):
         # 08:00 typed at 06:00, sessions parked, a window (reset 12:00) once they are
         # continued. Returns the fires and the settled corrections reported.
         at = (utc(2026, 6, 14, 8)).astimezone()
@@ -1001,10 +1007,13 @@ class TestATypedTimeWithSessionsParked(unittest.TestCase):
             watch.run(cfg(keystroke_all=True, require_limit=True, buffer=0,
                           reset_offset=reset_offset), logger=logger,
                       clock=fc.now, sleep=fc.sleep, get_block=get_block,
-                      perform=lambda c, dry_run=False: fired.append(fc.now()) or ["s"],
-                      snapshot=lambda: action_mod.Snapshot(known=True,
-                                                           ready=1 if fc.now() < utc(2026, 6, 14, 8, 30)
-                                                           or fc.now() >= utc(2026, 6, 14, 12) else 0),
+                      perform=lambda c, dry_run=False: (fired.append(fc.now()), _raise_if(fail))
+                      and list(sends),
+                      # parked until 08:30 (the typed time continues it), and again at
+                      # 12:00 until that window's continue
+                      snapshot=lambda: action_mod.Snapshot(
+                          known=True, ready=1 if fc.now() < utc(2026, 6, 14, 8, 30)
+                          or (fc.now() >= utc(2026, 6, 14, 12) and len(fired) < 2) else 0),
                       stop=lambda: fc.now() >= stop_at, use_lock=False,
                       fire_clock=(at.hour, at.minute))
         settled = [c.kwargs["extra"]["cc_settled_offset"] for c in logger.info.call_args_list
@@ -1016,10 +1025,15 @@ class TestATypedTimeWithSessionsParked(unittest.TestCase):
         # would fire at 08:00 again, hours early.
         fired, settled = self._typed_then_window(reset_offset=-4 * 3600,
                                                  stop_at=utc(2026, 6, 14, 12, 10))
-        self.assertEqual(fired[0], utc(2026, 6, 14, 8))
-        self.assertIn(utc(2026, 6, 14, 12), fired)
-        self.assertTrue(all(f == utc(2026, 6, 14, 8) or f >= utc(2026, 6, 14, 12)
-                            for f in fired), fired)
+        self.assertEqual(fired, [utc(2026, 6, 14, 8), utc(2026, 6, 14, 12)])
+        self.assertEqual(settled, [0])
+
+    def test_a_typed_time_is_used_once_reached_whatever_the_send_does(self):
+        # Sent to nobody, or failed: kept, the typed 08:00 was read as 08:00 tomorrow —
+        # a retry held a day, or the next morning's window corrected to it.
+        for kw in (dict(sends=()), dict(fail=True)):
+            fired, settled = self._typed_then_window(stop_at=utc(2026, 6, 14, 8, 1), **kw)
+            self.assertEqual((fired[:1], settled), ([utc(2026, 6, 14, 8)], [0]), kw)
 
     def test_a_stop_before_the_typed_time_keeps_it(self):
         # Stopped at 07:00: the typed 08:00 hasn't been used, so it isn't reported as

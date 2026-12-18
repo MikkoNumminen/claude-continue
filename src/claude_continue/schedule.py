@@ -86,6 +86,19 @@ def fixed_target(
     raise ValueError("fixed_target requires either `at` or `every_hours`")
 
 
+def _local_instants(naive: datetime) -> list:
+    """The instants a local wall time names: two in the hour the clocks go back, one
+    otherwise. In the hour skipped going forward, only the one ``astimezone`` has
+    always given (``fold=1`` there maps to an instant before it, which would move a
+    typed time earlier than asked)."""
+    first = naive.replace(fold=0).astimezone()
+    second = naive.replace(fold=1).astimezone()
+    if second != first and second.replace(tzinfo=None) == naive \
+            and first.replace(tzinfo=None) == naive:
+        return [first, second]
+    return [first]
+
+
 def offset_from_clock(raw_reset, hh: int, mm: int) -> int:
     """Seconds to add to the ccusage estimate ``raw_reset`` (tz-aware UTC) so firing
     lands on the local wall-clock time HH:MM the user typed in the "Fire at" field.
@@ -104,8 +117,7 @@ def offset_from_clock(raw_reset, hh: int, mm: int) -> int:
     naive = raw_reset.astimezone().replace(hour=hh, minute=mm, second=0, microsecond=0, tzinfo=None)
     # Both folds: in the hour the clocks go back, HH:MM names two instants (as in
     # settle_typed_time, so a time settled there re-reads as the same one).
-    candidates = [(naive + timedelta(days=d)).replace(fold=f).astimezone()
-                  for d in (-1, 0, 1) for f in (0, 1)]
+    candidates = [c for d in (-1, 0, 1) for c in _local_instants(naive + timedelta(days=d))]
     best = min(candidates, key=lambda c: abs((c - raw_reset).total_seconds()))
     return int(round((best - raw_reset).total_seconds()))
 
@@ -134,8 +146,7 @@ def settle_typed_time(raw_reset, hh: int, mm: int, now: datetime) -> int | None:
     naive = local.replace(hour=hh, minute=mm, second=0, microsecond=0, tzinfo=None)
     # Both folds: on the night the clocks go back, HH:MM names two instants, and the
     # second may still be ahead when the first is gone.
-    ahead = [c for c in ((naive + timedelta(days=d)).replace(fold=f).astimezone()
-                         for d in (-1, 0, 1, 2) for f in (0, 1))
+    ahead = [c for d in (-1, 0, 1, 2) for c in _local_instants(naive + timedelta(days=d))
              if c > now]
     if not ahead:
         return None

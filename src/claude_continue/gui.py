@@ -974,7 +974,8 @@ def reset_commit_state(raw_reset, text: str, current_offset: int, current_clock=
     offset = offset_from_clock(raw_reset, hh, mm)
     if in_force is None:
         in_force = current_offset
-    # (Not for the correction in force when the field was entered: the shown time is
+    # (Not for the correction in force — the one last settled by Return, Start, Use
+    # estimate or a typed time settling (field_anchor): the shown time is
     # re-committed at every Start, and a kept correction whose time has come is the
     # user's — it fires now, as it always did.)
     if now is not None and offset != in_force and raw_reset + timedelta(seconds=offset) <= now:
@@ -994,6 +995,17 @@ def reset_commit_state(raw_reset, text: str, current_offset: int, current_clock=
         # would be kept for every later window.
         return (current_offset, current_clock, HINT_FAR_TIME)
     return (offset, None, None)
+
+
+def settle_field(raw_reset, offset: int, clock, entered: int,
+                 now: datetime | None = None):
+    """:func:`settle_clock`, and the correction in force with it: a pending time
+    settled into a correction is the one a newly typed time is measured from (left
+    behind, the old one would let a past time through as "already in force"). Pure."""
+    new_offset, new_clock = settle_clock(raw_reset, offset, clock, now)
+    if clock is not None and new_clock is None:
+        entered = field_anchor("settled", new_offset, entered)
+    return new_offset, new_clock, entered
 
 
 def settle_clock(raw_reset, offset: int, clock, now: datetime | None = None):
@@ -1818,8 +1830,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         watching = controller.is_watching() or controller.is_stopping()
         if not watching:
             # An estimate has arrived for a time typed before it: measure it now.
-            override["offset"], override["clock"] = settle_clock(
-                poll["reset_at"], override["offset"], override["clock"])
+            override["offset"], override["clock"], override["entered"] = settle_field(
+                poll["reset_at"], override["offset"], override["clock"], override["entered"])
         entry_text, left, hint_text = fire_view(
             poll["reset_at"], watch_mode["offset"] if watching else override["offset"],
             watching=watching, quota=watch_mode["quota"],

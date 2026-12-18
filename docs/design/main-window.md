@@ -61,8 +61,10 @@ way; an empty label takes no space (`grid_remove`).
   settled on, and the window keeps that.
   A newly typed time already past is refused ("That time has passed"); a
   correction already in force is not, as the shown time is re-committed at Start.
+  "In force" is the correction last settled by Return, Start, "Use estimate" or a
+  typed time settling (`field_anchor`); a key or the focus moving doesn't change it.
   *(Decision T12:)* a newly typed time more than five hours from the estimate is
-  refused, measured from the correction in force when the field was entered.
+  refused, measured from the correction in force.
 - **Contrast** at least 4.5:1 for every text colour on the background it is drawn on,
   hover states included (`test_every_text_colour_clears_aa_where_it_is_drawn`).
   Disabled controls are exempt, as in WCAG.

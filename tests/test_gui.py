@@ -37,6 +37,7 @@ from claude_continue.gui import (
     fire_view,
     how_it_works,
     primary_label,
+    settle_field,
     can_start_watch,
     NOTE_UPDATING,
     field_anchor,
@@ -1508,6 +1509,27 @@ class TestSettleClock(unittest.TestCase):
                          (42 * 60, None))
 
     @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset to pin the timezone")
+    def test_a_time_in_the_skipped_hour_is_not_moved_earlier(self):
+        # Helsinki skips 03:00-04:00 on 2027-03-28. Against a 02:50 EET estimate,
+        # "03:30" was +40 min (04:30 EEST); a fold=1 candidate made it 02:30, -20 min,
+        # before the estimate.
+        from claude_continue import schedule
+        old_tz = os.environ.get("TZ")
+        os.environ["TZ"] = "Europe/Helsinki"
+        time.tzset()
+        try:
+            raw = datetime(2027, 3, 28, 0, 50, tzinfo=timezone.utc)   # 02:50 EET
+            self.assertEqual(schedule.offset_from_clock(raw, 3, 30), 40 * 60)
+            self.assertEqual(schedule.settle_typed_time(raw, 3, 30, raw - timedelta(hours=1)),
+                             40 * 60)
+        finally:
+            if old_tz is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = old_tz
+            time.tzset()
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset to pin the timezone")
     def test_the_second_pass_through_a_repeated_hour_is_still_ahead(self):
         # New York falls back 02:00 -> 01:00 on 2026-11-01. At 01:10 EST (the second
         # pass), 01:30 EST is still ahead though 01:30 EDT has gone.
@@ -1640,6 +1662,19 @@ class TestResetCommitState(unittest.TestCase):
             self.assertEqual(field_anchor(action, -4 * 3600, 6 * 3600), 6 * 3600, action)
         for action in ("return", "start", "estimate", "settled"):
             self.assertEqual(field_anchor(action, -4 * 3600, 6 * 3600), -4 * 3600, action)
+
+    def test_a_time_the_window_settles_becomes_the_one_in_force(self):
+        # -4 h in force, 16:00 typed before usage was read; at 14:00 a 17:00 estimate
+        # settles it to -1 h. 13:00 typed then is past; measured from the old -4 h,
+        # it passed as "already in force" and Start sent at once.
+        raw = _local_raw(17, 0)
+        now = raw - timedelta(hours=3)
+        offset, clock, entered = settle_field(raw, -4 * 3600, (16, 0), -4 * 3600, now)
+        self.assertEqual((offset, clock, entered), (-3600, None, -3600))
+        self.assertEqual(reset_commit_state(raw, "13:00", offset, now=now, in_force=entered)[2],
+                         HINT_PAST_TIME)
+        # with nothing pending, the reference stays where it was
+        self.assertEqual(settle_field(raw, -3600, None, 600, now)[2], 600)
 
     def test_the_far_check_measures_from_the_correction_in_force_on_entry(self):
         # +6 h in force, "16:00" shown; deleting the "1" commits 6:00 (-4 h) as a key
