@@ -12,6 +12,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 from pathlib import Path
 
@@ -154,94 +155,122 @@ def _stage_wrapper(launch_argv, watch_flags) -> str:
 
 def install(launch_argv, watch_flags, cfg) -> str:
     # The task is created last, after the new wrapper is in place, and a failure at
-    # any step puts back what was there: the old wrapper (moved aside under a name
-    # of its own, never read or rewritten) or none. So a failed install never leaves
-    # a task it made without its wrapper (one uninstall can't see: the wrapper marks
-    # a task that may be there), nor changes what an old task runs, nor deletes a
-    # task. Only when /create itself failed on a first install is the new wrapper
-    # kept, unless a listing that ran shows no task: a /create that timed out or was
-    # interrupted may have made one.
-    staged = _stage_wrapper(launch_argv, watch_flags)
+    # a step puts back what was there: the old wrapper (moved aside under a name of
+    # its own, never read or rewritten) or none. So a failed install doesn't change
+    # what an old task runs, leave a task it made without its wrapper (one uninstall
+    # can't see: the wrapper marks a task that may be there), or delete a task. A
+    # first install whose /create failed for certain drops its wrapper when a
+    # listing that ran shows no task; one whose /create timed out or was cut off
+    # keeps it (the task may have been made). Nothing that may hold the previous
+    # wrapper is deleted on a failure: an interrupt during the clean-up leaves files
+    # behind, never loses one.
+    try:
+        staged = _stage_wrapper(launch_argv, watch_flags)
+    except OSError as e:
+        raise RuntimeError("couldn't write the wrapper (%s); nothing was changed" % e) from e
     path = wrapper_path()
     wrapper = str(path)
     tr = tr_value(wrapper, wsl=osenv.is_wsl(), distro=os.environ.get("WSL_DISTRO_NAME", ""))
-    aside = None    # the name the old wrapper is moved to, once reserved
-    moving = False  # the old wrapper's move was begun
-    placing = False  # the new one's was begun
-    asked = False   # /create ran (it may have made a task, even when it failed)
+    aside = reserved = None  # the old wrapper's name aside, and that name's empty file
+    moving = placing = False  # the move aside, and the new one's, were begun
+    step = "moving the old wrapper aside"
+    rc = None  # /create's exit, once it returned
     try:
         if os.path.lexists(wrapper):
             fd, aside = tempfile.mkstemp(prefix=path.stem + "-", suffix=".old",
                                          dir=str(path.parent))
-            os.close(fd)
+            try:
+                reserved = os.fstat(fd)
+            finally:
+                os.close(fd)
             moving = True  # set before: an interrupt as the move returns is seen
             os.replace(wrapper, aside)
+        step = "putting the new wrapper in place"
         placing = True
         os.replace(staged, wrapper)
-        asked = True
+        step = "creating the task"
         proc = _run([
             _schtasks(), "/create", "/tn", TASK_NAME, "/tr", tr,
             "/sc", "onlogon", "/rl", "highest", "/f",
         ])
-        if proc.returncode != 0:
+        rc = proc.returncode
+        if rc != 0:
             raise RuntimeError(
                 "schtasks /create failed (%d): %s"
-                % (proc.returncode, (proc.stderr or proc.stdout or "").strip()))
+                % (rc, (proc.stderr or proc.stdout or "").strip()))
     except BaseException as e:
-        # What happened is read from the files, not from flags set after each step
-        # (an interrupt can land between a move and its flag): the new wrapper is in
-        # place once its staged file is gone, and the old one was moved once the
-        # wrapper is gone or the new one is in its place.
-        placed = placing and not os.path.lexists(staged)
-        moved = moving and (placed or not os.path.lexists(wrapper))
-        first = placed and not moved  # no wrapper was there before this install
-        left = _put_back(wrapper, aside, moved, drop_new=first and not asked)
-        if left and moved:
-            aside = None  # the previous wrapper is there: kept, and said where
-        if first and asked:
-            _drop_if_no_task(wrapper)
-        if left:
-            raise RuntimeError("%s; %s" % (e, left)) from e
-        if isinstance(e, OSError):
-            raise RuntimeError("couldn't put the wrapper %s in place (%s); nothing "
-                               "was changed" % (wrapper, e)) from e
-        raise
-    finally:
-        for name in (staged, aside):  # ours: made by this call, never anything else
-            if name and os.path.lexists(name):
-                try:
-                    os.unlink(name)
-                except OSError:
-                    pass
+        left = _undo(wrapper, staged, aside, reserved, moving, placing,
+                     asked=step == "creating the task", rc=rc)
+        if not isinstance(e, Exception):  # an interrupt stays one: what is left is said
+            if left:
+                sys.stderr.write("claude-continue: install stopped; %s\n" % left)
+            raise
+        if isinstance(e, RuntimeError) and not left:
+            raise
+        why = str(e) if isinstance(e, RuntimeError) else "%s failed (%s)" % (step, e)
+        raise RuntimeError("%s; %s" % (why, left or "nothing was changed")) from e
+    if aside and os.path.lexists(aside):
+        try:
+            os.unlink(aside)  # the previous wrapper, replaced by one whose task exists
+        except OSError:
+            pass
     return tr
 
 
-def _put_back(wrapper, aside, moved, drop_new) -> str:
-    """After a failed install: the old wrapper back where it was, or the new one
-    gone (``drop_new``). Empty when done, else what is left where."""
-    try:
-        if moved:
-            os.replace(aside, wrapper)
-        elif drop_new:
-            os.unlink(wrapper)
-    except OSError as e:
-        if moved:
-            return ("the previous wrapper couldn't be put back (%s): it is at %s; "
-                    "move it to %s" % (e, aside, wrapper))
-        return "the new wrapper %s couldn't be removed (%s)" % (wrapper, e)
+def _undo(wrapper, staged, aside, reserved, moving, placing, *, asked, rc) -> str:
+    """Put back what a failed install changed. What happened is read from the files,
+    not from flags set after each step (an interrupt can land between a move and its
+    flag): the new wrapper is in place once its staged file is gone, and the old one
+    was moved once the wrapper is gone or the new one is in its place. Empty when
+    all is as it was, else what is left where."""
+    placed = placing and not os.path.lexists(staged)
+    moved = moving and (placed or not os.path.lexists(wrapper))
+    if moved:
+        try:
+            os.replace(aside, wrapper)  # the old one back, over the new one if placed
+        except OSError as e:
+            if placed:
+                return ("the previous wrapper couldn't be put back (%s): it is at %s, "
+                        "and the task runs the new one; move it to %s"
+                        % (e, aside, wrapper))
+            return ("neither wrapper could be put in place (%s): the previous one is "
+                    "at %s and the new one at %s; move one of them to %s"
+                    % (e, aside, staged, wrapper))
+    elif aside and reserved and _same_file(aside, reserved):
+        _unlink_quietly(aside)  # the empty name reserved, never used
+    if placed and not moved:
+        # a first install: none was there. Dropped unless a task may have been made:
+        # kept after a /create that timed out (124) or was cut off (no exit), and
+        # after one that failed for certain while a listing shows the task
+        if not asked:
+            _unlink_quietly(wrapper)
+        elif rc is not None and rc != 124:
+            _drop_if_no_task(wrapper)
+    _unlink_quietly(staged)
     return ""
 
 
-def _drop_if_no_task(wrapper) -> None:
-    """A first install whose /create failed: its wrapper goes only when a listing
-    that ran shows no task (one that timed out or was interrupted may have made
-    one, and the wrapper marks it for uninstall)."""
-    listing = _run([_schtasks(), "/query", "/fo", "csv", "/nh"])
-    if listing.returncode == 0 and not _listed(listing.stdout):
+def _same_file(name, st) -> bool:
+    try:
+        return os.path.samestat(os.lstat(name), st)
+    except OSError:
+        return False
+
+
+def _unlink_quietly(name) -> None:
+    if name and os.path.lexists(name):
         try:
-            os.unlink(wrapper)
+            os.unlink(name)
         except OSError:
             pass
+
+
+def _drop_if_no_task(wrapper) -> None:
+    """A first install whose /create failed for certain: its wrapper goes only when
+    a listing that ran shows no task."""
+    listing = _run([_schtasks(), "/query", "/fo", "csv", "/nh"])
+    if listing.returncode == 0 and not _listed(listing.stdout):
+        _unlink_quietly(wrapper)
 
 
 def _listed(csv_text: str) -> bool:

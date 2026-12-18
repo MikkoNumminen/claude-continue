@@ -314,6 +314,63 @@ class TestInstall(unittest.TestCase):
         self.assertEqual(self._read(), "old wrapper")
         self.assertEqual(self._files(), ["run.cmd"])
 
+    def test_a_first_install_keeps_its_wrapper_when_the_listing_shows_the_task(self):
+        err, run = self._install(_cp(1, err="denied"),
+                                 _cp(0, '"\\claude-continue","N/A","Ready"\n'))
+        self.assertIsInstance(err, RuntimeError)
+        self.assertEqual(self._files(), ["run.cmd"])
+
+    def test_a_first_install_cut_off_in_create_keeps_its_wrapper(self):
+        # the task may have been made: no listing proves otherwise this soon
+        with mock.patch("claude_continue.tasksched._run", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):  # an interrupt stays one
+                tasksched.install(["cc"], [], None)
+        self.assertEqual(self._files(), ["run.cmd"])
+
+    def test_an_interrupt_while_putting_back_never_loses_the_previous_wrapper(self):
+        # the clean-up deleted the copy aside whatever had happened to it
+        self._old_wrapper()
+        real = os.replace
+
+        def replace(src, dst):
+            if str(src).endswith(".old"):
+                raise KeyboardInterrupt  # a second ^C
+            return real(src, dst)
+
+        with mock.patch("claude_continue.tasksched.os.replace", side_effect=replace), \
+             mock.patch("claude_continue.tasksched._run", return_value=_cp(1, err="x")):
+            with self.assertRaises(KeyboardInterrupt):
+                tasksched.install(["cc"], [], None)
+        kept = [f for f in self._files() if f.endswith(".old")]
+        self.assertEqual(len(kept), 1)
+        with open(os.path.join(os.path.dirname(self.path), kept[0])) as f:
+            self.assertEqual(f.read(), "old wrapper")
+
+    def test_when_neither_wrapper_can_be_put_in_place_both_are_kept_and_named(self):
+        self._old_wrapper()
+        real = os.replace
+
+        def replace(src, dst):
+            if str(dst) == self.path:
+                raise PermissionError("in use")
+            return real(src, dst)
+
+        with mock.patch("claude_continue.tasksched.os.replace", side_effect=replace):
+            err, run = self._install(_cp(0))
+        run.assert_not_called()
+        self.assertIn("putting the new wrapper in place failed", str(err))
+        self.assertIn("neither wrapper", str(err))
+        files = self._files()
+        self.assertEqual(len([f for f in files if f.endswith(".old")]), 1)
+        self.assertEqual(len([f for f in files if f.endswith(".tmp")]), 1)
+
+    def test_a_wrapper_that_cant_be_written_is_said(self):
+        with mock.patch("claude_continue.tasksched._stage_wrapper",
+                        side_effect=PermissionError("read-only")):
+            err, run = self._install(_cp(0))
+        self.assertIn("couldn't write the wrapper", str(err))
+        run.assert_not_called()
+
     def test_an_interrupt_puts_back_the_previous_wrapper(self):
         self._old_wrapper()
         with mock.patch("claude_continue.tasksched._run", side_effect=KeyboardInterrupt):
