@@ -454,10 +454,13 @@ class TestWindowTitles(unittest.TestCase):
         self.assertEqual(count("Terminal", ["Windows Terminal"]), 1)
         self.assertEqual(count("Term", ["Windows Terminal"]), 0)
 
-    def test_an_empty_target_matches_every_window(self):
-        # as C#'s StartsWith(""): the script then finds several and types nothing,
-        # so the doctor must say several, not none
-        self.assertEqual(winterm.count_matching_windows("", ["a", "b"]), 2)
+    def test_an_empty_target_is_refused_before_any_search(self):
+        # C#'s StartsWith("") is true for every title: with one window open it would
+        # be "the one match". The script refuses it first; the doctor counts none.
+        script = winterm.build_script("continue", "")
+        self.assertLess(script.index("if ($want.Length -eq 0)"),
+                        script.index("[CC.Fg]::Find($want)"))
+        self.assertEqual(winterm.count_matching_windows("", ["Notepad"]), 0)
 
     def test_match_real_wt_tab_title_fails(self):
         # the exact bug: Windows Terminal's window title is the active TAB's name,

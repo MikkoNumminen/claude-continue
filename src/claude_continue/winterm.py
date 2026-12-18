@@ -84,6 +84,8 @@ def build_script(text: str, window_title: str) -> str:
         "$ErrorActionPreference='Stop'; "
         "Add-Type -Namespace CC -Name Fg -MemberDefinition '%s'; "
         "$want = '%s'; "
+        # an empty title "starts" every title: never let it pick one
+        "if ($want.Length -eq 0) { [Console]::Error.WriteLine('no window title; typed nothing'); exit 3 }; "
         "$hits = @([CC.Fg]::Find($want)); "
         "if ($hits.Count -eq 0) { [Console]::Error.WriteLine('window not found: ' + $want); exit 3 }; "
         "if ($hits.Count -gt 1) { [Console]::Error.WriteLine([string]$hits.Count + "
@@ -645,8 +647,9 @@ def count_matching_windows(target: str, titles) -> int:
     """How many of ``titles`` the SendKeys script's ``Match`` takes for ``target``:
     equal, starting with or ending with it, ignoring case, nothing trimmed. The
     script types only when this is exactly one."""
-    # As the script's Match: an empty target starts every title, so it matches them
-    # all (and the script then refuses to choose).
+    # The script refuses an empty target outright (it would "start" every title).
+    if not target:
+        return 0
     want = _ordinal_upper(target)
     return sum(1 for title in titles if title and (
         _ordinal_upper(title).startswith(want) or _ordinal_upper(title).endswith(want)))

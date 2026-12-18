@@ -165,6 +165,9 @@ def _check_action(cfg: Config, *, which, exists, preview, window_titles=None) ->
         elif cfg.keystroke:
             if not (which("powershell.exe") or which("powershell") or which("pwsh")):
                 return Check("action", FAIL, "--keystroke needs PowerShell, not found on PATH")
+            if not cfg.window_title:
+                return Check("action", FAIL, "--window-title is empty, so SendKeys types "
+                             "nowhere. Set it to the start or end of your terminal's title")
             # Honest probe: SendKeys types only when exactly one visible window's
             # title equals, starts with or ends with window_title, and the dry-run
             # preview below never looks — so without this the doctor green-lights a
