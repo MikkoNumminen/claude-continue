@@ -18,7 +18,8 @@ DEFAULT_PIDFILE = Path.home() / ".local" / "state" / "claude-continue" / "watch.
 # How long a pidfile may sit empty before it counts as stale. The winner of the
 # O_EXCL race writes its pid right after creating the file; a reader landing in
 # between used to read "" as stale, delete the winner's lock and take its own, and
-# then two watches fired.
+# then two watches fired. A file dated in the future (the clock went back) isn't
+# "fresh": waiting for the clock to pass it could take hours.
 _EMPTY_GRACE_S = 5.0
 
 
@@ -151,7 +152,7 @@ class PidLock:
                 except FileNotFoundError:
                     continue  # vanished in between: try the create again
                 pid, start = _parse(text)
-                if pid is None and not text.strip() and age < _EMPTY_GRACE_S:
+                if pid is None and not text.strip() and 0 <= age < _EMPTY_GRACE_S:
                     self._nap(0.1)  # another process is between create and write
                     continue
                 if pid is not None and self._holder(pid, start):

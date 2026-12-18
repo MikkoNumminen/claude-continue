@@ -73,6 +73,15 @@ class TestPidLock(unittest.TestCase):
         PidLock(self.path, nap=lambda s: self.fail("waited on a long-dead empty file")).acquire()
         self.assertEqual(self.path.read_text().split()[0], str(os.getpid()))
 
+    def test_an_empty_pidfile_dated_in_the_future_is_stale(self):
+        # The clock went back after a crash between create and write: waiting for it
+        # to pass the file's date could take hours, with the GUI saying "watching".
+        self.path.write_text("")
+        future = self.path.stat().st_mtime + 3600
+        os.utime(self.path, (future, future))
+        PidLock(self.path, nap=lambda s: self.fail("waited on a future-dated file")).acquire()
+        self.assertEqual(self.path.read_text().split()[0], str(os.getpid()))
+
     def test_a_reused_pid_does_not_hold_the_lock(self):
         # The holder was killed without releasing; Windows later gave its pid to an
         # unrelated process. The recorded start time no longer matches.
