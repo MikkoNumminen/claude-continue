@@ -171,22 +171,26 @@ instead.
   passed ("Continue in a moment"). On native Windows (not WSL), in its default
   mode of looking at every running Claude session, with the limit gate on, when
   your usage can't show a window and the sessions themselves report their reset,
-  it continues the ones that hit the limit at the time shown. A time
+  it continues the ones that hit the limit (as the gate below judges them) at the
+  time shown. A time
   you typed is never continued before, even when the next window is far from it
   (unless your settings, the config file or a `CLAUDE_CONTINUE_` environment
   variable, give a negative `buffer` or a fixed schedule with `at` or `every_hours`,
   which the loop follows instead). On
   macOS that broadcasts `continue` to iTerm2; on **Windows** the GUI works
   zero-config too — it writes `continue` into each running Claude session's
-  console (only those that hit the limit while the gate is on); on **WSL** it
+  console (with the gate on, those it judges to have hit the limit); on **WSL** it
   defaults to keystroke mode and types `continue` into your terminal window
   (`--window-title`, default "Windows Terminal"). The CLI keeps keystroke opt-in.
   While watching, the same place shows **Watching · continues at 19:42** and
   **Stop watching**.
 - **Only continue sessions that hit the limit** — the limit gate (`require_limit`).
-  It's the one setting the GUI saves: toggling it writes `require_limit` to
-  `config.json`, so the choice survives a restart (and the CLI and agent, which read
-  the same file, follow it unless a flag or env var overrides it).
+  On Windows it judges each session by the newest transcript in its working
+  folder, so two sessions open in the same folder are judged together: one that
+  has finished can be continued along with one that hit the limit. It's the one
+  setting the GUI saves: toggling it writes `require_limit` to `config.json`, so the
+  choice survives a restart (and the CLI and agent, which read the same file,
+  follow it unless a flag or env var overrides it).
 - **Keep a usage window open** — start watching in *quota mode*: open a fresh 5-hour
   window **headlessly, without touching any terminal** (a tiny `claude -p`), right
   away if you have none and again at each reset — so windows stay back-to-back even
