@@ -636,6 +636,9 @@ def windows_dir_swap_script(install_dir: str, new_tree: str, relaunch: bool, *,
     wait_file = "%~dp0cc-update-wait.txt"
     lines = [
         "@echo off",
+        # Ours only if THIS helper made the lock below. The app it relaunches inherits
+        # this environment, and so would the next update's helper: start clean.
+        'set "_cclock="',
         # NEVER hold the install dir as our CWD: Windows refuses to rename/delete a
         # directory that is any live process's current directory, and this helper
         # inherits the (double-clicked) app's CWD = the install dir. Move to %TEMP%
@@ -660,9 +663,11 @@ def windows_dir_swap_script(install_dir: str, new_tree: str, relaunch: bool, *,
         'del "%s" >NUL 2>&1' % wait_file,
         # One swap of this install at a time: a second helper (two app windows both
         # updating) would clear the backup the first had just made. mkdir is atomic;
-        # the folder is removed at :ccend by the helper that made it.
+        # the folder is removed at :ccend by the helper that made it. The owner note
+        # inside lets a later launch tell one a killed helper left from a stranger's.
         'mkdir "%s" >NUL 2>&1 || goto ccend' % lock,
         "set _cclock=1",
+        'echo %s> "%s\\owner"' % (_SWAP_LOCK_OWNER, lock),
         # A backup an earlier update kept (no completion marker) may be the only
         # intact copy: never clear it to make room (assert_no_unresolved_backup
         # refuses before this script is written; this covers a race with it).
@@ -750,6 +755,7 @@ def windows_dir_swap_script(install_dir: str, new_tree: str, relaunch: bool, *,
         # file and exit WITHOUT swapping or relaunching (the install is untouched).
         'del "%s" >NUL 2>&1' % wait_file,
         ":ccend",
+        'if defined _cclock del "%s\\owner" >NUL 2>&1' % lock,
         'if defined _cclock rmdir "%s" >NUL 2>&1' % lock,
         'del "%~f0"',
     ]
@@ -774,6 +780,33 @@ _OLD_TOLD_SUFFIX = ".told"  # the "kept the backup" warning was shown
 # <install>.swap: a folder a swap helper holds while it works (see the script).
 _SWAP_LOCK_SUFFIX = ".swap"
 _SWAP_LOCK_STALE_S = 3600
+_SWAP_LOCK_OWNER = "claude-continue update"
+
+
+def reclaim_stale_swap_lock(install: str) -> bool:
+    """True when no swap lock stands in the way of ``install``'s next update. A lock
+    over an hour old that holds nothing but our owner note was left by a helper that
+    was killed (a swap takes seconds): it is removed. A fresh lock, a link, or a
+    folder of that name with anything else in it is left alone, and False."""
+    lock = install + _SWAP_LOCK_SUFFIX
+    try:
+        if not os.path.lexists(lock):
+            return True
+        if _is_link(lock) or not os.path.isdir(lock):
+            return False
+        if time.time() - os.path.getmtime(lock) < _SWAP_LOCK_STALE_S:
+            return False
+        owner = os.path.join(lock, "owner")
+        if os.listdir(lock) != ["owner"] or _is_link(owner):
+            return False
+        with open(owner, encoding="utf-8", errors="replace") as f:
+            if f.read().strip() != _SWAP_LOCK_OWNER:
+                return False
+        os.remove(owner)
+        os.rmdir(lock)
+        return True
+    except OSError:
+        return False
 
 
 def assert_no_unresolved_backup(install: str) -> None:
@@ -781,12 +814,17 @@ def assert_no_unresolved_backup(install: str) -> None:
     swap clears ``<install>.old`` to make room for the new backup, and one without
     a completion marker may be the only intact copy of the app."""
     lock = install + _SWAP_LOCK_SUFFIX
-    try:
-        if time.time() - os.path.getmtime(lock) < _SWAP_LOCK_STALE_S:
+    if not reclaim_stale_swap_lock(install):
+        # The helper would find it taken and quietly do nothing.
+        try:
+            fresh = time.time() - os.path.getmtime(lock) < _SWAP_LOCK_STALE_S
+        except OSError:
+            fresh = False
+        if fresh:
             raise UpdateError("another update of this app is in progress; try again "
                               "in a minute")
-    except OSError:
-        pass  # no lock: nothing in progress
+        raise UpdateError("%s is in the way of the update. If no update is running, "
+                          "delete it and try again" % lock)
     old = install + ".old"
     if os.path.isdir(old) and not os.path.isfile(old + _OLD_DONE_SUFFIX):
         raise UpdateError(
@@ -890,10 +928,8 @@ def cleanup_stale_update() -> str | None:
         for note in (done, told):
             if os.path.isfile(note) and not os.path.isdir(old):
                 os.remove(note)
-        # a swap helper that was killed mid-swap leaves its lock folder (empty)
-        lock = install + _SWAP_LOCK_SUFFIX
-        if os.path.isdir(lock) and time.time() - os.path.getmtime(lock) > _SWAP_LOCK_STALE_S:
-            os.rmdir(lock)  # fails, and keeps it, if anything was put inside
+        # a swap helper that was killed mid-swap leaves its lock behind
+        reclaim_stale_swap_lock(install)
     except OSError:
         pass  # still locked, or vanished — next launch tries again
     # pending stamp: a surviving stamp whose target version is newer than the one

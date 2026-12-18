@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import urllib.error
 import zipfile
@@ -379,7 +380,7 @@ class TestWindowsDirSwapScriptLive(unittest.TestCase):
             f.write("NEWDLL-V2")
         return install, new
 
-    def _run_script(self, d, install, new):
+    def _run_script(self, d, install, new, env=None):
         # pid 999999 doesn't exist -> tasklist reports no match -> the wait loop falls
         # straight through to the swap (verified: tasklist returns errorlevel 0 here).
         script = update.windows_dir_swap_script(install, new, relaunch=False, pid=999999, wait_s=5)
@@ -387,7 +388,8 @@ class TestWindowsDirSwapScriptLive(unittest.TestCase):
         with open(sp, "w", newline="") as f:
             f.write(script)
         subprocess.run(["cmd", "/c", sp], cwd=tempfile.gettempdir(), timeout=90,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       env=None if env is None else dict(os.environ, **env))
 
     def _read(self, *parts):
         with open(os.path.join(*parts)) as f:
@@ -467,6 +469,18 @@ class TestWindowsDirSwapScriptLive(unittest.TestCase):
         self.assertEqual(self._read(install, "claude-continue.exe"), "OLD")
         self.assertFalse(os.path.exists(install + ".old"))
         self.assertTrue(os.path.isdir(lock))  # not its lock to remove
+
+    def test_an_inherited_lock_flag_does_not_make_the_lock_ours(self):
+        # The app a helper relaunches inherits _cclock=1, and so does the helper of
+        # its next update: finding the lock taken, it must not remove it.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install, new = self._make_trees(d)
+        lock = install + update._SWAP_LOCK_SUFFIX
+        os.mkdir(lock)
+        self._run_script(d, install, new, env={"_cclock": "1"})
+        self.assertTrue(os.path.isdir(lock))
+        self.assertEqual(self._read(install, "claude-continue.exe"), "OLD")
 
     def test_a_swap_removes_its_own_lock(self):
         d = tempfile.mkdtemp()
@@ -818,6 +832,44 @@ class TestUpdateMovesOnlyTheAppsOwnFolder(unittest.TestCase):
                 update._apply_windows_dir(os.path.join(d, "none.zip"), d, True, "9.9.9")
         self.assertIn("in progress", str(caught.exception))
         popen.assert_not_called()
+
+    def _lock_with(self, install, owner, age_s):
+        lock = install + update._SWAP_LOCK_SUFFIX
+        os.mkdir(lock)
+        if owner is not None:
+            with open(os.path.join(lock, "owner"), "w") as f:
+                f.write(owner + "\n")
+        old = time.time() - age_s
+        os.utime(lock, (old, old))
+        return lock
+
+    def test_a_stale_lock_of_ours_is_reclaimed(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "app")
+        lock = self._lock_with(install, update._SWAP_LOCK_OWNER, 2 * update._SWAP_LOCK_STALE_S)
+        self.assertTrue(update.reclaim_stale_swap_lock(install))
+        self.assertFalse(os.path.exists(lock))
+
+    def test_a_strangers_folder_and_a_fresh_lock_are_left_alone(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        for name, owner, age in (("a", None, 7200), ("b", "notes", 7200),
+                                 ("c", update._SWAP_LOCK_OWNER, 10)):
+            install = os.path.join(d, name)
+            lock = self._lock_with(install, owner, age)
+            self.assertFalse(update.reclaim_stale_swap_lock(install), name)
+            self.assertTrue(os.path.isdir(lock), name)
+
+    def test_apply_refuses_when_a_folder_is_in_the_way_of_the_lock(self):
+        # The helper would find the lock taken and quietly do nothing.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "app")
+        self._lock_with(install, None, 7200)
+        with self.assertRaises(update.UpdateError) as caught:
+            update.assert_no_unresolved_backup(install)
+        self.assertIn("in the way", str(caught.exception))
 
     def test_apply_refuses_while_an_earlier_backup_is_kept(self):
         # The swap clears <install>.old to make room; one with no completion marker
