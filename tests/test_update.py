@@ -725,6 +725,20 @@ class TestPrivateHelperScripts(unittest.TestCase):
         restore = lines.index('move /Y "C:\\app.old" "C:\\app" >NUL 2>&1')
         self.assertEqual(lines[restore + 1], "goto ccrelaunch")
 
+    @unittest.skipUnless(os.name == "nt", "a directory junction is a Windows thing")
+    def test_a_junction_named_like_a_helper_folder_is_not_followed(self):
+        isolated = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, isolated, True)
+        elsewhere = os.path.join(isolated, "elsewhere")
+        os.mkdir(elsewhere)
+        open(os.path.join(elsewhere, "claude-continue-update.cmd"), "w").close()
+        link = os.path.join(isolated, update._HELPER_PREFIX + "abc")
+        import _winapi
+        _winapi.CreateJunction(elsewhere, link)
+        self.addCleanup(lambda: os.path.isdir(link) and os.rmdir(link))
+        self.assertFalse(update.remove_helper_folder(link))
+        self.assertTrue(os.path.isfile(os.path.join(elsewhere, "claude-continue-update.cmd")))
+
     def test_reaps_old_helper_folders_with_the_update_leftovers(self):
         isolated = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, isolated, True)
@@ -768,6 +782,31 @@ class TestUpdateMovesOnlyTheAppsOwnFolder(unittest.TestCase):
                 update._apply_windows_dir(os.path.join(d, "none.zip"), d, True, "9.9.9")
         self.assertIn("tax-return.pdf", str(caught.exception))
         popen.assert_not_called()
+
+    def test_apply_refuses_while_an_earlier_backup_is_kept(self):
+        # The swap clears <install>.old to make room; one with no completion marker
+        # may be the only intact copy, and retrying Update would have deleted it.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "app")
+        os.makedirs(os.path.join(install, "_internal"))
+        exe = os.path.join(install, "claude-continue.exe")
+        open(exe, "w").close()
+        os.makedirs(os.path.join(install + ".old", "_internal"))
+        with mock.patch("claude_continue.update.sys.executable", exe), \
+             mock.patch("claude_continue.update.subprocess.Popen") as popen:
+            with self.assertRaises(update.UpdateError) as caught:
+                update._apply_windows_dir(os.path.join(d, "none.zip"), d, True, "9.9.9")
+        self.assertIn(os.path.realpath(install) + ".old", str(caught.exception))
+        popen.assert_not_called()
+        self.assertTrue(os.path.isdir(os.path.join(install + ".old", "_internal")))
+
+    def test_the_swap_script_never_clears_an_unmarked_backup(self):
+        lines = update.windows_dir_swap_script(r"C:\app", r"C:\new", True, pid=1).split("\r\n")
+        guard = lines.index('if exist "C:\\app.old" if not exist "C:\\app.old%s" goto ccrelaunch'
+                            % update._OLD_DONE_SUFFIX)
+        self.assertLess(guard, lines.index('rmdir /S /Q "C:\\app.old" >NUL 2>&1'))
+        self.assertLess(guard, lines.index('del "C:\\app.old%s" >NUL 2>&1' % update._OLD_DONE_SUFFIX))
 
 
 class TestCleanupStaleUpdate(unittest.TestCase):
@@ -826,6 +865,26 @@ class TestCleanupStaleUpdate(unittest.TestCase):
         # never on the failure paths: the rollback that cannot clear a partial tree
         # jumps past :ccok, and a failed in-place restore ends at :ccend.
         self.assertLess(lines.index('if exist "C:\\app" goto ccrelaunch'), lines.index(":ccok"))
+
+    def test_a_failed_update_and_a_kept_backup_are_both_reported(self):
+        # The kept-backup note is shown once; the failed-update note used to replace
+        # it, and the way back was never shown.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "install")
+        os.makedirs(install)
+        exe = os.path.join(install, "claude-continue.exe")
+        open(exe, "w").close()
+        os.makedirs(os.path.join(install + ".old", "_internal"))
+        with open(exe + update._PENDING_SUFFIX, "w") as f:
+            f.write("9.9.9")
+        with mock.patch("claude_continue.update.is_frozen", return_value=True), \
+             mock.patch("claude_continue.update.sys.executable", exe), \
+             mock.patch("claude_continue.update.__version__", "0.6.1"), \
+             mock.patch("claude_continue.update.osenv.detect", return_value="windows"):
+            warn = update.cleanup_stale_update()
+        self.assertIn("9.9.9", warn)
+        self.assertIn(os.path.realpath(install) + ".old", warn)
 
     def test_pending_stamp_warns_when_version_did_not_advance(self):
         d = tempfile.mkdtemp()

@@ -19,6 +19,7 @@ import json
 import os
 import shlex
 import shutil
+import stat
 import ssl
 import subprocess
 import sys
@@ -656,6 +657,10 @@ def windows_dir_swap_script(install_dir: str, new_tree: str, relaunch: bool, *,
         "goto ccwait",
         ":ccswap",
         'del "%s" >NUL 2>&1' % wait_file,
+        # A backup an earlier update kept (no completion marker) may be the only
+        # intact copy: never clear it to make room (assert_no_unresolved_backup
+        # refuses before this script is written; this covers a race with it).
+        'if exist "%s" if not exist "%s" goto ccrelaunch' % (old, done),
         # A marker left by an earlier update would vouch for THIS swap's backup: the
         # next launch would drop <dir>.old even if this swap fails. Clear it first, and
         # don't swap at all if it won't go.
@@ -761,6 +766,18 @@ _OLD_DONE_SUFFIX = ".done"
 _OLD_TOLD_SUFFIX = ".told"  # the "kept the backup" warning was shown
 
 
+def assert_no_unresolved_backup(install: str) -> None:
+    """Refuse to update while a backup an earlier update kept is still there: the
+    swap clears ``<install>.old`` to make room for the new backup, and one without
+    a completion marker may be the only intact copy of the app."""
+    old = install + ".old"
+    if os.path.isdir(old) and not os.path.isfile(old + _OLD_DONE_SUFFIX):
+        raise UpdateError(
+            "an earlier update kept the previous version at %s. If this version "
+            "works, delete that folder and try Update again; if it doesn't, copy "
+            "that folder back over %s" % (old, install))
+
+
 def _apply_windows_dir(zip_path: str, tmp: str, relaunch: bool, target_version: str | None = None) -> str:
     """Extract the one-dir zip and spawn the detached directory-swap helper.
 
@@ -772,6 +789,7 @@ def _apply_windows_dir(zip_path: str, tmp: str, relaunch: bool, target_version: 
     # update cleanly instead, leaving the running app intact.
     _assert_swap_safe_path(install, "the app folder")
     assert_app_only_folder(install)
+    assert_no_unresolved_backup(install)
     # Extract in-process (stdlib zipfile, no shell-out) so we can validate the tree
     # before touching the install. The release zip wraps a top-level claude-continue/.
     extract_to = os.path.join(tmp, "extracted")
@@ -865,7 +883,10 @@ def cleanup_stale_update() -> str | None:
                 want = f.read().strip()
             os.remove(pending)  # clear it so we warn at most once
             if want and is_newer(want, __version__):
-                warning = "the last update to %s didn't complete — try Update again" % want
+                failed = "the last update to %s didn't complete" % want
+                # Together with the kept-backup note, which is shown only once: one
+                # replacing the other lost the way back.
+                warning = (failed + "; " + warning) if warning else failed + " — try Update again"
     except OSError:
         pass
     # reap leaked temp dirs from apply_update's mkdtemp(prefix="cc-update-"), but ONLY
@@ -894,17 +915,28 @@ def cleanup_stale_update() -> str | None:
     return warning
 
 
+def _is_link(path: str) -> bool:
+    """A symlink, or on Windows any reparse point (a junction is one)."""
+    st = os.lstat(path)
+    return stat.S_ISLNK(st.st_mode) or bool(
+        getattr(st, "st_file_attributes", 0) & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0))
+
+
 def remove_helper_folder(path: str) -> bool:
     """Remove a helper-script folder of ours: only the files this app writes there,
     then the folder itself, which fails if anything else is in it. Returns whether
     it is gone. Never recursive: a folder that merely shares the name keeps its
-    contents."""
+    contents. Nothing is followed: a link or junction, as the folder or inside it,
+    leads somewhere this app didn't make."""
     try:
+        if _is_link(path) or not os.path.isdir(path):
+            return False
         names = os.listdir(path)
+        if any(name not in _HELPER_FILES or _is_link(os.path.join(path, name))
+               or not stat.S_ISREG(os.lstat(os.path.join(path, name)).st_mode)
+               for name in names):
+            return False
     except OSError:
-        return False
-    if any(name not in _HELPER_FILES or not os.path.isfile(os.path.join(path, name))
-           for name in names):
         return False
     try:
         for name in names:

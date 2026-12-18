@@ -17,8 +17,9 @@ Key facts for an LLM working with this repo:
   Windows/WSL single-window `--keystroke`. iTerm2/tmux skip busy sessions unless
   `--force`; Windows has no busy signal, so the limit gate covers it there.
 - Limit gate (`require_limit`, default on; `--no-require-limit` turns it off).
-  Windows continue-all checks each session against its own transcript: only one
-  parked on a hit limit whose reset has arrived gets `continue`. iTerm2, tmux and
+  Windows continue-all checks each session against the newest transcript of its
+  working directory: only one parked on a hit limit whose reset has arrived gets
+  `continue` (two sessions in one folder share that answer). iTerm2, tmux and
   single-window SendKeys check only that *some* recent transcript is resumable,
   then type into every matching idle session (or the titled window), so a
   session that finished its work can still get `continue` there.

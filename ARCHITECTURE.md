@@ -73,7 +73,8 @@ back-to-back with no idle gap.
   window appears.
 - **Nothing is typed into a session that isn't parked on a spent limit**
   (`limits.py` + `action.gate_instances`, `require_limit`, default on) — per
-  session on Windows continue-all; on iTerm2, tmux and SendKeys only as "some
+  session on Windows continue-all, by the newest transcript of the session's
+  working directory (two sessions in one folder share it); on iTerm2, tmux and SendKeys only as "some
   recent transcript is resumable" (`action._require_any_limit`), after which
   every matching idle session gets the text. When ccusage sees no window, Windows
   continue-all with the gate on also asks the transcripts whether to fire
