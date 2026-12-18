@@ -1135,9 +1135,11 @@ def timing_explanation(cfg) -> str:
     if cfg.buffer < 0:
         return ("Your settings (the config file or a CLAUDE_CONTINUE_ environment "
                 "variable) set a negative buffer: the app continues %s before a window's "
-                "reset, a time you typed for it included, at once if that has passed; a "
-                "time typed more than five hours from any window is still not continued "
-                "before. While watching, the time shown is that moment." % _span(cfg.buffer))
+                "reset, and before a time you typed within five hours of it, at once if "
+                "that has passed. A time typed further from any window, and the time a "
+                "continue the sessions start with no window waits for, are still not "
+                "continued before. While watching, the time shown is the moment it "
+                "continues." % _span(cfg.buffer))
     after = ("at the reset" if cfg.buffer == 0
              else "%s after it (the buffer)" % _span(cfg.buffer))
     return ("Nothing is typed into a terminal before the time shown. Before you start, the "
@@ -1322,15 +1324,17 @@ def recheck_field(pending_before, pending_after, *, focused: bool,
     return (focused or dropped) and pending_before is not None and pending_after is None
 
 
-def dropped_field_text(pending, editing: bool, bad: bool = False):
-    """The text to put back in the field when a pending typed time is dropped as too
-    far from the estimate: the time typed, unless the user is editing the field or
-    it holds a newer entry with an error (``bad``: kept, with its own error). While
-    watching the field showed the watch's time (the typed one plus the buffer), and
-    the error must stand beside the time the user typed. Pure."""
-    if pending is None or editing or bad:
+def dropped_field_text(pending, *, far: bool, editing: bool, bad: bool, current: str):
+    """The text to put in the field as a pending typed time is dropped (``far``: over
+    five hours from the estimate), or None to leave it: the time typed, unless the
+    user is editing the field, it holds a newer entry with an error (``bad``: kept,
+    with its own error), or already says it. While watching the field showed the
+    watch's time (the typed one plus the buffer), and the error must stand beside
+    the time the user typed. Pure."""
+    if not far or pending is None or editing or bad:
         return None
-    return "%02d:%02d" % (pending[0], pending[1])
+    typed = "%02d:%02d" % (pending[0], pending[1])
+    return None if current == typed else typed
 
 
 def too_far_to_settle(raw_reset, clock, now: datetime, clock_at=None) -> bool:
@@ -2393,8 +2397,9 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                 now=moment(), clock_at=override["clock_at"])
             editing = being_edited()
             if recheck_field(pending, override["clock"], focused=editing, dropped=far):
-                typed = dropped_field_text(pending, editing, override["bad"]) if far else None
-                if typed is not None and reset_entry.get() != typed:
+                typed = dropped_field_text(pending, far=far, editing=editing,
+                                           bad=override["bad"], current=reset_entry.get())
+                if typed is not None:
                     reset_entry.config(state="normal")  # an Entry must be enabled to edit it
                     reset_entry.delete(0, "end")
                     reset_entry.insert(0, typed)

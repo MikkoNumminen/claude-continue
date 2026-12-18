@@ -1571,16 +1571,25 @@ class TestDroppedFieldText(unittest.TestCase):
     def test_a_far_time_dropped_after_a_watch_shows_the_time_typed(self):
         # Typed 07:00, watched with a 90 s buffer (the field showed 07:01), stopped
         # with a 01:00 estimate: the error stood beside 07:01, a time never typed.
-        self.assertEqual(dropped_field_text((7, 0), editing=False), "07:00")
+        self.assertEqual(self._text(current="07:01"), "07:00")
+
+    def _text(self, pending=(7, 0), far=True, editing=False, bad=False, current="07:01"):
+        return dropped_field_text(pending, far=far, editing=editing, bad=bad,
+                                  current=current)
 
     def test_a_newer_entry_with_an_error_keeps_its_text(self):
         # 07:00 pending, then 07:99 typed and the focus moved: the estimate's arrival
         # put 07:00 back over it and changed the error
-        self.assertIsNone(dropped_field_text((7, 0), editing=False, bad=True))
+        self.assertIsNone(self._text(bad=True, current="07:99"))
 
     def test_a_field_being_edited_keeps_its_text(self):
-        self.assertIsNone(dropped_field_text((7, 0), editing=True))
-        self.assertIsNone(dropped_field_text(None, editing=False))
+        self.assertIsNone(self._text(editing=True))
+        self.assertIsNone(self._text(pending=None))
+
+    def test_only_a_time_dropped_as_far_is_put_back(self):
+        # a pending time that settled leaves the field to the repaint
+        self.assertIsNone(self._text(far=False))
+        self.assertIsNone(self._text(current="07:00"))  # already says it
 
 
 class TestWindowWords(unittest.TestCase):
@@ -1723,7 +1732,10 @@ class TestWindowWords(unittest.TestCase):
             self.assertNotIn("Nothing is typed into a terminal before", text)
             self.assertIn("CLAUDE_CONTINUE_ environment variable", text)
         self.assertIn("continues 5 min before", timing_explanation(Config(buffer=-300)))
-        self.assertIn("more than five hours", timing_explanation(Config(buffer=-300)))
+        negative = timing_explanation(Config(buffer=-300))
+        self.assertIn("within five hours of it", negative)
+        self.assertIn("further from any window", negative)
+        self.assertIn("sessions start with no window", negative)
 
     def test_the_timing_explanation_names_the_buffer_in_force(self):
         # "a minute or two after it" was said whatever the buffer was
