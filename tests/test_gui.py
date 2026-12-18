@@ -1130,6 +1130,25 @@ class TestLimitModeSwitch(unittest.TestCase):
         # setting is live.
         self.assertTrue(limit_mode_enabled(watching=False))
 
+    def test_the_gated_hint_promises_only_what_the_transcripts_can_tell(self):
+        # it promised a finished session is always left alone, which sessions sharing
+        # a transcript folder, and the broadcast modes, can't keep
+        self.assertIn("as far as the transcripts tell them apart", limit_mode_hint(True))
+
+    def test_how_it_works_says_how_finely_each_mode_tells_sessions_apart(self):
+        with mock.patch("claude_continue.osenv.detect", return_value="windows"):
+            text = how_it_works(Config(keystroke_all=True), True)
+            self.assertIn("recorded for its working folder", text)
+            self.assertIn("differ only in punctuation", text)
+            self.assertIn("can't tell sessions apart",
+                          how_it_works(Config(keystroke=True), True))
+        with mock.patch("claude_continue.osenv.detect", return_value="macos"):
+            text = how_it_works(Config(), True)
+            self.assertIn("can't tell sessions apart", text)
+            self.assertNotIn("recorded for its working folder", text)
+            self.assertIn("can't tell sessions apart", how_it_works(Config(tmux=True), True))
+        self.assertNotIn("tell sessions apart", how_it_works(Config(exec_cmd="x"), True))
+
     def test_a_failed_save_is_reported_in_the_hint_not_the_shared_note(self):
         # refresh() rewrites the shared note line every second, so a warning put
         # there would be gone before it could be read.

@@ -34,11 +34,13 @@ session limit · resets HH:MM" entry Claude Code writes when it cuts a session o
 and sends nothing when no session is parked on a limit whose reset has arrived (a
 limit more than 12 hours stale is an abandoned session, not one waiting to be
 nudged). This is the **limit gate**, on by default (`--no-require-limit` turns it
-off). How finely it tells sessions apart depends on the mode: on Windows in
-continue-all mode (the GUI's default there) each session is judged by the newest
-transcript of its own working folder, so a session that simply finished is left
-alone unless it shares that transcript (two sessions in one folder, or folders
-whose names differ only in punctuation, such as `foo.bar` and `foo-bar`). The
+off). How finely it tells sessions apart depends on the mode: on native Windows in
+continue-all mode (`--keystroke-all`, the GUI's default there) each session is
+judged by the newest Claude Code transcript recorded for its working folder, so a
+session that simply finished is left alone unless it shares that answer (two
+sessions in one folder, or folders whose names differ only in punctuation, such as
+`foo.bar` and `foo-bar`), and a session that hit the limit can be held back when
+another session there, or a new or cleared one, wrote after it. The
 broadcast modes (iTerm2, tmux, single-window keystroke) can't tell sessions
 apart: once any recent session is parked, every session they reach gets the
 `continue`.
@@ -192,8 +194,9 @@ instead.
   **Stop watching**.
 - **Only continue sessions that hit the limit** — the limit gate (`require_limit`).
   How finely it tells sessions apart depends on the mode (see the top of this
-  page): per working folder in Windows continue-all mode, so sessions sharing a
-  folder's transcript are judged together; not at all in the broadcast modes.
+  page): per working folder in native Windows continue-all mode, so sessions
+  sharing a folder's transcripts are judged together; not at all in the broadcast
+  modes.
   It's the one setting the GUI saves: toggling it writes `require_limit` to
   `config.json`, so the choice survives a restart (and the CLI and agent, which
   read the same file, follow it unless a flag or env var overrides it).
