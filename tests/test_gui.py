@@ -57,6 +57,7 @@ from claude_continue.gui import (
     watch_commands,
     swap_settled,
     due_in_force,
+    refusal_on_tick,
     settle_clock as _settle_clock,
     NOTE_NOW,
     DUE_NOW,
@@ -1415,11 +1416,30 @@ class TestWindowWords(unittest.TestCase):
         self.assertTrue(due_in_force(left, bad=False))
         self.assertFalse(due_in_force(left, bad=True))  # an error: nothing to start on
         self.assertEqual(primary_label(shown, due=True), "Continue in a moment")
-        self.assertNotIn("nothing", NOTE_NOW)  # it doesn't wait for the time shown
-        self.assertLessEqual(len(NOTE_NOW.split()), 6)
+        self.assertEqual(NOTE_NOW, "The time shown has passed.")  # not "Sends at once."
+        self.assertFalse(due_in_force(left, bad=False, in_force=False))
         # ahead of now, it still waits
         later = fire_view(now + timedelta(hours=1), 0, now=now, source="ccusage")
         self.assertNotEqual(later[1], DUE_NOW)
+
+    def test_a_passed_time_not_in_force_is_refused_on_the_tick_without_a_commit(self):
+        # Estimate 15:00; 14:50 typed (not in force: no Return) has come. The tick
+        # says what Start would say, from the shown time, whatever the field holds
+        # (an emptied field made the old commit-and-repaint recurse for good).
+        raw = datetime(2026, 6, 14, 15, tzinfo=timezone.utc)
+        at = raw - timedelta(minutes=10)
+        shown = at.astimezone().strftime("%H:%M")
+        self.assertEqual(refusal_on_tick(raw, shown, DUE_NOW, -600, 0, at + timedelta(seconds=5)),
+                         HINT_PAST_TIME)
+        # in the second before its minute the countdown already reads "due now", but
+        # the moment hasn't come: nothing to refuse
+        self.assertIsNone(refusal_on_tick(raw, shown, DUE_NOW, -600, 0,
+                                          at - timedelta(milliseconds=400)))
+        # in force (Return, Start): its own rule, not refused
+        self.assertIsNone(refusal_on_tick(raw, shown, DUE_NOW, -600, -600, at + timedelta(seconds=5)))
+        # not due, or no estimate: nothing
+        self.assertIsNone(refusal_on_tick(raw, shown, "in 5m", -600, 0, at))
+        self.assertIsNone(refusal_on_tick(None, shown, DUE_NOW, -600, 0, at))
 
     def test_while_watching_a_pending_typed_time_shows_where_it_settles(self):
         # 21:00 typed with no window, Start at 19:00; at 19:05 a window resetting at

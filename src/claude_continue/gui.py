@@ -845,11 +845,23 @@ def fire_view(raw_reset, offset_seconds: int, *, watching: bool = False,
     return ("", "", HINT_NO_WINDOW + kept)
 
 
-def due_in_force(left: str, *, bad: bool) -> bool:
-    """Whether the main button has nothing to wait for: the time shown has passed
-    and the field holds no error. (A passed time not yet in force is refused before
-    this is asked; see render_reset_field.) Pure."""
-    return left == DUE_NOW and not bad
+def due_in_force(left: str, *, bad: bool, in_force: bool = True) -> bool:
+    """Whether the main button has nothing to wait for: the time shown has passed,
+    it is the correction in force, and the field holds no error. A passed time not
+    in force is Start's to judge (``refusal_on_tick``); in the second before its
+    minute it still waits. Pure."""
+    return left == DUE_NOW and not bad and in_force
+
+
+def refusal_on_tick(raw_reset, shown: str, left: str, offset: int, entered: int,
+                    now: datetime):
+    """The error Start would give the time shown, when it is a correction not yet
+    in force whose moment has come, else None: judged by ``reset_commit_state`` on
+    the shown HH:MM (not the field's text, which may be empty or half typed) with
+    the same ``now`` as the countdown. Pure."""
+    if left != DUE_NOW or raw_reset is None or offset == entered or not shown:
+        return None
+    return reset_commit_state(raw_reset, shown, offset, None, now=now, in_force=entered)[2]
 
 
 def primary_label(time_text: str, due: bool = False) -> str:
@@ -903,9 +915,10 @@ def watch_commands(controller, watch_mode, start_watch, ready=lambda: True,
                    repaint=lambda: None):
     """What the primary, quota and "Stop watching" buttons do. Stop stops a watch of
     either kind (the panel replaces the primary button while watching, so a stop that
-    only the start buttons could give left the panel's Stop doing nothing). A press
-    while ``ready()`` is false (the place just swapped) does nothing; a stop repaints
-    at once, so the first click is seen to work."""
+    only the start buttons could give left the panel's Stop doing nothing). A start
+    press while ``ready()`` is false (the place just swapped) does nothing; Stop is
+    never held back (a double-click on Start then starts and stops, sending nothing,
+    where a Stop dropped would leave a watch that sends), and repaints at once."""
     def busy():
         return controller.is_watching() or controller.is_stopping()
 
@@ -2023,8 +2036,10 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                         reset_entry.insert(0, text)
                         render_reset_field()
                 return
+        now = datetime.now(timezone.utc)  # one instant for the countdown and the check
         entry_text, left, hint_text = fire_view(
             poll["reset_at"], watch_mode["offset"] if watching else override["offset"],
+            now=now,
             watching=watching, quota=watch_mode["quota"],
             clock=watch_mode["clock"] if watching else override["clock"],
             source=poll["source"], armed=controller.next_fire if watching else None,
@@ -2057,16 +2072,20 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             if str(root.tk.call("focus")) == str(reset_estimate_btn):
                 reset_entry.focus_set()  # don't strand the keyboard on a hidden control
             reset_estimate_btn.pack_forget()
-        due = left == DUE_NOW and not override["bad"]
-        if due and not watching and poll["reset_at"] is not None \
-                and override["offset"] != override["entered"]:
+        if not watching and not override["bad"]:
             # A time typed against the estimate, not yet in force, has come: Start
-            # would refuse it ("That time has passed"), so say so now, not on the press.
-            commit_reset_time()
-            return
+            # would refuse it ("That time has passed"), so say so now, not on the
+            # press. Decided, not committed: nothing here calls back into this render.
+            error = refusal_on_tick(poll["reset_at"], entry_text, left, override["offset"],
+                                    override["entered"], now)
+            if error is not None:
+                override["bad"] = True
+                show_field_error(error)
+                return
         render_action(watching, controller.is_stopping(),
                       entry_text if left and not override["bad"] else "",
-                      due=due_in_force(left, bad=override["bad"]))
+                      due=due_in_force(left, bad=override["bad"],
+                                       in_force=override["offset"] == override["entered"]))
 
     def expire_typed_time():
         # A time typed with no estimate whose moment has passed (a watch stopped

@@ -98,9 +98,10 @@ way; an empty label takes no space (`grid_remove`).
   "How it works".
   When the main button and the watch panel swap, the keyboard moves with them
   (to "Stop watching" after Start, back to the main button after Stop), and a
-  press within half a second of a swap is ignored (`swap_settled`), so the second
-  click of a double-click never lands on the control that just took the place.
-  Stop repaints at once. The field's tooltip is not shown over its error.
+  start press within half a second of a swap is ignored (`swap_settled`), so the
+  second click of a double-click on Stop never starts a watch. Stop itself is never
+  held back: a double-click on Start starts and stops (nothing sent, "Not watching"
+  shown), where a Stop dropped would leave a watch that sends. Stop repaints at once. The field's tooltip is not shown over its error.
 - **What the time means**: before Start it is the reset (estimated, or typed).
   While watching, once the loop is armed, it is the moment it is armed for: the
   reset plus the buffer, so it moves on by the buffer at that point. Until then it
