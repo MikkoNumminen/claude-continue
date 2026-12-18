@@ -192,12 +192,16 @@ def remove(*, purge_config: bool = True, logger=None) -> dict:
                 elif os.path.exists(path):
                     os.remove(path)
                     summary["deleted"].append(path)
+            except FileNotFoundError:
+                pass  # gone in between (the window's watch drops its own files): done
             except OSError as e:
                 log("couldn't delete %s: %s", path, e)
         for path in leftover_files():
             try:
                 if _remove_plain_file(path):
                     summary["deleted"].append(path)
+            except FileNotFoundError:
+                pass  # gone in between (the window's watch drops its own files): done
             except OSError as e:
                 log("couldn't delete %s: %s", path, e)
 

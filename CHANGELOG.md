@@ -80,7 +80,9 @@ built as separate commits the owner may leave out.
 - **Remove says which steps failed.** The CLI no longer prints "no unattended agent
   was installed" when removing it failed, and the window no longer claims the agent
   and the settings went when a step failed; run from source, it shows the failures
-  before it closes.
+  before it closes. On Windows a task that can't be deleted (access denied, a
+  timeout) is now an error, not "nothing to uninstall", and `uninstall --app` exits
+  1 when a step failed or the app stayed.
 - **Huge numbers in the config, a repeat interval under a minute and impossible clock
   times in the environment are refused** (`--every` says why; 0 is off everywhere,
   without a warning), and two windows saving the checkbox at once no longer share a

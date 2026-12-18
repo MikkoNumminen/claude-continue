@@ -80,6 +80,21 @@ class TestSelfDeleteScripts(unittest.TestCase):
         self.assertEqual(kwargs.get("cwd"), tempfile.gettempdir())
 
 
+class TestAFileGoneInBetween(unittest.TestCase):
+    def test_is_not_a_failure(self):
+        # the window's watch drops its own pidfile as Remove runs: not "couldn't delete"
+        logged = []
+        with mock.patch("claude_continue.winshortcut.unregister"), \
+             mock.patch.object(selfremove.scheduler, "uninstall", return_value=True), \
+             mock.patch.object(selfremove, "leftover_paths", return_value=[]), \
+             mock.patch.object(selfremove, "leftover_files", return_value=["/x/watch.pid"]), \
+             mock.patch.object(selfremove, "_remove_plain_file",
+                               side_effect=FileNotFoundError("gone")), \
+             mock.patch.object(selfremove, "removal_target", return_value=None):
+            selfremove.remove(purge_config=True, logger=lambda *a: logged.append(a))
+        self.assertEqual(logged, [])
+
+
 class TestOnlyTheAppsOwnFolderIsDeleted(unittest.TestCase):
     """The helper runs rmdir /S /Q on the exe's folder. An exe unpacked into
     Downloads or the Desktop took every other file there with it."""

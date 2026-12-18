@@ -164,6 +164,22 @@ class TestUninstall(unittest.TestCase):
         self.assertIn("/delete", run.call_args[0][0])
         wp.unlink.assert_called_once()
 
+    def test_no_task_is_false(self):
+        with mock.patch("claude_continue.tasksched._run", return_value=_cp(1)), \
+             mock.patch("claude_continue.tasksched.wrapper_path", return_value=mock.Mock()):
+            self.assertFalse(tasksched.uninstall())
+
+    def test_a_delete_that_fails_on_a_task_that_is_there_raises(self):
+        # "Access is denied" read as "no task": the CLI said nothing was installed,
+        # and Remove deleted the app under a task that still runs it.
+        wp = mock.Mock()
+        results = [_cp(1, "", "ERROR: Access is denied."), _cp(0, "TaskName: x\n")]
+        with mock.patch("claude_continue.tasksched._run", side_effect=results), \
+             mock.patch("claude_continue.tasksched.wrapper_path", return_value=wp):
+            with self.assertRaisesRegex(RuntimeError, "Access is denied"):
+                tasksched.uninstall()
+        wp.unlink.assert_not_called()  # the task still runs it
+
 
 if __name__ == "__main__":
     unittest.main()

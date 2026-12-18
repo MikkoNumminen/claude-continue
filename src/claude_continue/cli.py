@@ -401,8 +401,14 @@ def cmd_uninstall(args) -> int:
             print("couldn't delete the app bundle%s — please remove it manually." % where)
         else:
             print("running from source — nothing to self-delete (remove the repo, or `pip uninstall claude-continue`).")
-        return 0
-    existed = scheduler.uninstall(purge=bool(args.purge))
+        # a step that failed, or an app left in place, is not a full removal
+        failed = summary.get("agent_failed") or (summary["frozen"] and not summary["bundle_scheduled"])
+        return 1 if failed else 0
+    try:
+        existed = scheduler.uninstall(purge=bool(args.purge))
+    except RuntimeError as e:
+        print("couldn't uninstall the unattended agent: %s" % e)
+        return 1
     if existed:
         # --purge only removes a file on macOS (the plist); the Windows task has none.
         suffix = " (plist removed)" if (args.purge and osenv.uses_launchd()) else ""

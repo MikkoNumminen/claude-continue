@@ -1838,7 +1838,11 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             root.destroy()
             return
         if rem["phase"] == "done_warn":
-            # done, with steps that failed, and no helper waiting on our exit
+            # done, with steps that failed, and no helper waiting on our exit: it
+            # can wait its turn behind an open dialog (on X11 a second replaces it)
+            if dialogs["open"]:
+                root.after(500, update_poll)
+                return
             rem["phase"] = "closing"
             dialog(messagebox.showwarning, "Removed, with problems", rem["error"])
             root.destroy()

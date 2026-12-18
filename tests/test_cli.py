@@ -202,6 +202,26 @@ class TestUninstallApp(unittest.TestCase):
         self.assertIn("kept the app", printed)
         self.assertNotIn("manually", printed)
 
+    def test_a_partial_removal_exits_1(self):
+        from claude_continue import selfremove
+        args = cli.build_parser().parse_args(["uninstall", "--app"])
+        base = {"agent_removed": True, "deleted": [], "bundle": r"C:\app",
+                "bundle_scheduled": True, "frozen": True}
+        for change, rc in (({}, 0), ({"agent_failed": True}, 1),
+                           ({"bundle_scheduled": False}, 1)):
+            with mock.patch.object(selfremove, "remove", return_value=dict(base, **change)), \
+                 mock.patch("builtins.print"):
+                self.assertEqual(cli.cmd_uninstall(args), rc, change)
+
+    def test_a_failed_plain_uninstall_says_so(self):
+        from claude_continue import scheduler
+        args = cli.build_parser().parse_args(["uninstall"])
+        with mock.patch.object(scheduler, "uninstall", side_effect=RuntimeError("denied")), \
+             mock.patch("builtins.print") as out:
+            self.assertEqual(cli.cmd_uninstall(args), 1)
+        self.assertIn("couldn't uninstall the unattended agent: denied",
+                      str(out.call_args[0][0]))
+
     def test_plain_uninstall_does_not_self_remove(self):
         from claude_continue import scheduler, selfremove
         args = cli.build_parser().parse_args(["uninstall"])

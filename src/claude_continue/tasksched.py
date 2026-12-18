@@ -150,7 +150,14 @@ def install(launch_argv, watch_flags, cfg) -> str:
 
 
 def uninstall(purge=False) -> bool:
+    """Delete the task: True if it was deleted, False if there was none. Raises
+    RuntimeError when the delete fails on a task that is there (access denied, a
+    timeout): that is not "nothing to uninstall", and the wrapper it runs is kept."""
     proc = _run([_schtasks(), "/delete", "/tn", TASK_NAME, "/f"])
+    if proc.returncode != 0:
+        if _run([_schtasks(), "/query", "/tn", TASK_NAME]).returncode == 0:
+            raise RuntimeError("schtasks /delete failed (%d): %s" % (
+                proc.returncode, (proc.stderr or proc.stdout or "").strip()))
     # also clean up the wrapper script we wrote at install time
     try:
         wrapper_path().unlink()
