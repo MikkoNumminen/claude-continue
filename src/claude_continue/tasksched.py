@@ -12,6 +12,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import tempfile
 from pathlib import Path
 
 from . import osenv
@@ -128,53 +129,60 @@ def tr_value(wrapper: str, *, wsl: bool, distro: str) -> str:
     return '"%s"' % wrapper
 
 
-def _write_wrapper(launch_argv, watch_flags) -> str:
+def _stage_wrapper(launch_argv, watch_flags) -> str:
+    """Write the wrapper to a new file of its own beside where it goes: the path.
+    Nothing there is touched (the name is unique, made by this call), and a write
+    that fails leaves no file behind."""
     inner = _inner_argv(launch_argv, watch_flags)
+    body = wrapper_body(inner, wsl=osenv.is_wsl())
     path = wrapper_path()
     path.parent.mkdir(parents=True, exist_ok=True)
-    # Written beside it, then swapped in: write_text empties a file before it
-    # encodes, so a flag the code page can't encode left the wrapper a task runs
-    # empty (and a first install left an empty one that made uninstall refuse).
-    new = path.with_name(path.name + ".new")
+    fd, staged = tempfile.mkstemp(prefix=path.stem + "-", suffix=".tmp", dir=str(path.parent))
     try:
-        new.write_text(wrapper_body(inner, wsl=osenv.is_wsl()))
+        with os.fdopen(fd, "w") as f:
+            f.write(body)
         if osenv.is_wsl():
-            os.chmod(new, 0o755)
-        os.replace(new, path)
+            os.chmod(staged, 0o755)
     except BaseException:
         try:
-            new.unlink()
+            os.unlink(staged)
         except OSError:
             pass
         raise
-    return str(path)
+    return staged
 
 
 def install(launch_argv, watch_flags, cfg) -> str:
-    # A wrapper already there may be run by a task now (one a listing may not show):
-    # whatever happens below, it is never dropped.
-    existed = os.path.lexists(str(wrapper_path()))
-    wrapper = _write_wrapper(launch_argv, watch_flags)
+    # The new wrapper takes its place only once the task is created: an install
+    # that fails leaves the wrapper a task may run now (one a listing may not show,
+    # made elevated) as it was, and a first one leaves none (a wrapper left marks a
+    # task that may be there, and made every later uninstall refuse). A wrapper
+    # was written in place before: a failed re-install changed what the old task
+    # runs, and a write that failed emptied it.
+    staged = _stage_wrapper(launch_argv, watch_flags)
+    wrapper = str(wrapper_path())
     tr = tr_value(wrapper, wsl=osenv.is_wsl(), distro=os.environ.get("WSL_DISTRO_NAME", ""))
-    proc = _run([
-        _schtasks(), "/create", "/tn", TASK_NAME, "/tr", tr,
-        "/sc", "onlogon", "/rl", "highest", "/f",
-    ])
-    if proc.returncode != 0:
-        # The wrapper marks a task that may be there (see uninstall). One this
-        # attempt made is dropped when a listing that ran shows no task, or every
-        # later uninstall would refuse. One that was there is left (with what this
-        # attempt wrote into it, as a failed re-install always left it).
-        if not existed:
-            listing = _run([_schtasks(), "/query", "/fo", "csv", "/nh"])
-            if listing.returncode == 0 and not _listed(listing.stdout):
-                try:
-                    wrapper_path().unlink()
-                except OSError:
-                    pass
-        raise RuntimeError(
-            "schtasks /create failed (%d): %s" % (proc.returncode, (proc.stderr or proc.stdout or "").strip())
-        )
+    try:
+        proc = _run([
+            _schtasks(), "/create", "/tn", TASK_NAME, "/tr", tr,
+            "/sc", "onlogon", "/rl", "highest", "/f",
+        ])
+        if proc.returncode != 0:
+            raise RuntimeError(
+                "schtasks /create failed (%d): %s"
+                % (proc.returncode, (proc.stderr or proc.stdout or "").strip()))
+        try:
+            os.replace(staged, wrapper)
+        except OSError as e:
+            raise RuntimeError(
+                "the task was created, but its wrapper %s couldn't be updated (%s): "
+                "run install again" % (wrapper, e)) from e
+    finally:
+        if os.path.lexists(staged):  # ours: made by this call, never anything else
+            try:
+                os.unlink(staged)
+            except OSError:
+                pass
     return tr
 
 
@@ -199,9 +207,9 @@ def uninstall(purge=False) -> bool:
         # Gone only when a listing of every task, which did run, lacks it, and no
         # wrapper of ours is left: a query of the one task fails the same way for
         # "not there" and "denied", and a listing can leave out a task the user may
-        # not read (one made elevated). The wrapper is written at install and
-        # deleted after a delete that worked (or by an install that wrote it new,
-        # failed, and saw no task listed), so it marks a task that may be there.
+        # not read (one made elevated). The wrapper is put in place by an
+        # install whose task was created, and deleted after a delete that worked, so
+        # it marks a task that may be there.
         # (Messages are localized: no text is matched.)
         listing = _run([_schtasks(), "/query", "/fo", "csv", "/nh"])
         listed = listing.returncode != 0 or _listed(listing.stdout)

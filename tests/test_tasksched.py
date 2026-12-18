@@ -125,88 +125,103 @@ class TestTrValue(unittest.TestCase):
         self.assertNotIn("-d", tr)
 
 
-class TestWrapperWrite(unittest.TestCase):
-    def test_a_write_that_fails_leaves_the_wrapper_there_whole(self):
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d, True)
-        path = os.path.join(d, "claude-continue", "run.cmd")
-        os.makedirs(os.path.dirname(path))
-        with open(path, "w") as f:
-            f.write("old wrapper")
-        def write_text(self, *a, **k):
-            # as the real one does: the file is opened (emptied), then encoding fails
-            open(str(self), "w").close()
-            raise UnicodeEncodeError("charmap", "\u2733", 0, 1, "can't encode")
-
-        with mock.patch("claude_continue.tasksched.wrapper_path",
-                        return_value=tasksched.Path(path)), \
-             mock.patch.object(tasksched.Path, "write_text", autospec=True,
-                               side_effect=write_text):
-            with self.assertRaises(UnicodeEncodeError):
-                tasksched._write_wrapper(["cc"], ["--filter", "\u2733"])
-        with open(path) as f:
-            self.assertEqual(f.read(), "old wrapper")
-        self.assertEqual(os.listdir(os.path.dirname(path)), ["run.cmd"])
-
-
 class TestInstall(unittest.TestCase):
-    def _no_wrapper(self):
-        # never the machine's own wrapper: install reads (and may restore or drop) it
-        wp = mock.Mock()
-        wp.__str__ = lambda _self: "/no/such/run.cmd"  # lexists: not there
-        return mock.patch("claude_continue.tasksched.wrapper_path", return_value=wp), wp
+    """Against a wrapper path in a temp folder of the test's own, never the
+    machine's."""
 
-    def test_calls_schtasks_create(self):
-        patch_wp, _wp = self._no_wrapper()
-        with patch_wp, \
-             mock.patch("claude_continue.tasksched._write_wrapper", return_value="C:\\x\\run.cmd"), \
-             mock.patch("claude_continue.tasksched._run", return_value=_cp(0)) as run, \
+    def setUp(self):
+        self.dir = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.dir, True)
+        self.path = os.path.join(self.dir, "claude-continue", "run.cmd")
+        patcher = mock.patch("claude_continue.tasksched.wrapper_path",
+                             return_value=tasksched.Path(self.path))
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _install(self, *runs):
+        with mock.patch("claude_continue.tasksched._run", side_effect=list(runs)) as run, \
              mock.patch.dict(os.environ, {osenv.PLATFORM_ENV: "windows"}):
-            tr = tasksched.install(["cc"], ["--buffer", "120"], None)
-        self.assertEqual(tr, '"C:\\x\\run.cmd"')   # /tr is now quoted (spaced-path safe)
+            try:
+                return tasksched.install(["cc"], ["--buffer", "120"], None), run
+            except RuntimeError as e:
+                return e, run
+
+    def _old_wrapper(self):
+        os.makedirs(os.path.dirname(self.path))
+        with open(self.path, "w") as f:
+            f.write("old wrapper")
+
+    def _files(self):
+        return sorted(os.listdir(os.path.dirname(self.path)))
+
+    def _read(self):
+        with open(self.path) as f:
+            return f.read()
+
+    def test_calls_schtasks_create_and_puts_the_wrapper_in_place(self):
+        tr, run = self._install(_cp(0))
+        self.assertEqual(tr, '"%s"' % self.path)   # /tr is quoted (spaced-path safe)
         argv = run.call_args[0][0]
         for token in ("/create", "/tn", tasksched.TASK_NAME, "/tr", "/sc", "onlogon"):
             self.assertIn(token, argv)
+        self.assertIn("--buffer", self._read())
+        self.assertEqual(self._files(), ["run.cmd"])  # nothing staged left
 
-    def test_raises_on_failure(self):
-        patch_wp, wp = self._no_wrapper()
-        with patch_wp, \
-             mock.patch("claude_continue.tasksched._write_wrapper", return_value="x"), \
-             mock.patch("claude_continue.tasksched._run", return_value=_cp(1, err="denied")):
-            with self.assertRaises(RuntimeError):
-                tasksched.install(["cc"], [], None)
-        # the listing failed too: nothing shows there is no task, so it stays
-        wp.unlink.assert_not_called()
+    def test_a_failed_install_leaves_no_wrapper(self):
+        # a wrapper left marks a task that may be there: every uninstall refused
+        err, run = self._install(_cp(1, err="denied"))
+        self.assertIsInstance(err, RuntimeError)
+        self.assertEqual(self._files(), [])
+        self.assertEqual(run.call_count, 1)
 
-    def test_a_failed_install_drops_its_wrapper_when_no_task_is_listed(self):
-        # a wrapper left by a failed install made every later uninstall refuse
-        wp = mock.Mock()
-        wp.__str__ = lambda _self: "/no/such/run.cmd"  # none before this attempt
-        none = _cp(0, '"\\Other","N/A","Ready"\n')
-        with mock.patch("claude_continue.tasksched._write_wrapper", return_value="x"), \
-             mock.patch("claude_continue.tasksched.wrapper_path", return_value=wp), \
-             mock.patch("claude_continue.tasksched._run",
-                        side_effect=[_cp(1, err="denied"), none]):
-            with self.assertRaises(RuntimeError):
-                tasksched.install(["cc"], [], None)
-        wp.unlink.assert_called_once()
+    def test_a_failed_reinstall_leaves_the_wrapper_the_old_task_runs(self):
+        # an elevated task a listing doesn't show may run it: what it runs is
+        # unchanged (it was overwritten, a stricter --require-limit lost)
+        self._old_wrapper()
+        err, _run = self._install(_cp(1, err="denied"))
+        self.assertIsInstance(err, RuntimeError)
+        self.assertEqual(self._read(), "old wrapper")
+        self.assertEqual(self._files(), ["run.cmd"])
 
-    def test_a_failed_reinstall_never_drops_the_wrapper_that_was_there(self):
-        # an elevated task a listing doesn't show may run it
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d, True)
-        there = os.path.join(d, "run.cmd")
-        open(there, "w").close()
-        wp = mock.Mock()
-        wp.__str__ = lambda _self: there
-        with mock.patch("claude_continue.tasksched._write_wrapper", return_value="x"), \
-             mock.patch("claude_continue.tasksched.wrapper_path", return_value=wp), \
-             mock.patch("claude_continue.tasksched._run",
-                        side_effect=[_cp(1, err="denied"), _cp(0, "")]) as run:
-            with self.assertRaises(RuntimeError):
-                tasksched.install(["cc"], [], None)
-        wp.unlink.assert_not_called()
-        self.assertEqual(run.call_count, 1)  # no listing even asked
+    def test_a_write_that_fails_leaves_the_wrapper_whole(self):
+        # a flag the code page can't encode emptied the wrapper a task runs
+        self._old_wrapper()
+
+        def bad(fd, *a, **k):
+            os.close(fd)
+            raise UnicodeEncodeError("charmap", "\u2733", 0, 1, "can't encode")
+
+        with mock.patch("os.fdopen", side_effect=bad), \
+             mock.patch("claude_continue.tasksched._run") as run:
+            with self.assertRaises(UnicodeEncodeError):
+                tasksched.install(["cc"], ["--filter", "\u2733"], None)
+        run.assert_not_called()
+        self.assertEqual(self._read(), "old wrapper")
+        self.assertEqual(self._files(), ["run.cmd"])
+
+    def test_a_file_beside_it_is_never_used_or_removed(self):
+        # a fixed staging name (run.cmd.new) was written through and then deleted
+        self._old_wrapper()
+        beside = self.path + ".new"
+        with open(beside, "w") as f:
+            f.write("not ours")
+        self._install(_cp(0))
+        with open(beside) as f:
+            self.assertEqual(f.read(), "not ours")
+        self._install(_cp(1, err="denied"))
+        with open(beside) as f:
+            self.assertEqual(f.read(), "not ours")
+        self.assertEqual(self._files(), ["run.cmd", "run.cmd.new"])
+
+    def test_a_wrapper_that_cant_be_swapped_in_is_said(self):
+        self._old_wrapper()
+        with mock.patch("claude_continue.tasksched.os.replace",
+                        side_effect=PermissionError("in use")):
+            err, _run = self._install(_cp(0))
+        self.assertIsInstance(err, RuntimeError)
+        self.assertIn("run install again", str(err))
+        self.assertEqual(self._read(), "old wrapper")
+        self.assertEqual(self._files(), ["run.cmd"])
 
 
 class TestDescribe(unittest.TestCase):
