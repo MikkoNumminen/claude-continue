@@ -769,10 +769,14 @@ HINT_NEXT_WINDOW = "At your next window"
 HINT_OPENING = "Opening a window now"
 HINT_BAD_TIME = "Enter a time like 17:42"
 HINT_PAST_TIME = "That time has passed"
+# The update line and the session list's heading count towards the 25 words too.
+UPDATE_LINE_READY = "%s available — click ⟳ to update"
+UPDATE_LINE_WAITS = "%s: stop watching to update"  # DECISION U3
+SESSIONS_NOT_LISTED = "not shown here"
 HINT_FAR_TIME = "Over 5 hours from the estimate"
 _MAX_CORRECTION_S = 5 * 3600
 NOTE_IDLE = "Sends nothing until then."
-LIMIT_NOT_SAVED = "Not saved for next time"  # under the switch when saving fails
+LIMIT_NOT_SAVED = "Not saved"  # under the switch when saving fails
 # Every hint the fire time can show, and the note under the action: one of each is
 # on screen at a time, and the budget test adds the longest of each.
 HELPER_LINES = (HINT_ESTIMATE, HINT_SET, HINT_CHECKING, HINT_UNKNOWN, HINT_NO_WINDOW,
@@ -813,9 +817,10 @@ def fire_view(raw_reset, offset_seconds: int, *, watching: bool = False,
         # watch panel name a time only when there is a countdown to it.
         if watching and armed is None:
             return (shown, "", HINT_OPENING if quota else HINT_NEXT_WINDOW)
-        if raw_reset is None and source in ("unavailable", "none") \
+        if raw_reset is None and source in ("unavailable", "none", "checking") \
                 and not (watching and armed is not None):
-            return (shown, "", HINT_UNKNOWN if source == "unavailable" else HINT_NO_WINDOW)
+            return (shown, "", {"unavailable": HINT_UNKNOWN, "none": HINT_NO_WINDOW,
+                                "checking": HINT_CHECKING}[source])
         left = format_countdown(int((corrected - now).total_seconds()))
         return (shown, left, HINT_SET if by_user else HINT_ESTIMATE)
     kept = (" · %+d min kept" % mins) if mins else ""
@@ -1744,7 +1749,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                     poll["sessions"] = None
                     # WSL keystroke / Linux / headless --exec: no listable processes
                     # here (WSL's Claude is a Linux process Win32_Process can't see).
-                    poll["sessions_note"] = "no live process view on this platform"
+                    poll["sessions_note"] = SESSIONS_NOT_LISTED
             except Exception as e:  # noqa: BLE001
                 poll["sessions"] = None
                 if app_cfg.tmux:
@@ -2129,7 +2134,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             action = update_action(kind, auto=auto, watching=controller.is_watching()
                                    or controller.is_stopping())
             if action == "wait":
-                upd["msg"] = "%s ready: stop watching to update" % info.latest
+                upd["msg"] = UPDATE_LINE_WAITS % info.latest
                 upd["phase"] = "idle"
                 dialog(messagebox.showinfo, "Update waits for the watch",
                        UPDATE_WAITS_FOR_WATCH % info.latest)
@@ -2148,7 +2153,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             else:
                 # a startup auto-check (or any non-installable result) just reports
                 # status + colours the button; it never pops a dialog.
-                upd["msg"] = ("%s available — click ⟳ to update" % info.latest) if kind == "prompt" else msg
+                upd["msg"] = (UPDATE_LINE_READY % info.latest) if kind == "prompt" else msg
                 upd["phase"] = "idle"
                 if not auto and kind != "prompt":
                     update_status.config(text=short_message(msg))

@@ -986,6 +986,47 @@ class TestATypedTimeWithSessionsParked(unittest.TestCase):
         warned = " ".join(str(c.args[0]) for c in logger.warning.call_args_list)
         self.assertNotIn("more than 5 h", warned)
 
+    def _typed_then_window(self, *, reset_offset=0, stop_at):
+        # 08:00 typed at 06:00, sessions parked, a window (reset 12:00) once they are
+        # continued. Returns the fires and the settled corrections reported.
+        at = (utc(2026, 6, 14, 8)).astimezone()
+        fc = FakeClock(utc(2026, 6, 14, 6))
+        logger = mock.Mock()
+        fired = []
+
+        def get_block(t):
+            return block(1, utc(2026, 6, 14, 12)) if fired else None
+
+        with mock.patch("claude_continue.osenv.detect", return_value="windows"):
+            watch.run(cfg(keystroke_all=True, require_limit=True, buffer=0,
+                          reset_offset=reset_offset), logger=logger,
+                      clock=fc.now, sleep=fc.sleep, get_block=get_block,
+                      perform=lambda c, dry_run=False: fired.append(fc.now()) or ["s"],
+                      snapshot=lambda: action_mod.Snapshot(known=True,
+                                                           ready=1 if fc.now() < utc(2026, 6, 14, 8, 30)
+                                                           or fc.now() >= utc(2026, 6, 14, 12) else 0),
+                      stop=lambda: fc.now() >= stop_at, use_lock=False,
+                      fire_clock=(at.hour, at.minute))
+        settled = [c.kwargs["extra"]["cc_settled_offset"] for c in logger.info.call_args_list
+                   if "cc_settled_offset" in (c.kwargs.get("extra") or {})]
+        return fired, settled
+
+    def test_after_the_typed_time_the_next_window_uses_the_estimate_itself(self):
+        # A -4 h correction from before must not come back for the 12:00 window: it
+        # would fire at 08:00 again, hours early.
+        fired, settled = self._typed_then_window(reset_offset=-4 * 3600,
+                                                 stop_at=utc(2026, 6, 14, 12, 10))
+        self.assertEqual(fired[0], utc(2026, 6, 14, 8))
+        self.assertIn(utc(2026, 6, 14, 12), fired)
+        self.assertTrue(all(f == utc(2026, 6, 14, 8) or f >= utc(2026, 6, 14, 12)
+                            for f in fired), fired)
+
+    def test_a_stop_before_the_typed_time_keeps_it(self):
+        # Stopped at 07:00: the typed 08:00 hasn't been used, so it isn't reported as
+        # settled (the window would drop it, and a restart would continue at once).
+        fired, settled = self._typed_then_window(stop_at=utc(2026, 6, 14, 7))
+        self.assertEqual((fired, settled), ([], []))
+
 
 
 if __name__ == "__main__":

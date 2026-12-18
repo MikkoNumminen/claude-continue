@@ -513,20 +513,22 @@ def run(
             # instead of re-deriving one from the estimate.
             logger.info("armed: fire at %s (%s)", _fmt(plan.target), plan.reason,
                         extra={"cc_fire_at": plan.target})
-            if fire_clock is not None and plan.block is None and typed_floor is not None \
-                    and plan.target >= typed_floor:
-                # The sessions are continued at the typed time itself: it has done its
-                # job. Later windows use the estimate (measuring it against one of
-                # them would only find it hours away and warn).
-                logger.info("the typed time %02d:%02d is used now; later windows use the "
-                            "estimate", fire_clock[0], fire_clock[1],
-                            extra={"cc_settled_offset": 0})
-                fire_clock = None
             if _sleep_until(plan.target, clock=clock, sleep=sleep, stop=stop) == "stopped":
                 break
 
             result = _fire(cfg, perform, logger)
             attempts += 1
+            if result.acted and fire_clock is not None and plan.block is None \
+                    and typed_floor is not None and plan.target >= typed_floor:
+                # The sessions were continued at the typed time itself: it has done
+                # its job (only now, so a stop before then keeps it). Later windows use
+                # the estimate, not a correction from before (and not the typed time,
+                # which measured against one of them would only be hours away).
+                logger.info("the typed time %02d:%02d is used; later windows use the "
+                            "estimate", fire_clock[0], fire_clock[1],
+                            extra={"cc_settled_offset": 0})
+                fire_clock = None
+                cfg = replace(cfg, reset_offset=0)
             if plan.block is None and not cfg.start_window and not (cfg.at or cfg.every_hours):
                 # Every attempt counts, a failed one too: a fire that keeps failing
                 # (the window not in front, the console refusing) would otherwise

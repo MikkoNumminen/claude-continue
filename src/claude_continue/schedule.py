@@ -102,7 +102,10 @@ def offset_from_clock(raw_reset, hh: int, mm: int) -> int:
     that wall-clock time — not the estimate's offset. (A plain ``.replace(hour=...)`` on
     the estimate would pin the wrong offset and schedule the fire up to an hour off.)"""
     naive = raw_reset.astimezone().replace(hour=hh, minute=mm, second=0, microsecond=0, tzinfo=None)
-    candidates = [(naive + timedelta(days=d)).astimezone() for d in (-1, 0, 1)]
+    # Both folds: in the hour the clocks go back, HH:MM names two instants (as in
+    # settle_typed_time, so a time settled there re-reads as the same one).
+    candidates = [(naive + timedelta(days=d)).replace(fold=f).astimezone()
+                  for d in (-1, 0, 1) for f in (0, 1)]
     best = min(candidates, key=lambda c: abs((c - raw_reset).total_seconds()))
     return int(round((best - raw_reset).total_seconds()))
 

@@ -37,6 +37,9 @@ from claude_continue.gui import (
     fire_view,
     how_it_works,
     primary_label,
+    UPDATE_LINE_READY,
+    UPDATE_LINE_WAITS,
+    SESSIONS_NOT_LISTED,
     update_action,
     UPDATE_WAITS_FOR_WATCH,
     HINT_PAST_TIME,
@@ -1239,9 +1242,13 @@ class TestFireView(unittest.TestCase):
     def test_a_time_typed_with_no_estimate_counts_down_to_its_next_occurrence(self):
         now = datetime.now(timezone.utc)
         at = (now + timedelta(hours=3)).astimezone()
+        # Until usage is read there is nothing to measure it against: no countdown, so
+        # no promise the estimate may yet refuse. An armed watch does count down.
         time_text, left, hint = fire_view(None, 0, clock=(at.hour, at.minute), now=now,
                                           source="checking")
-        self.assertEqual((time_text, hint), (at.strftime("%H:%M"), HINT_SET))
+        self.assertEqual((time_text, left, hint), (at.strftime("%H:%M"), "", HINT_CHECKING))
+        _, left, _ = fire_view(None, 0, clock=(at.hour, at.minute), now=now,
+                               source="checking", watching=True, armed=now + timedelta(hours=3))
         self.assertTrue(left.startswith("in 2h") or left.startswith("in 3h"), left)
 
     def test_why_there_is_no_time(self):
@@ -1366,9 +1373,11 @@ class TestWindowWords(unittest.TestCase):
                             ("v0.16.0", True, "a.zip", "u", False),
                             ("v0.16.0", True, None, None, True),
                             ("v0.16.0", True, "a.zip", "u", True))]
-        update_lines.append("v0.16.0 ready: stop watching to update")  # DECISION U3
+        update_lines += [UPDATE_LINE_READY % "v0.16.0", UPDATE_LINE_WAITS % "v0.16.0"]
+        headings = [instance_rows(i, n)[0][0] for i, n in (
+            (None, ""), (None, SESSIONS_NOT_LISTED), ([], ""))] + ["Claude instances (3):"]
         total = (max(words(h) for h in hints) + words(LIMIT_NOT_SAVED) + words(NOTE_IDLE)
-                 + words("Claude instances (3):") + max(words(u) for u in update_lines))
+                 + max(words(h) for h in headings) + max(words(u) for u in update_lines))
         self.assertLessEqual(total, 25)
         # and each is one short line, not a paragraph
         for line in hints + [LIMIT_NOT_SAVED, NOTE_IDLE]:
@@ -1495,6 +1504,11 @@ class TestSettleClock(unittest.TestCase):
             now = datetime(2026, 11, 1, 6, 10, tzinfo=timezone.utc)   # 01:10 EST
             raw = datetime(2026, 11, 1, 6, 20, tzinfo=timezone.utc)   # 01:20 EST
             self.assertEqual(schedule.settle_typed_time(raw, 1, 30, now), 600)
+            # and Start re-reads the shown 01:30 as the same instant, not the first
+            # 01:30 an hour earlier (which is still ahead at 00:30 EDT)
+            early = datetime(2026, 11, 1, 4, 30, tzinfo=timezone.utc)  # 00:30 EDT
+            self.assertEqual(schedule.settle_typed_time(raw, 1, 30, early), 600)
+            self.assertEqual(reset_commit_state(raw, "01:30", 600, now=early)[0], 600)
         finally:
             if old_tz is None:
                 os.environ.pop("TZ", None)
