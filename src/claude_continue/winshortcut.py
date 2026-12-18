@@ -127,8 +127,11 @@ def ensure_registered(target: str | None = None) -> None:
 
 def unregister() -> None:
     """Best-effort removal of the Start Menu shortcut + App Paths key, for a complete
-    uninstall. Windows-only; never raises."""
-    if not osenv.is_windows():
+    uninstall. Frozen Windows build only, like ensure_registered: a from-source or
+    pip ``uninstall --app`` has no shortcut of its own, and used to delete the
+    INSTALLED app's shortcut and key (the unit tests did the same to the developer's
+    machine). Never raises."""
+    if not _enabled():
         return
     try:
         lnk = start_menu_lnk_path()

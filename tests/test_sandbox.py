@@ -34,7 +34,9 @@ class TestSandbox(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "the registry exists only on Windows")
     def test_unregister_unpatched_is_caught_not_swallowed(self):
         # winshortcut.unregister() swallows every Exception; the alarm must get through.
-        with self.assertRaises(_support.RealMachineTouched):
+        from unittest import mock
+        with mock.patch.object(winshortcut.update, "is_frozen", return_value=True), \
+                self.assertRaises(_support.RealMachineTouched):
             winshortcut.unregister()
 
     def test_real_console_injection_is_refused(self):
