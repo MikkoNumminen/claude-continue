@@ -112,9 +112,11 @@ way; an empty label takes no space (`grid_remove`).
   changed the text since the last paint, or a text other than the one painted):
   the cursor in it, as after Stop, is not an edit, and its old time is not read as
   one typed. The poll thread hands the estimate over and the window applies it at
-  the top of its tick (`apply_poll`), so no handler sees it change halfway and the
-  field is repainted in the tick it changes; a repaint keeps the cursor where it
-  was.
+  the top of its tick and at Start (`hand_over`, `apply_poll`), so no handler sees
+  it change halfway, the field is repainted in the tick it changes, and a Start on
+  an estimate that arrived since the last tick asks for another press. A time
+  being typed when it changes is read again against it, so the countdown and the
+  button follow the field. A repaint keeps the cursor where it was.
 - **What the time means**: before Start it is the reset (estimated, or typed).
   While watching, once the loop is armed, it is the moment it is armed for: the
   reset plus the buffer, so it moves on by the buffer at that point. Until then it

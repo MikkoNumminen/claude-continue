@@ -943,6 +943,20 @@ def focus_after_swap(watching: bool) -> str:
     return "stop" if watching else "field"
 
 
+def hand_over(poll, fetch) -> None:
+    """The poll thread's work: ask ``fetch`` (ccusage's active block) and hand the
+    answer over in ``poll["incoming"]`` (one assignment), never writing the
+    estimate itself. The UI thread applies it (apply_poll) between handlers, so no
+    handler (a Start press, a commit) sees it change halfway."""
+    try:
+        block = fetch()
+        poll["incoming"] = (block.reset_at if block else None,
+                            "" if block else "no active window yet",
+                            "window" if block else "none")
+    except Exception:  # noqa: BLE001
+        poll["incoming"] = (None, "ccusage unavailable", "unavailable")
+
+
 def apply_poll(poll) -> bool:
     """Apply the estimate the poll thread handed over (``poll["incoming"]``) to
     ``poll``, on the UI thread: whether there was one. The thread never writes
@@ -2037,17 +2051,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         poll["busy"] = True
 
         def work():
-            # Handed over, not written into poll: the UI thread applies it at the
-            # top of its tick (apply_poll), so no handler (a Start press, a commit)
-            # sees the estimate change halfway, and the field is repainted in the
-            # tick the estimate changes.
             try:
-                block = ccusage.get_active_block()
-                poll["incoming"] = (block.reset_at if block else None,
-                                    "" if block else "no active window yet",
-                                    "window" if block else "none")
-            except Exception:  # noqa: BLE001
-                poll["incoming"] = (None, "ccusage unavailable", "unavailable")
+                hand_over(poll, ccusage.get_active_block)
             finally:
                 poll["busy"] = False
 
@@ -2157,6 +2162,15 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                 if focus == str(stop_button):
                     {"stop": stop_button, "field": reset_entry}[focus_after_swap(False)].focus_set()
             quota_button.config(state="normal" if startable else "disabled")
+
+    def take_estimate():
+        # Apply what the poll thread handed over. A time being typed is the user's
+        # clock time: read it again against the new estimate, so the countdown and
+        # the main button follow the field, not a correction of the old estimate.
+        if apply_poll(poll) and being_edited() and not override["bad"]:
+            commit_reset_time()
+            return True
+        return False
 
     def being_edited():
         # The cursor in the field with something typed: focus alone (as after
@@ -2385,7 +2399,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             root.geometry("%dx%d+%d+%d" % geometry)
 
     def refresh():
-        apply_poll(poll)  # the estimate the poll thread handed over, if any
+        take_estimate()  # the one the poll thread handed over, if any
         watching, stopping = controller.is_watching(), controller.is_stopping()
         settled = controller.take_settled_offset()
         if settled is not None:
@@ -2455,8 +2469,11 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                    "The estimate changed as you pressed. Check the time, then start again.")
             return True
 
-        # (The estimate can't change during this press: the poll thread hands it
-        # over, and the UI thread applies it between handlers, apply_poll.)
+        # An estimate handed over since the last tick is taken now: the field and
+        # the button showed the old one, so a changed one asks for another press.
+        # (It can't change during this press: the poll thread hands it over, and
+        # the UI thread applies it, apply_poll.)
+        take_estimate()
         if moved_under(poll["reset_at"]):
             return
         # Commit whatever is currently typed in the "Fire at" field FIRST. The offset

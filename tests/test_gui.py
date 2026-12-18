@@ -65,6 +65,7 @@ from claude_continue.gui import (
     estimate_moved_under,
     field_follows,
     apply_poll,
+    hand_over,
     field_edited,
     due_in_force,
     refusal_on_tick,
@@ -2410,6 +2411,21 @@ class TestStartAndStopSafety(unittest.TestCase):
         self.assertEqual((poll["reset_at"], poll["source"]), (None, "none"))
         self.assertNotIn("incoming", poll)
         self.assertFalse(apply_poll(poll))
+
+    def test_the_poll_thread_hands_over_and_never_writes_the_estimate(self):
+        a = datetime(2026, 12, 18, 17, 0, tzinfo=timezone.utc)
+        b = a + timedelta(hours=1)
+        poll = {"reset_at": a, "note": "", "source": "window"}
+        hand_over(poll, lambda: type("Block", (), {"reset_at": b})())
+        self.assertEqual(poll["reset_at"], a)          # untouched by the thread
+        self.assertEqual(poll["incoming"][0], b)
+
+        def fail():
+            raise RuntimeError("ccusage")
+
+        hand_over(poll, fail)
+        self.assertEqual(poll["reset_at"], a)
+        self.assertEqual(poll["incoming"], (None, "ccusage unavailable", "unavailable"))
 
     def test_a_field_with_an_error_is_read_as_typed(self):
         # nothing is painted over an error, so the guard would refuse every press
