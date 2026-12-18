@@ -1103,8 +1103,9 @@ def how_it_works(cfg, require_limit: bool) -> str:
     """The text behind "How it works": everything the window used to say in grey."""
     # What the main button does: terminal mode, with the switch as it is now (a
     # configured start_window is the quota button's, not this one's).
+    main = replace(cfg, start_window=False, require_limit=require_limit)
     return "\n\n".join((
-        watch_explanation(replace(cfg, start_window=False, require_limit=require_limit)),
+        watch_explanation(main),
         "Only continue sessions that hit the limit: when on, " + limit_mode_hint(
             True, cfg.text).rstrip(".") + ". When off, " + limit_mode_hint(False, cfg.text),
         "The time: estimated from your Claude usage. If it lands early or late, type "
@@ -1113,7 +1114,7 @@ def how_it_works(cfg, require_limit: bool) -> str:
         "Keep a usage window open: opens a fresh usage window at each reset, so your "
         "5-hour windows run back to back, and one at once if none is open. It sends a "
         "short headless request and types into no terminal.",
-        timing_explanation(cfg),
+        timing_explanation(cfg, sessions_drive=watch._sessions_can_drive(main)),
     ))
 
 
@@ -1124,10 +1125,12 @@ def _span(seconds: int) -> str:
     return "%d s" % seconds
 
 
-def timing_explanation(cfg) -> str:
+def timing_explanation(cfg, sessions_drive: bool = False) -> str:
     """When the app continues, as the settings in force make it (the config file or
     a CLAUDE_CONTINUE_ environment variable): the promise not to continue before the
-    time shown holds only with no fixed schedule and a buffer of 0 or more. Pure."""
+    time shown holds only with no fixed schedule and a buffer of 0 or more.
+    ``sessions_drive``: the main button's watch lets the sessions start a continue
+    with no window (watch._sessions_can_drive). Pure."""
     if cfg.at or cfg.every_hours:
         return ("Your settings (the config file or a CLAUDE_CONTINUE_ environment "
                 "variable) set a fixed schedule (at or every_hours): watching continues "
@@ -1142,12 +1145,12 @@ def timing_explanation(cfg) -> str:
                 "continues." % _span(cfg.buffer))
     after = ("at the reset" if cfg.buffer == 0
              else "%s after it (the buffer)" % _span(cfg.buffer))
+    sessions = (" When usage shows no window and the sessions report their reset, it "
+                "continues at the time shown." if sessions_drive else "")
     return ("Nothing is typed into a terminal before the time shown. Before you start, the "
             "time is the reset; the app continues %s, at once if that has passed, and "
-            "while watching the time shown is that moment. On Windows, with “Only "
-            "continue sessions that hit the limit” on, when usage shows no window and "
-            "the sessions report their reset, it continues at the time shown. A time "
-            "you typed is never continued before." % after)
+            "while watching the time shown is that moment.%s A time you typed is never "
+            "continued before." % (after, sessions))
 
 
 def parse_reset_input(raw_reset, text: str):

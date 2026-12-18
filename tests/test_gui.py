@@ -1743,10 +1743,20 @@ class TestWindowWords(unittest.TestCase):
         self.assertIn("90 s after it", timing_explanation(Config(buffer=90)))
         self.assertIn("continues at the reset", timing_explanation(Config(buffer=0)))
         self.assertIn("sessions report their reset, it continues at the time shown",
-                      timing_explanation(Config(buffer=90)))
-        # only there do the sessions start a continue (watch._sessions_can_drive)
-        self.assertIn("On Windows, with “Only continue sessions that hit the limit” on, "
-                      "when usage shows no window", timing_explanation(Config(buffer=90)))
+                      timing_explanation(Config(buffer=90), sessions_drive=True))
+
+    def test_the_sessions_path_is_described_only_where_the_watch_takes_it(self):
+        # said for every platform and mode, though only Windows continue-all with the
+        # limit gate on lets the sessions start a continue (watch._sessions_can_drive)
+        said = "sessions report their reset"
+        self.assertNotIn(said, timing_explanation(Config(buffer=90)))
+        with mock.patch("claude_continue.osenv.detect", return_value="windows"):
+            self.assertIn(said, how_it_works(Config(keystroke_all=True), True))
+            self.assertNotIn(said, how_it_works(Config(keystroke_all=True), False))
+            self.assertNotIn(said, how_it_works(Config(keystroke_all=True, tmux=True), True))
+            self.assertNotIn(said, how_it_works(Config(keystroke=True), True))
+        with mock.patch("claude_continue.osenv.detect", return_value="macos"):
+            self.assertNotIn(said, how_it_works(Config(keystroke_all=True), True))
 
     def test_how_it_works_carries_what_moved_out_of_the_window(self):
         text = how_it_works(Config(keystroke_all=True), True)

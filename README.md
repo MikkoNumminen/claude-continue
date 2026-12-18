@@ -168,9 +168,9 @@ instead.
 - **Wait until 19:42, then continue** — the one main button. It starts waiting and
   sends nothing before the time shown. A minute or two after it (the buffer), it
   resumes your paused Claude sessions, or at once if that moment has already
-  passed ("Continue in a moment"). On Windows, with the limit gate on, when your
-  usage can't show a window and the sessions themselves report their reset, it
-  continues at the time shown. A time
+  passed ("Continue in a moment"). On Windows in its default keystroke mode, with
+  the limit gate on, when your usage can't show a window and the sessions
+  themselves report their reset, it continues at the time shown. A time
   you typed is never continued before, even when the next window is far from it
   (unless your settings, the config file or a `CLAUDE_CONTINUE_` environment
   variable, give a negative `buffer` or a fixed schedule with `at` or `every_hours`,
