@@ -739,7 +739,7 @@ class TestNoWindowButSessionsParked(unittest.TestCase):
     forever while the sessions sat parked."""
 
     def _run(self, snap_fn, *, max_fires=None, stops_after=None, platform="windows",
-             fail=False, fire_clock=None, **cfgkw):
+             fail=False, **cfgkw):
         T0 = utc(2026, 6, 14, 6)
         fc = FakeClock(T0)
         fired = []
@@ -759,7 +759,7 @@ class TestNoWindowButSessionsParked(unittest.TestCase):
         with mock.patch("claude_continue.osenv.detect", return_value=platform):
             watch.run(cfg(**cfgkw), clock=fc.now, sleep=fc.sleep, get_block=lambda t: None,
                       perform=perform, snapshot=lambda: snap_fn(fc.now()), stop=stop,
-                      use_lock=False, max_fires=max_fires, fire_clock=fire_clock)
+                      use_lock=False, max_fires=max_fires)
         return T0, fired
 
     def test_never_with_the_limit_gate_off(self):
@@ -813,46 +813,6 @@ class TestNoWindowButSessionsParked(unittest.TestCase):
         T0, fired = self._run(snap, stops_after=900, retry_cap=2, retry_interval=120,
                               poll_interval=600)
         self.assertEqual(len(fired), 2)
-
-    def test_a_typed_time_holds_a_parked_session_until_then(self):
-        # "Wait until 08:00, then continue" pressed at 06:00 with no window: the
-        # parked session is continued at 08:00, not at once.
-        at = (utc(2026, 6, 14, 8)).astimezone()
-        T0, fired = self._run(lambda now: action_mod.Snapshot(known=True, ready=1),
-                              max_fires=1, stops_after=400,
-                              fire_clock=(at.hour, at.minute))
-        self.assertEqual(fired, [utc(2026, 6, 14, 8)])
-
-    def test_a_retry_after_the_typed_time_is_not_put_off_a_day(self):
-        at = (utc(2026, 6, 14, 8)).astimezone()
-        T0, fired = self._run(lambda now: action_mod.Snapshot(known=True, ready=1),
-                              stops_after=400, retry_cap=2, retry_interval=120, fail=True,
-                              fire_clock=(at.hour, at.minute))
-        self.assertEqual(len(fired), 2)
-        self.assertLess(fired[1] - fired[0], timedelta(hours=1))
-
-    def test_a_typed_time_used_by_the_sessions_is_not_warned_about_later(self):
-        # 08:00 typed at 06:00, parked sessions continued at 08:00, then a window: the
-        # typed time did its job, and isn't measured against that window.
-        at = (utc(2026, 6, 14, 8)).astimezone()
-        T0 = utc(2026, 6, 14, 6)
-        fc = FakeClock(T0)
-        logger = mock.Mock()
-        fired = []
-
-        def get_block(t):
-            return block(1, utc(2026, 6, 14, 12)) if fired else None
-
-        with mock.patch("claude_continue.osenv.detect", return_value="windows"):
-            watch.run(cfg(keystroke_all=True, require_limit=True), logger=logger,
-                      clock=fc.now, sleep=fc.sleep, get_block=get_block,
-                      perform=lambda c, dry_run=False: fired.append(fc.now()) or ["s"],
-                      snapshot=lambda: action_mod.Snapshot(known=True, ready=0 if fired else 1),
-                      stop=lambda: fc.now() > utc(2026, 6, 14, 9), use_lock=False,
-                      fire_clock=(at.hour, at.minute))
-        self.assertEqual(fired[:1], [utc(2026, 6, 14, 8)])
-        warned = " ".join(str(c.args[0]) for c in logger.warning.call_args_list)
-        self.assertNotIn("more than 5 h", warned)
 
     def test_a_parked_session_is_resumed_without_a_window(self):
         T0, fired = self._run(lambda now: action_mod.Snapshot(known=True, ready=1),
@@ -955,6 +915,77 @@ class TestAFireTimeTypedBeforeAnyWindow(unittest.TestCase):
         settled = [c.kwargs.get("extra", {}).get("cc_settled_offset")
                    for c in logger.info.call_args_list]
         self.assertIn(25 * 60, settled)
+
+class TestATypedTimeWithSessionsParked(unittest.TestCase):
+    """A time typed before any window, with the sessions parked: it holds them until
+    then, and only once. (Its own class, beside the parked-session tests above, so
+    it builds on their setup without changing it.)"""
+
+    def _run(self, snap_fn, *, max_fires=None, stops_after=None, platform="windows",
+             fail=False, fire_clock=None, **cfgkw):
+        T0 = utc(2026, 6, 14, 6)
+        fc = FakeClock(T0)
+        fired = []
+        sleeps = {"n": 0}
+
+        def perform(c, dry_run=False):
+            fired.append(fc.now())
+            if fail:
+                raise RuntimeError("the console refused")
+            return ["s"]
+
+        def stop():
+            sleeps["n"] += 1
+            return stops_after is not None and sleeps["n"] > stops_after
+
+        cfgkw = dict(dict(keystroke_all=True, require_limit=True), **cfgkw)
+        with mock.patch("claude_continue.osenv.detect", return_value=platform):
+            watch.run(cfg(**cfgkw), clock=fc.now, sleep=fc.sleep, get_block=lambda t: None,
+                      perform=perform, snapshot=lambda: snap_fn(fc.now()), stop=stop,
+                      use_lock=False, max_fires=max_fires, fire_clock=fire_clock)
+        return T0, fired
+
+
+    def test_a_typed_time_holds_a_parked_session_until_then(self):
+        # "Wait until 08:00, then continue" pressed at 06:00 with no window: the
+        # parked session is continued at 08:00, not at once.
+        at = (utc(2026, 6, 14, 8)).astimezone()
+        T0, fired = self._run(lambda now: action_mod.Snapshot(known=True, ready=1),
+                              max_fires=1, stops_after=400,
+                              fire_clock=(at.hour, at.minute))
+        self.assertEqual(fired, [utc(2026, 6, 14, 8)])
+
+    def test_a_retry_after_the_typed_time_is_not_put_off_a_day(self):
+        at = (utc(2026, 6, 14, 8)).astimezone()
+        T0, fired = self._run(lambda now: action_mod.Snapshot(known=True, ready=1),
+                              stops_after=400, retry_cap=2, retry_interval=120, fail=True,
+                              fire_clock=(at.hour, at.minute))
+        self.assertEqual(len(fired), 2)
+        self.assertLess(fired[1] - fired[0], timedelta(hours=1))
+
+    def test_a_typed_time_used_by_the_sessions_is_not_warned_about_later(self):
+        # 08:00 typed at 06:00, parked sessions continued at 08:00, then a window: the
+        # typed time did its job, and isn't measured against that window.
+        at = (utc(2026, 6, 14, 8)).astimezone()
+        T0 = utc(2026, 6, 14, 6)
+        fc = FakeClock(T0)
+        logger = mock.Mock()
+        fired = []
+
+        def get_block(t):
+            return block(1, utc(2026, 6, 14, 12)) if fired else None
+
+        with mock.patch("claude_continue.osenv.detect", return_value="windows"):
+            watch.run(cfg(keystroke_all=True, require_limit=True), logger=logger,
+                      clock=fc.now, sleep=fc.sleep, get_block=get_block,
+                      perform=lambda c, dry_run=False: fired.append(fc.now()) or ["s"],
+                      snapshot=lambda: action_mod.Snapshot(known=True, ready=0 if fired else 1),
+                      stop=lambda: fc.now() > utc(2026, 6, 14, 9), use_lock=False,
+                      fire_clock=(at.hour, at.minute))
+        self.assertEqual(fired[:1], [utc(2026, 6, 14, 8)])
+        warned = " ".join(str(c.args[0]) for c in logger.warning.call_args_list)
+        self.assertNotIn("more than 5 h", warned)
+
 
 
 if __name__ == "__main__":
