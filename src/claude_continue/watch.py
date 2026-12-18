@@ -121,7 +121,7 @@ def _next_plan(cfg: Config, now: datetime, get_block: BlockGetter, logger,
             logger.warning("the typed time %02d:%02d is more than 5 h from this window's "
                            "reset (%s); using the estimate", fire_clock[0], fire_clock[1],
                            _fmt(block.reset_at))
-            settled = cfg.reset_offset
+            settled = 0  # the estimate itself, not a correction from before
         cfg = replace(cfg, reset_offset=settled)
     already = (fired or {}).get(block.id, ())
     target = schedule.next_target(block, cfg.buffer, cfg.reset_offset)
@@ -455,6 +455,11 @@ def run(
         else:
             action_label = "send %r" % cfg.text
         logger.info("watch started (action: %s)", action_label)
+        # A typed time, as the instant it named when the watch started: the floor for
+        # a fire the sessions start with no window. Fixed once, so a retry a minute
+        # after it isn't put off to the same time tomorrow.
+        typed_floor = (schedule.next_clock(clock(), fire_clock[0], fire_clock[1])
+                       if fire_clock is not None else None)
         while not stop():
             if pending is not None:
                 plan = _Plan("fire", target=pending, block=pending_block,
@@ -492,12 +497,12 @@ def run(
                                    "window ccusage can see; leaving them to the next window",
                                    snap.ready, orphan_fires)
                 plan = _plan_from_sessions(snap, clock(), orphan_fires, cfg, logger) or plan
-                if fire_clock is not None and plan.kind == "fire" and plan.target is not None:
+                if fire_clock is not None and typed_floor is not None \
+                        and plan.kind == "fire" and plan.target is not None \
+                        and plan.target < typed_floor:
                     # A time the user typed is a promise not to continue before it.
-                    typed = schedule.next_clock(clock(), *fire_clock)
-                    if plan.target < typed:
-                        plan = replace(plan, target=typed, reason="%s; not before the "
-                                       "typed %02d:%02d" % (plan.reason, *fire_clock))
+                    plan = replace(plan, target=typed_floor, reason="%s; not before "
+                                   "the typed %02d:%02d" % (plan.reason, *fire_clock))
 
             if not_before is not None and plan.kind == "fire" and plan.block is not None \
                     and plan.target is not None and plan.target < not_before:

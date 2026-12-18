@@ -491,9 +491,9 @@ def update_decision(info, *, frozen):
         return "none", "up to date (v%s)" % info.current
     # info.latest is the tag (already "vX.Y.Z"); info.current is bare (e.g. "0.3.0").
     if not frozen:
-        return "none", "%s available — update from source with `git pull`" % info.latest
+        return "none", "%s available: run git pull" % info.latest
     if not info.asset_url:
-        return "none", "%s available, but no build for this platform" % info.latest
+        return "none", "%s: no build for this system" % info.latest
     return "prompt", "%s available" % info.latest
 
 
@@ -768,9 +768,10 @@ HINT_SET = "Set by you"
 HINT_CHECKING = "Checking your usage…"
 HINT_UNKNOWN = "Can't read your usage yet"
 HINT_NO_WINDOW = "No usage window yet"
-HINT_NEXT_WINDOW = "At your next usage window"
-HINT_OPENING = "Opening a usage window now"
+HINT_NEXT_WINDOW = "At your next window"
+HINT_OPENING = "Opening a window now"
 HINT_BAD_TIME = "Enter a time like 17:42"
+HINT_PAST_TIME = "That time has passed"
 HINT_FAR_TIME = "Over 5 hours from the estimate"
 _MAX_CORRECTION_S = 5 * 3600
 NOTE_IDLE = "Sends nothing until then."
@@ -778,7 +779,8 @@ LIMIT_NOT_SAVED = "Not saved for next time"  # under the switch when saving fail
 # Every hint the fire time can show, and the note under the action: one of each is
 # on screen at a time, and the budget test adds the longest of each.
 HELPER_LINES = (HINT_ESTIMATE, HINT_SET, HINT_CHECKING, HINT_UNKNOWN, HINT_NO_WINDOW,
-                HINT_NEXT_WINDOW, HINT_OPENING, HINT_BAD_TIME, HINT_FAR_TIME)
+                HINT_NEXT_WINDOW, HINT_OPENING, HINT_BAD_TIME, HINT_FAR_TIME,
+                HINT_PAST_TIME)
 
 
 def fire_view(raw_reset, offset_seconds: int, *, watching: bool = False,
@@ -814,8 +816,9 @@ def fire_view(raw_reset, offset_seconds: int, *, watching: bool = False,
         # watch panel name a time only when there is a countdown to it.
         if watching and armed is None:
             return (shown, "", HINT_OPENING if quota else HINT_NEXT_WINDOW)
-        if raw_reset is None and source == "unavailable":
-            return (shown, "", HINT_UNKNOWN)
+        if raw_reset is None and source in ("unavailable", "none") \
+                and not (watching and armed is not None):
+            return (shown, "", HINT_UNKNOWN if source == "unavailable" else HINT_NO_WINDOW)
         left = format_countdown(int((corrected - now).total_seconds()))
         return (shown, left, HINT_SET if by_user else HINT_ESTIMATE)
     kept = (" · %+d min kept" % mins) if mins else ""
@@ -928,7 +931,8 @@ def parse_reset_input(raw_reset, text: str):
     return (offset_from_clock(raw_reset, hh, mm), None)
 
 
-def reset_commit_state(raw_reset, text: str, current_offset: int, current_clock=None):
+def reset_commit_state(raw_reset, text: str, current_offset: int, current_clock=None,
+                       now: datetime | None = None):
     """Pure decision for committing the "Fire at" field: ``(offset, clock, error)``.
 
     ``clock`` is an ``(hour, minute)`` typed while there is no estimate to measure
@@ -955,6 +959,14 @@ def reset_commit_state(raw_reset, text: str, current_offset: int, current_clock=
     if raw_reset is None:
         return (current_offset, (hh, mm), None)
     offset = offset_from_clock(raw_reset, hh, mm)
+    if now is not None and raw_reset + timedelta(seconds=offset) <= now:
+        # The nearest HH:MM to the estimate has gone: a target in the past fires at
+        # once, whatever the button said. The next one, if it is still a correction
+        # of this window; otherwise say so.
+        ahead = schedule.settle_typed_time(raw_reset, hh, mm, now)
+        if ahead is None:
+            return (current_offset, current_clock, HINT_PAST_TIME)
+        offset = ahead
     if abs(offset) > _MAX_CORRECTION_S and offset != current_offset:
         # (Only a newly typed time: a correction already in force — from the config,
         # or a resumed watch — is the user's, and the shown time re-commits at Start.)
@@ -975,7 +987,7 @@ def settle_clock(raw_reset, offset: int, clock, now: datetime | None = None):
         return (offset, clock)
     settled = schedule.settle_typed_time(raw_reset, clock[0], clock[1],
                                          now or datetime.now(timezone.utc))
-    return (offset if settled is None else settled, None)
+    return (0 if settled is None else settled, None)  # 0: the estimate itself
 
 
 def reset_controls_state(*, watching: bool, offset: int, pending: bool = False):
@@ -1377,7 +1389,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     # which mode the running watch is in, so the right button shows "Stop"; "offset"
     # is the correction the running worker was started with — the countdown reads this
     # snapshot (not the live field), so a mid-watch edit can't make the label lie.
-    watch_mode: dict[str, Any] = {"quota": False, "offset": 0, "clock": None}
+    watch_mode: dict[str, Any] = {"quota": False, "offset": 0, "clock": None,
+                                  "require_limit": True}
     # user override of the fire time: a signed second correction to ccusage's reset
     # estimate (the "Fire at" field). Seeded from config (rounded to whole minutes —
     # the field is minute-granular) so a CLI/env value pre-fills it; a junk config
@@ -1447,9 +1460,9 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     reset_entry = ttk.Entry(time_row, width=5, font=fonts["time"], style="Time.TEntry")
     reset_entry.pack(side="left")
     time_left = ttk.Label(time_row, text="", style="Left.TLabel")
-    time_left.pack(side="left", padx=(px(16), 0))
     reset_estimate_btn = ttk.Button(time_row, text="Use estimate", style="Link.TButton")
-    reset_estimate_btn.pack(side="right")
+    reset_estimate_btn.pack(side="right")  # before the countdown: the control keeps its width
+    time_left.pack(side="left", padx=(px(16), 0))
     reset_hint = ttk.Label(outer, text="", style="Hint.TLabel", wraplength=px(400),
                            justify="left", anchor="w")
 
@@ -1878,7 +1891,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         reset_estimate_btn.config(state="normal" if btn_enabled else "disabled")
         # Shown only when there is something to go back from.
         if btn_enabled and not reset_estimate_btn.winfo_manager():
-            reset_estimate_btn.pack(side="right")
+            reset_estimate_btn.pack(side="right", before=time_left)
         elif not btn_enabled and reset_estimate_btn.winfo_manager():
             if str(root.tk.call("focus")) == str(reset_estimate_btn):
                 reset_entry.focus_set()  # don't strand the keyboard on a hidden control
@@ -1893,7 +1906,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         if controller.is_watching() or controller.is_stopping():
             return  # settings are locked while watching; ignore a stray late commit
         offset, clock, error = reset_commit_state(poll["reset_at"], reset_entry.get(),
-                                                  override["offset"], override["clock"])
+                                                  override["offset"], override["clock"],
+                                                  now=datetime.now(timezone.utc))
         override["offset"], override["clock"] = offset, clock
         override["bad"] = error is not None
         if error is not None:
@@ -2062,10 +2076,12 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         watch_mode["quota"] = quota
         watch_mode["offset"] = override["offset"]  # snapshot the offset the worker runs with
         watch_mode["clock"] = override["clock"]
+        watch_mode["require_limit"] = cfg.require_limit  # what this run sends under
         layout["told"], layout["warned"] = None, False  # the same failure twice is news
         # A time typed with no estimate yet: the loop measures it against the first
         # window it sees (watch.run's fire_clock).
         controller.start(cfg, fire_clock=override["clock"], not_before=not_before)
+        render_limit_mode()  # lock the switch now: a toggle after Start wouldn't apply
         render_reset_field()  # lock the field NOW, not on the next refresh tick (~1s later)
         poll_ccusage()
 

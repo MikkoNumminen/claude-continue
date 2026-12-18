@@ -823,6 +823,14 @@ class TestNoWindowButSessionsParked(unittest.TestCase):
                               fire_clock=(at.hour, at.minute))
         self.assertEqual(fired, [utc(2026, 6, 14, 8)])
 
+    def test_a_retry_after_the_typed_time_is_not_put_off_a_day(self):
+        at = (utc(2026, 6, 14, 8)).astimezone()
+        T0, fired = self._run(lambda now: action_mod.Snapshot(known=True, ready=1),
+                              stops_after=400, retry_cap=2, retry_interval=120, fail=True,
+                              fire_clock=(at.hour, at.minute))
+        self.assertEqual(len(fired), 2)
+        self.assertLess(fired[1] - fired[0], timedelta(hours=1))
+
     def test_a_parked_session_is_resumed_without_a_window(self):
         T0, fired = self._run(lambda now: action_mod.Snapshot(known=True, ready=1),
                               max_fires=1, stops_after=200)
@@ -904,6 +912,21 @@ class TestAFireTimeTypedBeforeAnyWindow(unittest.TestCase):
                   stop=lambda: len(fired) >= 1, use_lock=False, max_fires=1,
                   fire_clock=(typed_local.hour, typed_local.minute))
         return fired[0]
+
+    def test_a_far_typed_time_falls_back_to_the_estimate_not_an_old_correction(self):
+        # A -4 h correction from before, and a typed time too far to settle: firing
+        # at reset-4h would be in the past, at once.
+        T0, reset = utc(2026, 6, 14, 6), utc(2026, 6, 14, 8)
+        fc = FakeClock(T0)
+        fired = []
+        typed = (T0 - timedelta(hours=1)).astimezone()
+        watch.run(cfg(buffer=0, reset_offset=-4 * 3600), clock=fc.now, sleep=fc.sleep,
+                  get_block=lambda t: block(1, reset),
+                  perform=lambda c, dry_run=False: fired.append(fc.now()) or ["s"],
+                  snapshot=lambda: action_mod.Snapshot(known=False),
+                  stop=lambda: len(fired) >= 1, use_lock=False, max_fires=1,
+                  fire_clock=(typed.hour, typed.minute))
+        self.assertEqual(fired, [reset])
 
     def test_a_time_typed_for_tomorrow_never_fires_at_once(self):
         # At 06:00, 05:00 typed (for tomorrow) and a window resetting at 08:00: today's

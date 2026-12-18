@@ -129,7 +129,10 @@ def settle_typed_time(raw_reset, hh: int, mm: int, now: datetime) -> int | None:
     it would be kept for every later window too. Pure."""
     local = raw_reset.astimezone()
     naive = local.replace(hour=hh, minute=mm, second=0, microsecond=0, tzinfo=None)
-    ahead = [c for c in ((naive + timedelta(days=d)).astimezone() for d in (-1, 0, 1, 2))
+    # Both folds: on the night the clocks go back, HH:MM names two instants, and the
+    # second may still be ahead when the first is gone.
+    ahead = [c for c in ((naive + timedelta(days=d)).replace(fold=f).astimezone()
+                         for d in (-1, 0, 1, 2) for f in (0, 1))
              if c > now]
     if not ahead:
         return None

@@ -40,6 +40,7 @@ from claude_continue.gui import (
     fire_view,
     how_it_works,
     primary_label,
+    HINT_PAST_TIME,
     watch_commands,
     take_resume_note,
     config_fingerprint,
@@ -1183,6 +1184,18 @@ class TestFireView(unittest.TestCase):
                                           now=raw - timedelta(hours=1))
         self.assertEqual((left, hint), ("", HINT_NEXT_WINDOW))
 
+    def test_no_countdown_to_a_typed_time_with_no_window_to_measure_it(self):
+        time_text, left, hint = fire_view(None, 0, clock=(17, 42), source="none")
+        self.assertEqual((time_text, left, hint), ("17:42", "", HINT_NO_WINDOW))
+
+    def test_an_armed_watch_counts_down_whatever_the_windows_own_reading(self):
+        # The window's ccusage call failing says nothing about the loop's armed time.
+        now = datetime.now(timezone.utc)
+        armed = now + timedelta(hours=1)
+        _, left, _ = fire_view(None, 0, watching=True, armed=armed, clock=(1, 2),
+                               source="unavailable", now=now)
+        self.assertTrue(left.startswith("in "), left)
+
     def test_no_countdown_to_a_typed_time_while_usage_cant_be_read(self):
         # The loop waits for a usage reading to measure the time against; a countdown
         # to it promised a send that never came.
@@ -1230,7 +1243,8 @@ class TestFireView(unittest.TestCase):
     def test_a_time_typed_with_no_estimate_counts_down_to_its_next_occurrence(self):
         now = datetime.now(timezone.utc)
         at = (now + timedelta(hours=3)).astimezone()
-        time_text, left, hint = fire_view(None, 0, clock=(at.hour, at.minute), now=now)
+        time_text, left, hint = fire_view(None, 0, clock=(at.hour, at.minute), now=now,
+                                          source="checking")
         self.assertEqual((time_text, hint), (at.strftime("%H:%M"), HINT_SET))
         self.assertTrue(left.startswith("in 2h") or left.startswith("in 3h"), left)
 
@@ -1402,8 +1416,15 @@ class TestWindowWords(unittest.TestCase):
         hints = list(HELPER_LINES)
         for kwargs in ({}, {"watching": True}, {"watching": True, "quota": True}):
             hints.append(fire_view(None, 42 * 60, **kwargs)[2])  # "… · +42 min kept"
+        update_lines = [update_decision(UpdateInfo("0.15.2", latest, newer, name, url),
+                                        frozen=frozen)[1]
+                        for latest, newer, name, url, frozen in (
+                            ("v0.15.2", False, None, None, True),
+                            ("v0.16.0", True, "a.zip", "u", False),
+                            ("v0.16.0", True, None, None, True),
+                            ("v0.16.0", True, "a.zip", "u", True))]
         total = (max(words(h) for h in hints) + words(LIMIT_NOT_SAVED) + words(NOTE_IDLE)
-                 + words("Claude instances (3):") + words("up to date (v0.15.2)"))
+                 + words("Claude instances (3):") + max(words(u) for u in update_lines))
         self.assertLessEqual(total, 25)
         # and each is one short line, not a paragraph
         for line in hints + [LIMIT_NOT_SAVED, NOTE_IDLE]:
@@ -1518,6 +1539,25 @@ class TestSettleClock(unittest.TestCase):
         self.assertEqual(settle_clock(raw, 0, (17, 42), raw - timedelta(hours=3)),
                          (42 * 60, None))
 
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset to pin the timezone")
+    def test_the_second_pass_through_a_repeated_hour_is_still_ahead(self):
+        # New York falls back 02:00 -> 01:00 on 2026-11-01. At 01:10 EST (the second
+        # pass), 01:30 EST is still ahead though 01:30 EDT has gone.
+        from claude_continue import schedule
+        old_tz = os.environ.get("TZ")
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+        try:
+            now = datetime(2026, 11, 1, 6, 10, tzinfo=timezone.utc)   # 01:10 EST
+            raw = datetime(2026, 11, 1, 6, 20, tzinfo=timezone.utc)   # 01:20 EST
+            self.assertEqual(schedule.settle_typed_time(raw, 1, 30, now), 600)
+        finally:
+            if old_tz is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = old_tz
+            time.tzset()
+
     def test_a_typed_time_never_settles_into_the_past(self):
         # At 14:00, 13:00 typed (for tomorrow) measured against a 17:00 estimate: the
         # nearest 13:00 is today's, already gone, and a past target fires at once.
@@ -1529,9 +1569,11 @@ class TestSettleClock(unittest.TestCase):
 
     def test_a_typed_time_far_from_the_window_keeps_the_estimate(self):
         # 08:00 typed at 14:00 (meaning tomorrow), then a 19:00 window: -11 h today is
-        # past, +13 h tomorrow is no correction of this window. The estimate stands.
+        # past, +13 h tomorrow is no correction of this window. The estimate stands,
+        # not a correction left from before (-4 h would make it past again).
         raw = _local_raw(19, 0)
-        self.assertEqual(settle_clock(raw, 0, (8, 0), raw - timedelta(hours=5)), (0, None))
+        self.assertEqual(settle_clock(raw, -4 * 3600, (8, 0), raw - timedelta(hours=5)),
+                         (0, None))
 
     def test_unchanged_while_there_is_no_estimate(self):
         self.assertEqual(settle_clock(None, 0, (17, 42)), (0, (17, 42)))
@@ -1596,6 +1638,18 @@ class TestResetCommitState(unittest.TestCase):
         # dead-end the Start button) — it's a clean no-op.
         self.assertEqual(reset_commit_state(_local_raw(17, 0), "", 1234), (1234, None, None))
         self.assertEqual(reset_commit_state(None, " ", 0, (9, 5)), (0, (9, 5), None))
+
+    def test_a_time_already_passed_is_not_taken(self):
+        # At 14:00 against a 17:00 estimate, 13:00 is past: a -4 h correction fired
+        # at once while the button said "Wait until 13:00".
+        raw = _local_raw(17, 0)
+        now = raw - timedelta(hours=3)
+        offset, clock, error = reset_commit_state(raw, "13:00", 600, now=now)
+        self.assertEqual((offset, clock, error), (600, None, HINT_PAST_TIME))
+        # just after midnight's estimate, the next 00:10 is the answer, not refused
+        raw = _local_raw(23, 50)
+        self.assertEqual(reset_commit_state(raw, "00:10", 0, now=raw - timedelta(hours=1))[0],
+                         20 * 60)
 
     def test_a_far_correction_already_in_force_is_not_refused_again(self):
         # reset_offset over 5 h from the config: the shown time is re-committed at
