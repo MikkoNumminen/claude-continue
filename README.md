@@ -180,8 +180,9 @@ instead.
   zero-config too — it writes `continue` into each running Claude session's
   console (only those that hit the limit while the gate is on); on **WSL** it
   defaults to keystroke mode and types `continue` into your terminal window
-  (`--window-title`, default "Windows Terminal"). The CLI keeps keystroke opt-in. While watching, the same place shows **Watching · continues at
-  19:42** and **Stop watching**.
+  (`--window-title`, default "Windows Terminal"). The CLI keeps keystroke opt-in.
+  While watching, the same place shows **Watching · continues at 19:42** and
+  **Stop watching**.
 - **Only continue sessions that hit the limit** — the limit gate (`require_limit`).
   It's the one setting the GUI saves: toggling it writes `require_limit` to
   `config.json`, so the choice survives a restart (and the CLI and agent, which read
