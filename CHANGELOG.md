@@ -61,8 +61,10 @@ built as separate commits the owner may leave out.
 - **An update stops, untouched, when the old backup won't go**, instead of moving the
   app into it; the startup cleanup deletes a backup only under the update's lock.
   Update and Remove helpers delete their private temp folder with themselves.
-- **Huge numbers in the config and impossible clock times in the environment are
-  refused**, and two windows saving the checkbox at once no longer share a temp file.
+- **Huge numbers in the config, a repeat interval under a minute and impossible clock
+  times in the environment are refused**, and two windows saving the checkbox at once
+  no longer share a temp file.
+- **"Already running" names the lock file**, to check or clear it by hand.
 
 ### Documentation
 - README, AGENTS, CONTRIBUTING, ARCHITECTURE, llms.txt and TODO brought back in line with

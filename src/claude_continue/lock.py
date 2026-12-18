@@ -94,9 +94,12 @@ else:
 
 
 class AlreadyRunning(Exception):
-    def __init__(self, pid: int):
+    def __init__(self, pid: int, pidfile=None):
         self.pid = pid
-        super().__init__(f"another claude-continue watch is already running (pid {pid})")
+        # Named, so that a lock held by a pid this account can't look into (a reused
+        # pid now owned by a protected process) can be checked and cleared by hand.
+        where = "" if pidfile is None else "; its lock is %s" % pidfile
+        super().__init__(f"another claude-continue watch is already running (pid {pid}){where}")
 
 
 def _parse(text: str):
@@ -167,7 +170,7 @@ class PidLock:
                     self._nap(0.1)  # another process is between create and write
                     continue
                 if pid is not None and self._holder(pid, start):
-                    raise AlreadyRunning(pid) from None
+                    raise AlreadyRunning(pid, self.path) from None
                 # stale or our own pid — drop it and retry the exclusive create
                 try:
                     self.path.unlink()

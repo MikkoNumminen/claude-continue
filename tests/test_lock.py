@@ -95,8 +95,10 @@ class TestPidLock(unittest.TestCase):
     def test_the_same_process_still_holds_it(self):
         self.path.write_text("4242 1000")
         lock = PidLock(self.path, alive=lambda pid: True, started=lambda pid: 1000)
-        with self.assertRaises(AlreadyRunning):
+        with self.assertRaises(AlreadyRunning) as e:
             lock.acquire()
+        # the message says where the lock is, to check or clear it by hand
+        self.assertIn(str(self.path), str(e.exception))
 
     def test_the_pidfile_stays_readable_by_older_builds(self):
         # They read it with int(): "<pid> <start>" was stale to them, so they deleted

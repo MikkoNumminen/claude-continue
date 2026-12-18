@@ -234,6 +234,11 @@ class TestResolveRefusesUnusableValues(unittest.TestCase):
             cfg = config.resolve(config_path=self.path)
         self.assertEqual((cfg.buffer, cfg.every_hours), (Config().buffer, Config().every_hours))
 
+    def test_an_empty_environment_clock_time_turns_the_file_one_off(self):
+        self.path.write_text('{"at": "06:30"}', encoding="utf-8")
+        with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_AT": ""}):
+            self.assertIsNone(config.resolve(config_path=self.path).at)
+
     def test_an_impossible_environment_clock_time_is_dropped(self):
         with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_AT": "25:00"}):
             self.assertIsNone(config.resolve(config_path=self.path).at)

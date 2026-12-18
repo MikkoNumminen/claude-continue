@@ -786,12 +786,12 @@ def _allow_foreground_handoff() -> None:
 
 
 _PENDING_SUFFIX = ".cc-update-pending"
-# Written by the swap script beside <install>.old once the install is complete again, so
-# a later launch knows the backup is no longer the only intact copy.
 # The last line of a helper script: delete the script, then its private folder (empty
 # by then; a plain rmdir leaves it otherwise). One line, as cmd stops reading a file
 # that is gone.
 _DELETE_SELF_AND_FOLDER = 'del "%~f0" & rmdir "%~dp0" >NUL 2>&1'
+# Written by the swap script beside <install>.old once the install is complete again, so
+# a later launch knows the backup is no longer the only intact copy.
 _OLD_DONE_SUFFIX = ".done"
 _OLD_TOLD_SUFFIX = ".told"  # the "kept the backup" warning was shown
 # <install>.swap: a folder a swap helper holds while it works (see the script).

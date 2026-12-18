@@ -156,6 +156,8 @@ def _coerce_env(name: str, raw: str):
     if name in _LIST_FIELDS:
         return [p for p in (x.strip() for x in raw.split(",")) if p]
     if name in _CLOCK_FIELDS:
+        if not raw.strip():
+            return None  # set empty: unset, as "at": "" in the file is
         from .schedule import parse_hhmm
         parse_hhmm(raw)  # ValueError for 25:00: the setting below it stays
     return raw
