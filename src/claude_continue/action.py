@@ -105,8 +105,8 @@ def session_states(cfg: Config, now: Optional[datetime] = None) -> list:
 
 def _keyed_states(cfg: Config, now: Optional[datetime] = None) -> list:
     """``[(key, label, LimitState)]`` for every session this config would resume:
-    ``key`` names the session for as long as it lives (its process and that
-    process's start time on Windows, else its working directory), ``label`` is
+    ``key`` names the session for as long as it lives (its process id on Windows,
+    else its working directory), ``label`` is
     what is shown, which on Windows falls back to the pid when the working
     directory can't be read.
 
@@ -129,10 +129,11 @@ def _keyed_states(cfg: Config, now: Optional[datetime] = None) -> list:
             label = winterm.dir_label(cwd) or ("pid %s" % inst[1])
             # Keyed by process: the label falls back to the pid exactly when the
             # working directory can't be read, so it can't name a session.
-            started = inst[3] if len(inst) > 3 else None
-            # a recycled pid is another process: its start time tells them apart
-            key = "pid %s" % inst[1] if started is None else "pid %s@%s" % (inst[1], started)
-            out.append((key, label,
+            # By pid alone. Its start time would tell a recycled pid apart, but it
+            # isn't always readable, and a key that changes with it lets a parked
+            # session pass for another. A recycled pid can only hold the count, which
+            # withholds sends, never adds them.
+            out.append(("pid %s" % inst[1], label,
                         limits.state_for_cwd(cwd) if cwd else limits.UNKNOWN))
         return out
     return [(cwd, winterm.dir_label(cwd) or cwd, state)
