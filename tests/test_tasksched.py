@@ -1,3 +1,4 @@
+import io
 import os
 import shlex
 import shutil
@@ -337,14 +338,17 @@ class TestInstall(unittest.TestCase):
                 raise KeyboardInterrupt  # a second ^C
             return real(src, dst)
 
+        err = io.StringIO()
         with mock.patch("claude_continue.tasksched.os.replace", side_effect=replace), \
-             mock.patch("claude_continue.tasksched._run", return_value=_cp(1, err="x")):
+             mock.patch("claude_continue.tasksched._run", return_value=_cp(1, err="x")), \
+             mock.patch("sys.stderr", err):
             with self.assertRaises(KeyboardInterrupt):
                 tasksched.install(["cc"], [], None)
         kept = [f for f in self._files() if f.endswith(".old")]
         self.assertEqual(len(kept), 1)
         with open(os.path.join(os.path.dirname(self.path), kept[0])) as f:
             self.assertEqual(f.read(), "old wrapper")
+        self.assertIn(kept[0], err.getvalue())  # and said where it is
 
     def test_when_neither_wrapper_can_be_put_in_place_both_are_kept_and_named(self):
         self._old_wrapper()
@@ -361,8 +365,36 @@ class TestInstall(unittest.TestCase):
         self.assertIn("putting the new wrapper in place failed", str(err))
         self.assertIn("neither wrapper", str(err))
         files = self._files()
-        self.assertEqual(len([f for f in files if f.endswith(".old")]), 1)
-        self.assertEqual(len([f for f in files if f.endswith(".tmp")]), 1)
+        old = [f for f in files if f.endswith(".old")]
+        new = [f for f in files if f.endswith(".tmp")]
+        self.assertEqual((len(old), len(new)), (1, 1))
+        self.assertIn(old[0], str(err))  # where each one is, to move back by hand
+        self.assertIn(new[0], str(err))
+
+    def test_a_move_aside_that_fails_leaves_the_wrapper_and_no_reserved_name(self):
+        self._old_wrapper()
+        real = os.replace
+
+        def replace(src, dst):
+            if str(dst).endswith(".old"):
+                raise PermissionError("in use")
+            return real(src, dst)
+
+        with mock.patch("claude_continue.tasksched.os.replace", side_effect=replace):
+            err, run = self._install(_cp(0))
+        self.assertIn("moving the old wrapper aside failed", str(err))
+        run.assert_not_called()
+        self.assertEqual(self._read(), "old wrapper")
+        self.assertEqual(self._files(), ["run.cmd"])
+
+    def test_what_cant_be_read_after_a_failure_is_left_and_named(self):
+        # lexists says False for "can't tell": the empty reservation was moved
+        # over the only previous wrapper
+        self._old_wrapper()
+        with mock.patch("claude_continue.tasksched._gone", return_value=None):
+            err, _run = self._install(_cp(1, err="denied"))
+        self.assertIn("couldn't be read", str(err))
+        self.assertTrue(any(f.endswith(".old") for f in self._files()))
 
     def test_a_wrapper_that_cant_be_written_is_said(self):
         with mock.patch("claude_continue.tasksched._stage_wrapper",

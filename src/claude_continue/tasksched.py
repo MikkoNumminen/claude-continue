@@ -199,8 +199,15 @@ def install(launch_argv, watch_flags, cfg) -> str:
                 "schtasks /create failed (%d): %s"
                 % (rc, (proc.stderr or proc.stdout or "").strip()))
     except BaseException as e:
-        left = _undo(wrapper, staged, aside, reserved, moving, placing,
-                     asked=step == "creating the task", rc=rc)
+        try:
+            left = _undo(wrapper, staged, aside, reserved, moving, placing,
+                         asked=step == "creating the task", rc=rc)
+        except BaseException:
+            # cut off while putting back: say where each wrapper may be
+            sys.stderr.write("claude-continue: install stopped while putting the "
+                             "previous wrapper back: it is at %s or %s, the new one "
+                             "at %s or %s\n" % (aside or wrapper, wrapper, staged, wrapper))
+            raise
         if not isinstance(e, Exception):  # an interrupt stays one: what is left is said
             if left:
                 sys.stderr.write("claude-continue: install stopped; %s\n" % left)
@@ -221,10 +228,16 @@ def _undo(wrapper, staged, aside, reserved, moving, placing, *, asked, rc) -> st
     """Put back what a failed install changed. What happened is read from the files,
     not from flags set after each step (an interrupt can land between a move and its
     flag): the new wrapper is in place once its staged file is gone, and the old one
-    was moved once the wrapper is gone or the new one is in its place. Empty when
-    all is as it was, else what is left where."""
-    placed = placing and not os.path.lexists(staged)
-    moved = moving and (placed or not os.path.lexists(wrapper))
+    was moved once its name aside is no longer the empty file reserved. A reading
+    that fails changes nothing: every file is kept and named. Empty when all is as
+    it was, else what is left where."""
+    placed = _gone(staged) if placing else False
+    moved = (not _same_file(aside, reserved)) if moving and _readable(aside) else (
+        None if moving else False)
+    if placed is None or moved is None:
+        return ("what the failed install left couldn't be read; nothing more was "
+                "changed: the previous wrapper is at %s or %s, the new one at %s or %s"
+                % (aside, wrapper, staged, wrapper))
     if moved:
         try:
             os.replace(aside, wrapper)  # the old one back, over the new one if placed
@@ -236,9 +249,9 @@ def _undo(wrapper, staged, aside, reserved, moving, placing, *, asked, rc) -> st
             return ("neither wrapper could be put in place (%s): the previous one is "
                     "at %s and the new one at %s; move one of them to %s"
                     % (e, aside, staged, wrapper))
-    elif aside and reserved and _same_file(aside, reserved):
-        _unlink_quietly(aside)  # the empty name reserved, never used
-    if placed and not moved:
+    elif moving:
+        _unlink_quietly(aside)  # the empty name reserved, never used (checked above)
+    if placed and not moving:
         # a first install: none was there. Dropped unless a task may have been made:
         # kept after a /create that timed out (124) or was cut off (no exit), and
         # after one that failed for certain while a listing shows the task
@@ -248,6 +261,26 @@ def _undo(wrapper, staged, aside, reserved, moving, placing, *, asked, rc) -> st
             _drop_if_no_task(wrapper)
     _unlink_quietly(staged)
     return ""
+
+
+def _gone(name):
+    """True when ``name`` is not there, False when it is, None when that can't be
+    read (os.path.lexists says False for both)."""
+    try:
+        os.lstat(name)
+    except FileNotFoundError:
+        return True
+    except OSError:
+        return None
+    return False
+
+
+def _readable(name) -> bool:
+    try:
+        os.lstat(name)
+    except OSError:
+        return False
+    return True
 
 
 def _same_file(name, st) -> bool:
