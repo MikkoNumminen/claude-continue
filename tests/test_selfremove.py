@@ -174,6 +174,20 @@ class TestOnlyTheAppsOwnFolderIsDeleted(unittest.TestCase):
         # the keep is said by the front ends, not logged as another failure
         self.assertEqual(logged, ["agent removal failed: access denied"])
 
+    def test_the_settings_are_kept_for_an_agent_that_stays(self):
+        # DECISION U28: the agent runs with them (on WSL its wrapper is among them)
+        with mock.patch("claude_continue.winshortcut.unregister"), \
+             mock.patch.object(selfremove.scheduler, "uninstall",
+                               side_effect=RuntimeError("denied")), \
+             mock.patch.object(selfremove, "leftover_paths", return_value=["/cfg"]) as paths, \
+             mock.patch.object(selfremove, "leftover_files", return_value=["/lock"]) as files, \
+             mock.patch.object(selfremove, "removal_target", return_value=None):
+            summary = selfremove.remove(purge_config=True)
+        paths.assert_not_called()
+        files.assert_not_called()
+        self.assertTrue(summary["kept_settings"])
+        self.assertEqual(summary["deleted"], [])
+
 
 class TestRemovalTarget(unittest.TestCase):
     def test_source_has_no_target(self):

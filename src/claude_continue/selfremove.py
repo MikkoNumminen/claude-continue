@@ -183,7 +183,11 @@ def remove(*, purge_config: bool = True, logger=None) -> dict:
         summary["agent_failed"] = True
         log("agent removal failed: %s", e)
 
-    if purge_config:
+    if purge_config and summary["agent_failed"]:
+        # DECISION U28: the agent is still there and runs with these settings and
+        # locks (on WSL its wrapper lives among them): keep them for it.
+        summary["kept_settings"] = True
+    elif purge_config:
         for path in leftover_paths():
             try:
                 if os.path.isdir(path):

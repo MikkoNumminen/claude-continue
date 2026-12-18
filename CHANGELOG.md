@@ -42,7 +42,7 @@ built as separate commits the owner may leave out.
   when each is a plain file.
 - *(decision)* **Remove keeps the app when a step before it failed** (the agent, or
   the settings), says why, and can run again, instead of deleting the app under an
-  agent that still points at it.
+  agent that still points at it. When the agent stays, so do its settings.
 - *(decision)* **`doctor` counts the windows SendKeys will count**, so it no longer
   says OK for a target two windows match.
 - **`doctor` reads window titles as UTF-8**, so a title outside the console's code

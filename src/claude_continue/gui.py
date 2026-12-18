@@ -857,12 +857,16 @@ def remove_outcome(summary, errs):
     from .selfremove import BUNDLE_NOT_SCHEDULED
     if not (summary["frozen"] and not summary["bundle_scheduled"]):
         if errs and not summary["bundle_scheduled"]:
-            return ("done_warn", "Removed what it could; these steps failed:\n\n"
-                    + "\n".join(errs))
+            kept = (" Your settings are kept: the agent that is still there runs "
+                    "with them." if summary.get("kept_settings") else "")  # DECISION U28
+            return ("done_warn", "Removed what it could;%s these steps failed:\n\n"
+                    % kept + "\n".join(errs))
         return ("done", None)
     if summary.get("kept"):  # DECISION U28
         text = ("Removed what it could, and kept the app so Remove can run again "
                 "once this is fixed.")
+        if summary.get("kept_settings"):
+            text += " Your settings are kept too: the agent that is still there runs with them."
     elif [e for e in errs if not e.startswith(BUNDLE_NOT_SCHEDULED)]:
         text = ("Removed what it could, but couldn't delete the app itself — "
                 "please delete it manually.")

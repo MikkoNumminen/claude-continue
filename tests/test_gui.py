@@ -1696,6 +1696,9 @@ class TestRemoveOutcome(unittest.TestCase):
         self.assertEqual(phase, "error")
         self.assertIn("kept the app", text)
         self.assertNotIn("manually", text)
+        phase, text = remove_outcome({"frozen": False, "bundle_scheduled": False,
+                                      "kept_settings": True}, ["agent removal failed: x"])
+        self.assertIn("settings are kept", text)
 
     def test_done_when_the_app_goes_or_isnt_frozen(self):
         # the delete helper waits for the window: it closes at once
