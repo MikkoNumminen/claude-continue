@@ -941,6 +941,24 @@ class TestDownloadRetry(unittest.TestCase):
         with open(dest, "rb") as f:
             self.assertEqual(f.read(), b"second-attempt-bytes")
 
+    def test_a_redirect_off_the_allowlist_is_refused_before_the_body(self):
+        dest = self._dest()
+        resp = _FakeDownloadResp([b"payload-from-elsewhere"])
+        resp.geturl = lambda: "http://example.invalid/asset.zip"
+        with mock.patch("claude_continue.update.urllib.request.urlopen", return_value=resp):
+            with self.assertRaises(update.UpdateError):
+                update._download(_OK_URL, dest, 10.0, sleep=lambda s: None)
+        self.assertFalse(os.path.exists(dest))
+
+    def test_a_redirect_within_the_allowlist_is_followed(self):
+        dest = self._dest()
+        resp = _FakeDownloadResp([b"ok-bytes"])
+        resp.geturl = lambda: "https://release-assets.githubusercontent.com/x/asset.zip"
+        with mock.patch("claude_continue.update.urllib.request.urlopen", return_value=resp):
+            update._download(_OK_URL, dest, 10.0, sleep=lambda s: None)
+        with open(dest, "rb") as f:
+            self.assertEqual(f.read(), b"ok-bytes")
+
     def test_non_transient_fails_immediately(self):
         dest = self._dest()
         sleeps = []

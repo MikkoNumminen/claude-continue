@@ -292,9 +292,13 @@ def _download(url: str, dest: str, timeout: float, *, attempts: int = 3, sleep=t
     req = urllib.request.Request(url, headers={"User-Agent": _UA["User-Agent"]})
     for attempt in range(attempts):
         try:
-            with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as resp, \
-                    open(dest, "wb") as out:
-                shutil.copyfileobj(resp, out)
+            with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as resp:
+                # urllib follows redirects on its own, to any http/https/ftp host, so
+                # the allowlist above held only for the first hop. Check where the
+                # body actually comes from before taking a byte of it.
+                _check_url(_final_url(resp, url))
+                with open(dest, "wb") as out:
+                    shutil.copyfileobj(resp, out)
             if digest is not None:
                 _verify_digest(dest, digest)
             return
@@ -303,6 +307,13 @@ def _download(url: str, dest: str, timeout: float, *, attempts: int = 3, sleep=t
                 sleep(1.0 * (attempt + 1))  # 1s, 2s — matches check()
                 continue
             raise
+
+
+def _final_url(resp, requested: str) -> str:
+    """The URL a response was served from after any redirects."""
+    geturl = getattr(resp, "geturl", None)
+    final = geturl() if callable(geturl) else None
+    return final if isinstance(final, str) and final else requested
 
 
 def _is_corrupt_body(e) -> bool:
