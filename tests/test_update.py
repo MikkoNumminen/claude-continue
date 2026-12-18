@@ -417,6 +417,44 @@ class TestWindowsDirSwapScriptLive(unittest.TestCase):
         holder.stdout.read(1)  # block until the CWD lock is established
         return holder
 
+    def test_a_failed_restore_keeps_the_backup_and_no_stale_marker_vouches_for_it(self):
+        # The new tree lands without its exe, so the script rolls back; the backup is
+        # held (as a process's current directory), so moving it back fails. It is then
+        # the only copy: it must survive, and no ".done" marker may say it is safe to
+        # drop — not even one an earlier update left behind.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install, new = self._make_trees(d)
+        os.remove(os.path.join(new, "claude-continue.exe"))
+        old = install + ".old"
+        done = old + update._OLD_DONE_SUFFIX
+        with open(done, "w") as f:
+            f.write("ok")  # left by an earlier, successful update
+        script = update.windows_dir_swap_script(install, new, relaunch=False, pid=999999,
+                                                wait_s=5)
+        lines = script.split("\r\n")
+        # Hold <install>.old the moment it exists: run the script up to the move-aside,
+        # hold, then run the rest. Splitting at the robocopy line keeps the order real.
+        cut = next(i for i, line in enumerate(lines) if line.startswith("robocopy"))
+        first = os.path.join(d, "first.cmd")
+        rest = os.path.join(d, "rest.cmd")
+        with open(first, "w", newline="") as f:
+            f.write("\r\n".join(lines[:cut] + ["exit /b 0"]) + "\r\n")
+        with open(rest, "w", newline="") as f:
+            f.write("\r\n".join(["@echo off"] + lines[cut:]) + "\r\n")
+        run = dict(cwd=tempfile.gettempdir(), timeout=90, stdout=subprocess.DEVNULL,
+                   stderr=subprocess.DEVNULL)
+        subprocess.run(["cmd", "/c", first], **run)
+        self.assertTrue(os.path.isdir(old))
+        self.assertFalse(os.path.exists(done))  # the stale marker went first
+        holder = self._hold_dir(old)
+        subprocess.run(["cmd", "/c", rest], **run)
+        holder.kill()
+        holder.wait(timeout=5)
+        self.assertEqual(self._read(old, "claude-continue.exe"), "OLD")
+        self.assertEqual(self._read(old, "_internal", "lib.dll"), "OLDDLL")
+        self.assertFalse(os.path.exists(done))
+
     def test_rename_path_swaps_a_free_install(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, ignore_errors=True)
@@ -658,11 +696,40 @@ class TestPrivateHelperScripts(unittest.TestCase):
         self.assertNotEqual(first, second)
         self.assertNotEqual(os.path.dirname(first), tempfile.gettempdir())
 
+    def test_a_folder_that_only_shares_the_name_keeps_its_contents(self):
+        isolated = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, isolated, True)
+        theirs = os.path.join(isolated, update._HELPER_PREFIX + "project")
+        os.mkdir(theirs)
+        for name in ("notes.txt", "claude-continue-update.cmd"):
+            open(os.path.join(theirs, name), "w").close()
+        os.utime(theirs, (0, 0))
+        exe = os.path.join(isolated, "claude-continue.exe")
+        open(exe, "w").close()
+        with mock.patch("claude_continue.update.tempfile.gettempdir", return_value=isolated), \
+             mock.patch("claude_continue.update.is_frozen", return_value=True), \
+             mock.patch("claude_continue.update.sys.executable", exe), \
+             mock.patch("claude_continue.update.osenv.detect", return_value="windows"):
+            update.cleanup_stale_update()
+        self.assertEqual(sorted(os.listdir(theirs)), ["claude-continue-update.cmd", "notes.txt"])
+
+    def test_the_swap_clears_an_earlier_marker_before_touching_the_backup(self):
+        lines = update.windows_dir_swap_script(r"C:\app", r"C:\new", True, pid=1).split("\r\n")
+        done = "C:\\app.old" + update._OLD_DONE_SUFFIX
+        clear = lines.index('del "%s" >NUL 2>&1' % done)
+        self.assertEqual(lines[clear + 1], 'if exist "%s" goto ccrelaunch' % done)
+        self.assertLess(clear, lines.index('rmdir /S /Q "C:\\app.old" >NUL 2>&1'))
+        # and a rollback never falls through into the backup removal
+        restore = lines.index('move /Y "C:\\app.old" "C:\\app" >NUL 2>&1')
+        self.assertEqual(lines[restore + 1], "goto ccrelaunch")
+
     def test_reaps_old_helper_folders_with_the_update_leftovers(self):
         isolated = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, isolated, True)
         helper = os.path.join(isolated, update._HELPER_PREFIX + "abc")
         os.mkdir(helper)
+        for name in ("claude-continue-update.cmd", "cc-update-wait.txt"):
+            open(os.path.join(helper, name), "w").close()
         os.utime(helper, (0, 0))
         exe = os.path.join(isolated, "claude-continue.exe")
         open(exe, "w").close()

@@ -462,6 +462,13 @@ def _spawn_macos_relauncher(bundle: str) -> None:
 
 
 _HELPER_PREFIX = "cc-helper-"
+# Everything this app ever writes into one of those folders. A folder holding
+# anything else isn't ours, whatever its name, and is left alone.
+_HELPER_FILES = frozenset({
+    "claude-continue-update.cmd", "claude-continue-remove.cmd",
+    "claude-continue-remove.sh", "claude-continue-relaunch.sh",
+    "cc-update-wait.txt", "cc-remove-wait.txt",
+})
 
 
 def private_script_path(name: str) -> str:
@@ -633,6 +640,11 @@ def windows_dir_swap_script(install_dir: str, new_tree: str, relaunch: bool, *,
         "goto ccwait",
         ":ccswap",
         'del "%s" >NUL 2>&1' % wait_file,
+        # A marker left by an earlier update would vouch for THIS swap's backup: the
+        # next launch would drop <dir>.old even if this swap fails. Clear it first, and
+        # don't swap at all if it won't go.
+        'del "%s" >NUL 2>&1' % done,
+        'if exist "%s" goto ccrelaunch' % done,
         # clear any stale backup, then move the live install dir aside.
         'rmdir /S /Q "%s" >NUL 2>&1' % old,
         'move /Y "%s" "%s" >NUL 2>&1' % (install_dir, old),
@@ -652,6 +664,9 @@ def windows_dir_swap_script(install_dir: str, new_tree: str, relaunch: bool, *,
         # cleanup_stale_update still sees it.
         'if exist "%s" goto ccrelaunch' % install_dir,
         'move /Y "%s" "%s" >NUL 2>&1' % (old, install_dir),
+        # Never on to :ccok from here: if that move failed, <dir>.old is the only
+        # copy left and :ccok would delete it. A move that worked left nothing to drop.
+        "goto ccrelaunch",
         ":ccok",
         # drop the backup — reached only on a clean success or a completed restore,
         # NEVER when <dir>.old is the only surviving copy. The marker says so to the
@@ -836,14 +851,39 @@ def cleanup_stale_update() -> str | None:
         import glob
         import time
         cutoff = time.time() - 3600
-        leftovers = (glob.glob(os.path.join(tempfile.gettempdir(), "cc-update-*"))
-                     + glob.glob(os.path.join(tempfile.gettempdir(), _HELPER_PREFIX + "*")))
-        for d in leftovers:
+        for d in glob.glob(os.path.join(tempfile.gettempdir(), "cc-update-*")):
             try:
                 if os.path.isdir(d) and os.path.getmtime(d) < cutoff:
                     shutil.rmtree(d, ignore_errors=True)
             except OSError:
                 continue  # vanished / locked — next launch tries again
+        for d in glob.glob(os.path.join(tempfile.gettempdir(), _HELPER_PREFIX + "*")):
+            try:
+                if os.path.isdir(d) and os.path.getmtime(d) < cutoff:
+                    remove_helper_folder(d)
+            except OSError:
+                continue
     except OSError:
         pass
     return warning
+
+
+def remove_helper_folder(path: str) -> bool:
+    """Remove a helper-script folder of ours: only the files this app writes there,
+    then the folder itself, which fails if anything else is in it. Returns whether
+    it is gone. Never recursive: a folder that merely shares the name keeps its
+    contents."""
+    try:
+        names = os.listdir(path)
+    except OSError:
+        return False
+    if any(name not in _HELPER_FILES or not os.path.isfile(os.path.join(path, name))
+           for name in names):
+        return False
+    try:
+        for name in names:
+            os.remove(os.path.join(path, name))
+        os.rmdir(path)
+    except OSError:
+        return False
+    return True
