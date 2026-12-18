@@ -589,10 +589,11 @@ class TestInstall(unittest.TestCase):
                 tasksched.install(["cc"], [], None)
         self.assertEqual(self._read(), "old wrapper")
         said = err.getvalue()
-        self.assertRegex(said, r"previous wrapper is at [^;,]*\.old, or at %s if that is "
-                         r"gone;" % re.escape(self.path))
-        self.assertRegex(said, r"; the new one at [^;,]*\.tmp, or at %s while [^;,]*\.old "
-                         r"is there" % re.escape(self.path))
+        d = re.escape(os.path.dirname(self.path) + os.sep)  # the folder may hold , or ;
+        self.assertRegex(said, r"previous wrapper is at %srun-[^;,\\/]*\.old, or at %s if "
+                         r"that is gone;" % (d, re.escape(self.path)))
+        self.assertRegex(said, r"; the new one at %srun-[^;,\\/]*\.tmp, or at %s while "
+                         r"%srun-[^;,\\/]*\.old is there" % (d, re.escape(self.path), d))
         self.assertNotIn("new one at %s" % self.path, said)
 
     def test_a_cut_off_before_the_old_wrapper_went_back_names_it_aside(self):
@@ -621,8 +622,9 @@ class TestInstall(unittest.TestCase):
         # once that is gone), the new one is at run.cmd while the .old is there
         self.assertRegex(said, r"previous wrapper is at %s, or at %s if that is gone;"
                          % (re.escape(aside), re.escape(self.path)))
-        self.assertRegex(said, r"; the new one at [^;,]*\.tmp, or at %s while %s is there"
-                         % (re.escape(self.path), re.escape(aside)))
+        d = re.escape(os.path.dirname(self.path) + os.sep)  # the folder may hold , or ;
+        self.assertRegex(said, r"; the new one at %srun-[^;,\\/]*\.tmp, or at %s while %s "
+                         r"is there" % (d, re.escape(self.path), re.escape(aside)))
         self.assertNotIn("new one at %s" % aside, said)  # the .old is never the new one
 
     def test_an_unreadable_first_install_after_create_worked_says_the_task_was_made(self):
