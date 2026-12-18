@@ -1604,6 +1604,13 @@ class TestResetCommitState(unittest.TestCase):
         # but the same time typed anew, over another correction, is refused
         self.assertEqual(reset_commit_state(raw, "13:00", 0, now=now)[2], HINT_PAST_TIME)
 
+    def test_the_far_check_measures_from_the_correction_in_force_on_entry(self):
+        # +6 h in force, "16:00" shown; deleting the "1" commits 6:00 (-4 h) as a key
+        # is released; typing it back must not be refused as far.
+        raw = _local_raw(10, 0)
+        self.assertEqual(reset_commit_state(raw, "16:00", -4 * 3600, in_force=6 * 3600),
+                         (6 * 3600, None, None))
+
     def test_a_far_correction_already_in_force_is_not_refused_again(self):
         # reset_offset over 5 h from the config: the shown time is re-committed at
         # every Start, and refusing it blocked every start.

@@ -969,7 +969,7 @@ def reset_commit_state(raw_reset, text: str, current_offset: int, current_clock=
         if ahead is None:
             return (current_offset, current_clock, HINT_PAST_TIME)
         offset = ahead
-    if abs(offset) > _MAX_CORRECTION_S and offset != current_offset:
+    if abs(offset) > _MAX_CORRECTION_S and offset != in_force:
         # (Only a newly typed time: a correction already in force — from the config,
         # or a resumed watch — is the user's, and the shown time re-commits at Start.)
         # DECISION T12: a usage window is five hours long, so a time further than that
