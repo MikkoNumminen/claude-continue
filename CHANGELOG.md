@@ -70,9 +70,10 @@ built as separate commits the owner may leave out.
   `( ) @ !`** (`John (Work)`), which cmd split, instead of saying they were under
   way while nothing ran.
 - **Remove and Update refuse a temp folder with `% & ^`** in its path (an account
-  named `A&B`; only `%` breaks the helper, `& ^` are refused as a precaution):
-  Remove before writing its helper, Update before downloading, instead of saying
-  the app was going, or fetching a build it could not install.
+  named `A&B`; `%` breaks Update's helper script, the rest are refused as a
+  precaution): Remove before writing its helper, Update before it says it is
+  downloading, instead of saying the app was going, or fetching a build it could
+  not install. A Remove that leaves the app now says why.
 - **Huge numbers in the config, a repeat interval under a minute and impossible clock
   times in the environment are refused** (`--every` says why; 0 is off everywhere,
   without a warning), and two windows saving the checkbox at once no longer share a

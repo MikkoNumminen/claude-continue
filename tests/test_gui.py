@@ -12,6 +12,7 @@ from claude_continue.action import ActionError
 from claude_continue.config import Config
 from claude_continue.gui import (
     WatchController,
+    remove_failure_text,
     capped_in,
     dialog_text,
     effective_cfg,
@@ -1671,3 +1672,14 @@ class TestBeginUpdateCheck(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestRemoveFailureText(unittest.TestCase):
+    def test_it_says_why_the_app_stayed(self):
+        # The reasons Remove logged were collected and never shown: a user whose
+        # temp folder was refused had no way to find out why.
+        text = remove_failure_text(r"C:\app", ["the temp folder contains characters"])
+        self.assertIn("delete it manually", text)
+        self.assertIn(r"C:\app", text)
+        self.assertIn("the temp folder contains characters", text)
+        self.assertNotIn("\n\n", remove_failure_text(None, []))

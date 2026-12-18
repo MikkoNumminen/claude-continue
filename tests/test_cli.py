@@ -289,6 +289,25 @@ class TestUpdateCommand(unittest.TestCase):
         ap.assert_called_once()
 
 
+    def test_a_temp_folder_update_cant_use_is_said_before_downloading(self):
+        from claude_continue import update
+        from claude_continue.update import UpdateInfo
+        info = UpdateInfo("0.5.1", "v0.6.0", True, "a.zip", "https://x")
+        args = cli.build_parser().parse_args(["update", "--apply"])
+        with mock.patch.object(update, "check", return_value=info), \
+             mock.patch.object(update, "is_frozen", return_value=True), \
+             mock.patch.object(update.osenv, "detect", return_value="windows"), \
+             mock.patch.object(update.tempfile, "gettempdir", return_value=r"C:\A&B\Temp"), \
+             mock.patch.object(update, "apply_update") as ap, \
+             mock.patch("builtins.print") as out:
+            rc = cli.cmd_update(args)
+        self.assertEqual(rc, 1)
+        ap.assert_not_called()
+        printed = " ".join(str(c.args[0]) for c in out.call_args_list)
+        self.assertNotIn("downloading", printed)
+        self.assertIn("temp folder", printed)
+
+
 class TestParser(unittest.TestCase):
     def test_each_subcommand_parses(self):
         p = cli.build_parser()

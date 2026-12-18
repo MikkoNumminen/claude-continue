@@ -375,10 +375,7 @@ def apply_update(info: UpdateInfo, *, timeout: float = 180.0, relaunch: bool = T
         raise UpdateError("running from source — update with `git pull` (or pip), not the button")
 
     plat = osenv.detect()
-    if plat == "windows":
-        # The download lands under it and the helper runs from it: refused now, not
-        # after the whole build has been fetched and unpacked.
-        _assert_swap_safe_path(tempfile.gettempdir(), "the temp folder")
+    preflight()
     tmp = tempfile.mkdtemp(prefix="cc-update-")
     # Use a self-chosen filename, never the (attacker-influenceable) asset name,
     # so it can't traverse paths or inject into the Windows helper script. Both
@@ -516,10 +513,20 @@ _SH_DELETE_SELF_AND_FOLDER = 'rm -f "$0"; rmdir "$(dirname "$0")" 2>/dev/null\n'
 # inside quotes; ``& < > | ^`` are cmd operators/escape; CR/LF end a statement.
 # ``% & ^`` are legal in Windows names (an account called A&B has such a profile
 # folder); ``< > | "`` and CR/LF are not. Every path in the scripts is quoted and
-# the helper's command line keeps its path one quoted word (cmd_script_command),
-# so of the legal ones only ``%`` actually breaks them; ``& ^`` are refused as a
-# precaution, like the rest, rather than emit a script one unquoted use would break.
+# the helper's command line keeps its path one quoted word (cmd_script_command).
+# Of the legal ones, ``%`` breaks a path written into a script (Update's names the
+# download folder under temp: a lone % is dropped there); on a command line only
+# a ``%NAME%`` of a defined variable would. ``& ^`` break neither: they, and ``%``
+# where it wouldn't break anything, are refused as a precaution.
 _BAT_UNSAFE_CHARS = set('%&<>|^"') | {"\r", "\n"}
+
+
+def preflight() -> None:
+    """Raise UpdateError now for what would stop an update after its download: on
+    Windows, a temp folder the helper can't run from. The front ends call it before
+    they say "downloading", and apply_update calls it again."""
+    if osenv.detect() == "windows":
+        _assert_swap_safe_path(tempfile.gettempdir(), "the temp folder")
 
 
 def cmd_script_command(path: str) -> str:
@@ -538,7 +545,7 @@ def _assert_swap_safe_path(path: str, label: str) -> None:
     bad = sorted(_BAT_UNSAFE_CHARS & set(path))
     if bad:
         raise UpdateError(
-            "%s contains characters that would break the update script (%s): %r"
+            "%s contains characters that would break the helper script (%s): %r"
             % (label, " ".join(repr(c) for c in bad), path)
         )
 

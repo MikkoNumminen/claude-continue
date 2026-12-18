@@ -427,6 +427,7 @@ def cmd_update(args) -> int:
         print("  run `claude-continue update --apply` to download and replace this build.")
         return 0
     try:
+        update.preflight()  # what would stop it after the download, said first
         print("downloading %s…" % info.asset_name)
         target = update.apply_update(info, relaunch=False)
         print("installed %s -> %s" % (info.latest, target))

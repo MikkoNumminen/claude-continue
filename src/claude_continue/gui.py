@@ -844,6 +844,18 @@ def reset_controls_state(*, watching: bool, has_estimate: bool, offset: int):
     return (entry_enabled, btn_enabled)
 
 
+def remove_failure_text(bundle, errs) -> str:
+    """What Remove says when the app itself couldn't be deleted: that, where it is,
+    and why (the reasons it logged, which the window used to drop). Pure."""
+    text = ("Removed your settings and the background agent, but couldn't "
+            "delete the app itself — please delete it manually.")
+    if bundle:
+        text += "\n%s" % bundle
+    if errs:
+        text += "\n\n" + "\n".join(errs)
+    return text
+
+
 def begin_update_check(upd, *, auto: bool, now: float) -> bool:
     """Decide what a click on Update (``auto`` False) or a background re-check
     (``auto`` True) does to the update state ``upd``. Returns True when a new
@@ -1726,6 +1738,12 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         threading.Thread(target=work, daemon=True).start()
 
     def _start_apply(info):
+        try:
+            update.preflight()  # what would stop it after the download, said first
+        except update.UpdateError as e:
+            upd["error"] = str(e)
+            upd["phase"] = "error"
+            return
         upd["phase"] = "applying"
         upd["msg"] = "downloading %s…" % info.latest
 
@@ -1767,9 +1785,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                 # the agent are gone but the app survives — surface that, don't
                 # report a clean "done" and quit.
                 if summary["frozen"] and not summary["bundle_scheduled"]:
-                    where = ("\n%s" % summary["bundle"]) if summary["bundle"] else ""
-                    rem["error"] = ("Removed your settings and the background agent, but couldn't "
-                                    "delete the app itself — please delete it manually." + where)
+                    rem["error"] = remove_failure_text(summary["bundle"], errs)
                     rem["phase"] = "error"
                 else:
                     rem["phase"] = "done"
