@@ -153,17 +153,32 @@ def _stage_wrapper(launch_argv, watch_flags) -> str:
 
 
 def install(launch_argv, watch_flags, cfg) -> str:
-    # The new wrapper takes its place only once the task is created: an install
-    # that fails leaves the wrapper a task may run now (one a listing may not show,
-    # made elevated) as it was, and a first one leaves none (a wrapper left marks a
-    # task that may be there, and made every later uninstall refuse). A wrapper
-    # was written in place before: a failed re-install changed what the old task
-    # runs, and a write that failed emptied it.
+    # The task is created last, after the new wrapper is in place, and a failure at
+    # any step puts back what was there: the old wrapper (moved aside under a name
+    # of its own, never read or rewritten) or none. So a failed install never leaves
+    # a task it made without its wrapper (one uninstall can't see: the wrapper marks
+    # a task that may be there), nor changes what an old task runs, nor deletes a
+    # task. Only when /create itself failed on a first install is the new wrapper
+    # kept, unless a listing that ran shows no task: a /create that timed out or was
+    # interrupted may have made one.
     staged = _stage_wrapper(launch_argv, watch_flags)
-    wrapper = str(wrapper_path())
-    existed = os.path.lexists(wrapper)
+    path = wrapper_path()
+    wrapper = str(path)
     tr = tr_value(wrapper, wsl=osenv.is_wsl(), distro=os.environ.get("WSL_DISTRO_NAME", ""))
+    aside = None    # the name the old wrapper is moved to, once reserved
+    moved = False   # the old wrapper is there
+    placed = False  # the new one is in place
+    asked = False   # /create ran (it may have made a task, even when it failed)
     try:
+        if os.path.lexists(wrapper):
+            fd, aside = tempfile.mkstemp(prefix=path.stem + "-", suffix=".old",
+                                         dir=str(path.parent))
+            os.close(fd)
+            os.replace(wrapper, aside)
+            moved = True
+        os.replace(staged, wrapper)
+        placed = True
+        asked = True
         proc = _run([
             _schtasks(), "/create", "/tn", TASK_NAME, "/tr", tr,
             "/sc", "onlogon", "/rl", "highest", "/f",
@@ -172,37 +187,55 @@ def install(launch_argv, watch_flags, cfg) -> str:
             raise RuntimeError(
                 "schtasks /create failed (%d): %s"
                 % (proc.returncode, (proc.stderr or proc.stdout or "").strip()))
-        try:
-            os.replace(staged, wrapper)
-        except BaseException as e:
-            why = _not_in_place(wrapper, e, existed)
-            if isinstance(e, OSError):
-                raise RuntimeError(why) from e
-            raise
+    except BaseException as e:
+        first = placed and not moved  # no wrapper was there before this install
+        left = _put_back(wrapper, aside, moved, drop_new=first and not asked)
+        if left and moved:
+            aside = None  # the previous wrapper is there: kept, and said where
+        if first and asked:
+            _drop_if_no_task(wrapper)
+        if left:
+            raise RuntimeError("%s; %s" % (e, left)) from e
+        if isinstance(e, OSError):
+            raise RuntimeError("couldn't put the wrapper %s in place (%s); nothing "
+                               "was changed" % (wrapper, e)) from e
+        raise
     finally:
-        if os.path.lexists(staged):  # ours: made by this call, never anything else
-            try:
-                os.unlink(staged)
-            except OSError:
-                pass
+        for name in (staged, aside):  # ours: made by this call, never anything else
+            if name and os.path.lexists(name):
+                try:
+                    os.unlink(name)
+                except OSError:
+                    pass
     return tr
 
 
-def _not_in_place(wrapper, error, existed) -> str:
-    """The task was created but its wrapper couldn't be put in place: say what is
-    left. With a wrapper there, the task runs it, with its settings, as before the
-    install. With none, the task is deleted again: a task with no wrapper is one
-    uninstall can't see (the wrapper marks a task that may be there)."""
-    if existed:
-        return ("the task was created, but its wrapper %s couldn't be updated (%s): "
-                "it runs the previous one, with its previous settings; run install "
-                "again" % (wrapper, error))
-    if _run([_schtasks(), "/delete", "/tn", TASK_NAME, "/f"]).returncode == 0:
-        return ("its wrapper %s couldn't be put in place (%s), so the task was "
-                "deleted again: run install again" % (wrapper, error))
-    return ("the task was created, but its wrapper %s couldn't be put in place (%s) "
-            "and the task couldn't be deleted again: delete the %s task in Task "
-            "Scheduler, then run install again" % (wrapper, error, TASK_NAME))
+def _put_back(wrapper, aside, moved, drop_new) -> str:
+    """After a failed install: the old wrapper back where it was, or the new one
+    gone (``drop_new``). Empty when done, else what is left where."""
+    try:
+        if moved:
+            os.replace(aside, wrapper)
+        elif drop_new:
+            os.unlink(wrapper)
+    except OSError as e:
+        if moved:
+            return ("the previous wrapper couldn't be put back (%s): it is at %s; "
+                    "move it to %s" % (e, aside, wrapper))
+        return "the new wrapper %s couldn't be removed (%s)" % (wrapper, e)
+    return ""
+
+
+def _drop_if_no_task(wrapper) -> None:
+    """A first install whose /create failed: its wrapper goes only when a listing
+    that ran shows no task (one that timed out or was interrupted may have made
+    one, and the wrapper marks it for uninstall)."""
+    listing = _run([_schtasks(), "/query", "/fo", "csv", "/nh"])
+    if listing.returncode == 0 and not _listed(listing.stdout):
+        try:
+            os.unlink(wrapper)
+        except OSError:
+            pass
 
 
 def _listed(csv_text: str) -> bool:
@@ -226,9 +259,9 @@ def uninstall(purge=False) -> bool:
         # Gone only when a listing of every task, which did run, lacks it, and no
         # wrapper of ours is left: a query of the one task fails the same way for
         # "not there" and "denied", and a listing can leave out a task the user may
-        # not read (one made elevated). The wrapper is put in place by an
-        # install whose task was created, and deleted after a delete that worked, so
-        # it marks a task that may be there.
+        # not read (one made elevated). The wrapper is in place before an
+        # install creates its task, and deleted after a delete that worked, so it
+        # marks a task that may be there.
         # (Messages are localized: no text is matched.)
         listing = _run([_schtasks(), "/query", "/fo", "csv", "/nh"])
         listed = listing.returncode != 0 or _listed(listing.stdout)

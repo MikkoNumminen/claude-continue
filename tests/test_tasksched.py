@@ -176,21 +176,44 @@ class TestInstall(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o755)
         self.assertEqual(self._files(), ["run.cmd"])
 
-    def test_a_failed_install_leaves_no_wrapper(self):
+    def test_a_failed_install_leaves_no_wrapper_when_no_task_is_listed(self):
         # a wrapper left marks a task that may be there: every uninstall refused
-        err, run = self._install(_cp(1, err="denied"))
+        err, run = self._install(_cp(1, err="denied"), _cp(0, '"\\Other","N/A"\n'))
         self.assertIsInstance(err, RuntimeError)
         self.assertEqual(self._files(), [])
-        self.assertEqual(run.call_count, 1)
+
+    def test_a_failed_first_install_keeps_its_wrapper_when_a_task_may_be_there(self):
+        # /create timed out (124) or was cut off: it may have made the task, which
+        # uninstall finds by its wrapper; the listing failed too
+        err, run = self._install(_cp(124, err="timed out"), _cp(1))
+        self.assertIsInstance(err, RuntimeError)
+        self.assertEqual(self._files(), ["run.cmd"])
 
     def test_a_failed_reinstall_leaves_the_wrapper_the_old_task_runs(self):
         # an elevated task a listing doesn't show may run it: what it runs is
         # unchanged (it was overwritten, a stricter --require-limit lost)
         self._old_wrapper()
-        err, _run = self._install(_cp(1, err="denied"))
+        err, run = self._install(_cp(1, err="denied"))
         self.assertIsInstance(err, RuntimeError)
         self.assertEqual(self._read(), "old wrapper")
         self.assertEqual(self._files(), ["run.cmd"])
+        self.assertEqual(run.call_count, 1)  # no task deleted, nothing listed
+
+    def test_the_task_is_created_only_with_its_wrapper_in_place(self):
+        # created first, a wrapper that then couldn't be put in place left a task
+        # with none (uninstall can't see it) or one running the old settings
+        seen = []
+
+        def create(argv, *a, **k):
+            seen.append(self._read())
+            return _cp(0)
+
+        self._old_wrapper()
+        with mock.patch("claude_continue.tasksched._run", side_effect=create), \
+             mock.patch.dict(os.environ, {osenv.PLATFORM_ENV: "windows"}):
+            tasksched.install(["cc"], ["--buffer", "120"], None)
+        self.assertIn("--buffer", seen[0])
+        self.assertEqual(self._files(), ["run.cmd"])  # the old one isn't kept aside
 
     def test_a_write_that_fails_leaves_the_wrapper_whole(self):
         # a flag the code page can't encode emptied the wrapper a task runs
@@ -215,34 +238,51 @@ class TestInstall(unittest.TestCase):
         with open(beside, "w") as f:
             f.write("not ours")
         self._install(_cp(0))
-        with open(beside) as f:
-            self.assertEqual(f.read(), "not ours")
         self._install(_cp(1, err="denied"))
         with open(beside) as f:
             self.assertEqual(f.read(), "not ours")
         self.assertEqual(self._files(), ["run.cmd", "run.cmd.new"])
 
-    def test_a_first_install_with_no_wrapper_put_in_place_deletes_its_task(self):
-        # a task with no wrapper is one uninstall can't see (it said "none
-        # installed" and Remove went on while an elevated task stayed)
-        with mock.patch("claude_continue.tasksched.os.replace",
-                        side_effect=PermissionError("in use")):
-            err, run = self._install(_cp(0), _cp(0))
-        self.assertIn("deleted again", str(err))
-        self.assertIn("/delete", run.call_args_list[1][0][0])
-        self.assertEqual(self._files(), [])
-        with mock.patch("claude_continue.tasksched.os.replace",
-                        side_effect=PermissionError("in use")):
-            err, _run = self._install(_cp(0), _cp(1, err="denied"))
-        self.assertIn("Task Scheduler", str(err))
-
-    def test_a_wrapper_that_cant_be_swapped_in_is_said(self):
+    def test_a_wrapper_that_cant_be_put_in_place_changes_nothing(self):
+        # the swap fails before any task is asked for
         self._old_wrapper()
-        with mock.patch("claude_continue.tasksched.os.replace",
-                        side_effect=PermissionError("in use")):
-            err, _run = self._install(_cp(0))
-        self.assertIsInstance(err, RuntimeError)
-        self.assertIn("previous settings", str(err))
+        real = os.replace
+
+        def replace(src, dst):
+            if str(dst) == self.path and not str(src).endswith(".old"):
+                raise PermissionError("in use")
+            return real(src, dst)
+
+        with mock.patch("claude_continue.tasksched.os.replace", side_effect=replace):
+            err, run = self._install(_cp(0))
+        self.assertIn("nothing was changed", str(err))
+        run.assert_not_called()
+        self.assertEqual(self._read(), "old wrapper")
+        self.assertEqual(self._files(), ["run.cmd"])
+
+    def test_a_previous_wrapper_that_cant_be_put_back_is_kept_and_said(self):
+        self._old_wrapper()
+        real = os.replace
+
+        def replace(src, dst):
+            if str(src).endswith(".old"):
+                raise PermissionError("in use")
+            return real(src, dst)
+
+        with mock.patch("claude_continue.tasksched.os.replace", side_effect=replace):
+            err, _run = self._install(_cp(1, err="denied"))
+        self.assertIn("couldn't be put back", str(err))
+        kept = [f for f in self._files() if f.endswith(".old")]
+        self.assertEqual(len(kept), 1)  # never deleted: the message names it
+        self.assertIn(kept[0], str(err))
+        with open(os.path.join(os.path.dirname(self.path), kept[0])) as f:
+            self.assertEqual(f.read(), "old wrapper")
+
+    def test_an_interrupt_puts_back_the_previous_wrapper(self):
+        self._old_wrapper()
+        with mock.patch("claude_continue.tasksched._run", side_effect=KeyboardInterrupt):
+            with self.assertRaises(KeyboardInterrupt):
+                tasksched.install(["cc"], [], None)
         self.assertEqual(self._read(), "old wrapper")
         self.assertEqual(self._files(), ["run.cmd"])
 

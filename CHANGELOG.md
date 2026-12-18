@@ -85,10 +85,10 @@ built as separate commits the owner may leave out.
   timeout) is now an error, not "nothing to uninstall": it counts as absent only
   when a listing of every task that ran lacks it and no wrapper of ours is left
   (the error says which file to delete if you removed the task yourself). An install
-  writes the new wrapper to a file of its own and puts it in place only once the
-  task is created: one that fails leaves the wrapper there (and what the old task
-  runs) as it was, and a first one leaves none (a task created whose wrapper can't be put in
-  place is deleted again). The window stops its watch and lets go of its own
+  puts the new wrapper in place before it creates the task, and a failure at any step
+  puts back what was there (the old wrapper, moved aside under a name of its own, or
+  none): a failed install no longer changes what an old task runs, leaves a task
+  without its wrapper, or empties the wrapper when a flag can't be encoded. The window stops its watch and lets go of its own
   log before Remove deletes the folder it is in, and removes nothing if the watch
   won't stop. A settings folder left behind is
   reported, not called deleted, and `uninstall --app` exits 1 when any step failed
