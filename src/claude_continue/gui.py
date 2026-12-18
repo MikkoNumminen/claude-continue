@@ -680,7 +680,7 @@ def _build_style(root, fonts, p):  # pragma: no cover - needs a display
     # quiet, so the accent stays on the one primary action
     style.configure("Link.TButton", background=p["bg"], foreground=p["muted"],
                     font=fonts["body"], borderwidth=0, focuscolor=p["text"],
-                    focusthickness=1, relief="flat", padding=(4, 2))
+                    focusthickness=1, relief="flat", padding=(1, 2))
     style.map("Link.TButton",
               background=[("active", p["bg"]), ("pressed", p["bg"])],
               foreground=[("active", p["text"]), ("disabled", p["disabled_fg"])])
@@ -1306,7 +1306,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     def px(n):
         return int(round(n * ui_scale))
 
-    ttk.Style(root).configure("Body.TCheckbutton", indicatorsize=px(12))
+    ttk.Style(root).configure("Body.TCheckbutton", indicatorsize=px(12),
+                              indicatormargin=(0, 0, px(6), 0))
     root.configure(background=palette["bg"])
 
     # One padded container holds everything on a 4/8/16/24 spacing grid.
