@@ -549,9 +549,51 @@ class TestInstall(unittest.TestCase):
              mock.patch("sys.stderr", new_callable=io.StringIO) as err:
             with self.assertRaises(KeyboardInterrupt):
                 tasksched.install(["cc"], [], None)
-        self.assertIn("install stopped", err.getvalue())
-        self.assertNotIn(self.path, err.getvalue())
+        self.assertIn("untouched at %s" % self.path, err.getvalue())
+        self.assertNotIn("or %s" % self.path, err.getvalue())  # not named as the new one
         self.assertEqual(self._read(), "old wrapper")
+
+    def test_a_cut_off_clean_up_after_a_failed_move_names_run_cmd_as_the_old_wrapper(self):
+        # the move aside failed; cut off while removing the reservation: it said the
+        # previous wrapper may be at the empty .old, and the new one at run.cmd
+        self._old_wrapper()
+        real = os.replace
+
+        def replace(src, dst):
+            if str(src) == self.path:
+                raise PermissionError("denied")
+            return real(src, dst)
+        with mock.patch("claude_continue.tasksched.os.replace", side_effect=replace), \
+             mock.patch("claude_continue.tasksched._unlink_quietly",
+                        side_effect=KeyboardInterrupt), \
+             mock.patch("claude_continue.tasksched._run") as run, \
+             mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            with self.assertRaises(KeyboardInterrupt):
+                tasksched.install(["cc"], [], None)
+        run.assert_not_called()
+        said = err.getvalue()
+        self.assertIn("previous wrapper is at %s, or at" % self.path, said)
+        self.assertNotIn("or %s" % self.path, said)  # run.cmd is never the new one
+        self.assertEqual(self._read(), "old wrapper")
+
+    def test_an_unreadable_first_install_after_create_worked_says_the_task_was_made(self):
+        class CutOff(int):  # 0, and an interrupt as it is first tested
+            cut = []
+
+            def __ne__(self, other):
+                if not self.cut:
+                    self.cut.append(1)
+                    raise KeyboardInterrupt
+                return int(self) != other
+        proc = _cp(0)
+        proc.returncode = CutOff(0)
+        with mock.patch("claude_continue.tasksched._run", side_effect=[proc]), \
+             mock.patch("claude_continue.tasksched._gone",
+                        side_effect=self._unreadable(lambda n: n.endswith(".tmp"))), \
+             mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            with self.assertRaises(KeyboardInterrupt):
+                tasksched.install(["cc"], [], None)
+        self.assertIn("task was made", err.getvalue())
 
     def test_a_wrapper_that_cant_be_deleted_after_a_clean_listing_is_said_so(self):
         # it said a task may have been made, and to run uninstall, which refuses

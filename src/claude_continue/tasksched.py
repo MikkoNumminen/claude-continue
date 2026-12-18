@@ -205,15 +205,11 @@ def install(launch_argv, watch_flags, cfg) -> str:
             left = _undo(wrapper, staged, aside, reserved, moving, placing,
                          asked=step == "creating the task", rc=rc)
         except BaseException:
-            # cut off while putting back: say where each wrapper may be
-            if aside:
-                _say("install stopped while putting the previous wrapper back: it is "
-                     "at %s or %s, the new one at %s or %s" % (aside, wrapper, staged,
-                                                              wrapper))
-            elif placing:
-                _say("install stopped: the new wrapper is at %s or %s" % (staged, wrapper))
-            else:  # what is at the wrapper's name was there before: not ours
-                _say("install stopped: the new wrapper is at %s" % staged)
+            # cut off while putting back: say where each wrapper may be, naming a
+            # file as the new one only where the new one may have gone
+            _say("install stopped: " + _cut_off_note(wrapper, staged, aside, moving,
+                                                     placing, step == "creating the task",
+                                                     rc))
             raise
         if not isinstance(e, Exception):  # an interrupt stays one: what is left is said
             if left:
@@ -229,6 +225,31 @@ def install(launch_argv, watch_flags, cfg) -> str:
         except OSError:
             pass
     return tr
+
+
+def _task_note(asked, rc) -> str:
+    """What a failed first install says of a task /create may have made."""
+    if not asked:
+        return ""
+    if rc == 0:
+        return " (a %s task was made, and runs it at logon; run uninstall to remove it)" \
+            % TASK_NAME
+    return (" (a %s task may have been made, and would run it at logon; run uninstall "
+            "to remove it)" % TASK_NAME)
+
+
+def _cut_off_note(wrapper, staged, aside, moving, placing, asked, rc) -> str:
+    """Where each wrapper may be when putting back was itself cut off."""
+    if placing:
+        old = ("the previous wrapper is at %s or %s, " % (aside, wrapper)) if aside else ""
+        return "%sthe new one at %s or %s%s" % (old, staged, wrapper,
+                                               "" if aside else _task_note(asked, rc))
+    if moving:  # the new one never left its staged name, so what is at wrapper is old
+        return ("the previous wrapper is at %s, or at %s if that is gone; the new one "
+                "at %s" % (wrapper, aside, staged))
+    empty = ("; %s is an empty placeholder" % aside) if aside else ""
+    return ("the previous wrapper, if any, is untouched at %s; the new one is at %s%s"
+            % (wrapper, staged, empty))
 
 
 def _undo(wrapper, staged, aside, reserved, moving, placing, *, asked, rc) -> str:
@@ -258,8 +279,7 @@ def _undo(wrapper, staged, aside, reserved, moving, placing, *, asked, rc) -> st
     if placed is None:
         # the old one surely moved (placing began after its move): put it back,
         # whatever the new one did; the new one is left where it may be
-        task = (" (a %s task may have been made, and would run it at logon; run "
-                "uninstall to remove it)" % TASK_NAME) if asked and rc != 0 else ""
+        task = _task_note(asked, rc)
         if not moved:
             return ("what the failed install left couldn't be read; nothing more was "
                     "changed: the new wrapper is at %s or %s%s" % (staged, wrapper, task))
