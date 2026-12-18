@@ -46,5 +46,12 @@ class TestSandbox(unittest.TestCase):
                                        is_alive=lambda pid: True)
 
 
+class TestOffline(unittest.TestCase):
+    def test_a_network_connection_is_caught(self):
+        import socket
+        with self.assertRaises(_support.RealMachineTouched):
+            socket.create_connection(("192.0.2.1", 443), timeout=0.1)
+
+
 if __name__ == "__main__":
     unittest.main()

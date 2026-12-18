@@ -292,10 +292,9 @@ def _download(url: str, dest: str, timeout: float, *, attempts: int = 3, sleep=t
     req = urllib.request.Request(url, headers={"User-Agent": _UA["User-Agent"]})
     for attempt in range(attempts):
         try:
-            with urllib.request.urlopen(req, timeout=timeout, context=_ssl_context()) as resp:
-                # urllib follows redirects on its own, to any http/https/ftp host, so
-                # the allowlist above held only for the first hop. Check where the
-                # body actually comes from before taking a byte of it.
+            with _open_download(req, timeout) as resp:
+                # Each redirect hop is checked before it is followed (_CheckedRedirects);
+                # the final URL is checked again before a byte of the body is taken.
                 _check_url(_final_url(resp, url))
                 with open(dest, "wb") as out:
                     shutil.copyfileobj(resp, out)
@@ -307,6 +306,22 @@ def _download(url: str, dest: str, timeout: float, *, attempts: int = 3, sleep=t
                 sleep(1.0 * (attempt + 1))  # 1s, 2s — matches check()
                 continue
             raise
+
+
+class _CheckedRedirects(urllib.request.HTTPRedirectHandler):
+    """Follow a redirect only to a host on the allowlist. urllib's own handler goes
+    to any http/https/ftp host, so a hop through somewhere else was requested
+    before anything could look at it."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        _check_url(urllib.parse.urljoin(req.full_url, newurl))
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+def _open_download(req, timeout):
+    opener = urllib.request.build_opener(
+        urllib.request.HTTPSHandler(context=_ssl_context()), _CheckedRedirects())
+    return opener.open(req, timeout=timeout)
 
 
 def _final_url(resp, requested: str) -> str:

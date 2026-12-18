@@ -79,6 +79,22 @@ def _no_real_console_writes():
 
 _no_real_console_writes()
 
+
+def _no_network():
+    """Tests stay offline. A mock aimed at the wrong function (urlopen after the
+    download moved to its own opener) once let a test fetch from GitHub."""
+    import socket
+
+    def refuse(*_a, **_k):
+        raise RealMachineTouched("network connection from a test")
+
+    socket.socket.connect = refuse
+    socket.socket.connect_ex = refuse
+    socket.create_connection = refuse
+
+
+_no_network()
+
 FIXTURES = os.path.join(os.path.dirname(__file__), "fixtures")
 
 

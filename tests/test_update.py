@@ -1028,7 +1028,7 @@ class TestDownloadRetry(unittest.TestCase):
         dest = self._dest()
         resp2 = _FakeDownloadResp([b"second-attempt-bytes"])
         sleeps = []
-        with mock.patch("claude_continue.update.urllib.request.urlopen",
+        with mock.patch("claude_continue.update._open_download",
                         side_effect=[self._http(504, "Gateway Time-out"), resp2]) as uo:
             update._download(_OK_URL, dest, 10.0, sleep=sleeps.append)
         self.assertEqual(uo.call_count, 2)
@@ -1040,16 +1040,43 @@ class TestDownloadRetry(unittest.TestCase):
         dest = self._dest()
         resp = _FakeDownloadResp([b"payload-from-elsewhere"])
         resp.geturl = lambda: "http://example.invalid/asset.zip"
-        with mock.patch("claude_continue.update.urllib.request.urlopen", return_value=resp):
+        with mock.patch("claude_continue.update._open_download", return_value=resp):
             with self.assertRaises(update.UpdateError):
                 update._download(_OK_URL, dest, 10.0, sleep=lambda s: None)
         self.assertFalse(os.path.exists(dest))
+
+    def _redirect(self, to):
+        handler = update._CheckedRedirects()
+        req = urllib.request.Request(_OK_URL)
+        return handler.redirect_request(req, None, 302, "Found", {}, to)
+
+    def test_each_redirect_hop_is_checked_before_it_is_followed(self):
+        with self.assertRaises(update.UpdateError):
+            self._redirect("https://example.invalid/asset.zip")
+        with self.assertRaises(update.UpdateError):
+            self._redirect("http://objects.githubusercontent.com/asset.zip")
+        nxt = self._redirect("https://release-assets.githubusercontent.com/x/asset.zip")
+        self.assertEqual(nxt.full_url, "https://release-assets.githubusercontent.com/x/asset.zip")
+
+    def test_the_download_uses_the_checking_opener(self):
+        handlers = []
+        real = urllib.request.build_opener
+
+        def build(*hs):
+            handlers.extend(type(h) for h in hs)
+            return real(*hs)
+
+        with mock.patch("claude_continue.update.urllib.request.build_opener", build), \
+             mock.patch("urllib.request.OpenerDirector.open", side_effect=OSError("offline")):
+            with self.assertRaises(OSError):
+                update._open_download(urllib.request.Request(_OK_URL), 1.0)
+        self.assertIn(update._CheckedRedirects, handlers)
 
     def test_a_redirect_within_the_allowlist_is_followed(self):
         dest = self._dest()
         resp = _FakeDownloadResp([b"ok-bytes"])
         resp.geturl = lambda: "https://release-assets.githubusercontent.com/x/asset.zip"
-        with mock.patch("claude_continue.update.urllib.request.urlopen", return_value=resp):
+        with mock.patch("claude_continue.update._open_download", return_value=resp):
             update._download(_OK_URL, dest, 10.0, sleep=lambda s: None)
         with open(dest, "rb") as f:
             self.assertEqual(f.read(), b"ok-bytes")
@@ -1057,7 +1084,7 @@ class TestDownloadRetry(unittest.TestCase):
     def test_non_transient_fails_immediately(self):
         dest = self._dest()
         sleeps = []
-        with mock.patch("claude_continue.update.urllib.request.urlopen",
+        with mock.patch("claude_continue.update._open_download",
                         side_effect=[self._http(404, "Not Found")]) as uo:
             with self.assertRaises(urllib.error.HTTPError) as cm:
                 update._download(_OK_URL, dest, 10.0, sleep=sleeps.append)
@@ -1069,7 +1096,7 @@ class TestDownloadRetry(unittest.TestCase):
         dest = self._dest()
         sleeps = []
         errs = [self._http(504, "Gateway Time-out") for _ in range(3)]
-        with mock.patch("claude_continue.update.urllib.request.urlopen", side_effect=errs) as uo:
+        with mock.patch("claude_continue.update._open_download", side_effect=errs) as uo:
             with self.assertRaises(urllib.error.HTTPError) as cm:
                 update._download(_OK_URL, dest, 10.0, sleep=sleeps.append)
         self.assertIs(cm.exception, errs[-1])
@@ -1095,7 +1122,7 @@ class TestDownloadRetry(unittest.TestCase):
             1, "[SSL: DECRYPTION_FAILED_OR_BAD_RECORD_MAC] decryption failed or bad record mac")
         resp = _FakeDownloadResp([b"clean-second-attempt"])
         sleeps = []
-        with mock.patch("claude_continue.update.urllib.request.urlopen",
+        with mock.patch("claude_continue.update._open_download",
                         side_effect=[bad_mac, resp]) as uo:
             update._download(_OK_URL, dest, 10.0, sleep=sleeps.append)
         self.assertEqual(uo.call_count, 2)
@@ -1109,7 +1136,7 @@ class TestDownloadRetry(unittest.TestCase):
         resp1 = _FakeDownloadResp(
             [b"first-half"], raise_after=ssl.SSLError(1, "[SSL: DECRYPTION_FAILED_OR_BAD_RECORD_MAC] bad"))
         resp2 = _FakeDownloadResp([b"whole-clean-body"])
-        with mock.patch("claude_continue.update.urllib.request.urlopen",
+        with mock.patch("claude_continue.update._open_download",
                         side_effect=[resp1, resp2]) as uo:
             update._download(_OK_URL, dest, 10.0, sleep=lambda s: None)
         self.assertEqual(uo.call_count, 2)
@@ -1120,7 +1147,7 @@ class TestDownloadRetry(unittest.TestCase):
         dest = self._dest()
         resp1 = _FakeDownloadResp([b"cut"], raise_after=http.client.IncompleteRead(b"cut"))
         resp2 = _FakeDownloadResp([b"complete"])
-        with mock.patch("claude_continue.update.urllib.request.urlopen",
+        with mock.patch("claude_continue.update._open_download",
                         side_effect=[resp1, resp2]) as uo:
             update._download(_OK_URL, dest, 10.0, sleep=lambda s: None)
         self.assertEqual(uo.call_count, 2)
@@ -1130,7 +1157,7 @@ class TestDownloadRetry(unittest.TestCase):
         # paper over exactly the case the verification exists to catch
         dest = self._dest()
         sleeps = []
-        with mock.patch("claude_continue.update.urllib.request.urlopen",
+        with mock.patch("claude_continue.update._open_download",
                         side_effect=[ssl.SSLCertVerificationError("self-signed certificate")]) as uo:
             with self.assertRaises(ssl.SSLCertVerificationError):
                 update._download(_OK_URL, dest, 10.0, sleep=sleeps.append)
@@ -1147,7 +1174,7 @@ class TestDownloadRetry(unittest.TestCase):
         digest = "sha256:" + hashlib.sha256(good).hexdigest()
         bad = _FakeDownloadResp([b"corrupted-by-a-tls-proxy"])
         ok = _FakeDownloadResp([good])
-        with mock.patch("claude_continue.update.urllib.request.urlopen",
+        with mock.patch("claude_continue.update._open_download",
                         side_effect=[bad, ok]) as uo:
             update._download(_OK_URL, dest, 10.0, sleep=lambda s: None, digest=digest)
         self.assertEqual(uo.call_count, 2)
@@ -1160,7 +1187,7 @@ class TestDownloadRetry(unittest.TestCase):
         dest = self._dest()
         digest = "sha256:" + hashlib.sha256(b"expected").hexdigest()
         resps = [_FakeDownloadResp([b"wrong"]) for _ in range(3)]
-        with mock.patch("claude_continue.update.urllib.request.urlopen", side_effect=resps) as uo:
+        with mock.patch("claude_continue.update._open_download", side_effect=resps) as uo:
             with self.assertRaises(update.UpdateError) as cm:
                 update._download(_OK_URL, dest, 10.0, sleep=lambda s: None, digest=digest)
         self.assertIn("checksum mismatch", str(cm.exception))
@@ -1172,7 +1199,7 @@ class TestDownloadRetry(unittest.TestCase):
         # burns three downloads before reporting the same thing.
         dest = self._dest()
         resps = [_FakeDownloadResp([b"body"]) for _ in range(3)]
-        with mock.patch("claude_continue.update.urllib.request.urlopen", side_effect=resps) as uo:
+        with mock.patch("claude_continue.update._open_download", side_effect=resps) as uo:
             with self.assertRaises(update.UpdateError) as cm:
                 update._download(_OK_URL, dest, 10.0, sleep=lambda s: None, digest="")
         self.assertIn("no checksum", str(cm.exception))
@@ -1180,7 +1207,7 @@ class TestDownloadRetry(unittest.TestCase):
 
     def test_no_digest_given_skips_verification(self):
         dest = self._dest()
-        with mock.patch("claude_continue.update.urllib.request.urlopen",
+        with mock.patch("claude_continue.update._open_download",
                         side_effect=[_FakeDownloadResp([b"anything"])]) as uo:
             update._download(_OK_URL, dest, 10.0, sleep=lambda s: None)
         self.assertEqual(uo.call_count, 1)
@@ -1192,7 +1219,7 @@ class TestDownloadRetry(unittest.TestCase):
         # attempt 2: succeeds cleanly.
         resp2 = _FakeDownloadResp([b"full-good-bytes"])
         sleeps = []
-        with mock.patch("claude_continue.update.urllib.request.urlopen", side_effect=[resp1, resp2]) as uo:
+        with mock.patch("claude_continue.update._open_download", side_effect=[resp1, resp2]) as uo:
             update._download(_OK_URL, dest, 10.0, sleep=sleeps.append)
         self.assertEqual(uo.call_count, 2)
         self.assertEqual(sleeps, [1.0])
@@ -1373,7 +1400,7 @@ class TestTlsTransportHint(unittest.TestCase):
                                  asset_name="claude-continue-windows-x64.zip",
                                  asset_url=_OK_URL, asset_digest="sha256:" + "0" * 64)
         bad = ssl.SSLError(1, "[SSL: DECRYPTION_FAILED_OR_BAD_RECORD_MAC] bad record mac")
-        with mock.patch("claude_continue.update.is_frozen", return_value=True),              mock.patch("claude_continue.update.urllib.request.urlopen", side_effect=bad),              mock.patch("claude_continue.update.time.sleep"):
+        with mock.patch("claude_continue.update.is_frozen", return_value=True),              mock.patch("claude_continue.update._open_download", side_effect=bad),              mock.patch("claude_continue.update.time.sleep"):
             with self.assertRaises(update.UpdateError) as cm:
                 update.apply_update(info, relaunch=False)
         self.assertIn("antivirus", str(cm.exception))
@@ -1403,7 +1430,7 @@ class TestUnverifiableAssetIsRefused(unittest.TestCase):
         # module, so a lambda calling tempfile.mkdtemp would call the patch itself
         real_mkdtemp = tempfile.mkdtemp
         with mock.patch("claude_continue.update.tempfile.mkdtemp",
-                        side_effect=lambda **kw: real_mkdtemp(dir=owned)),              mock.patch("claude_continue.update.is_frozen", return_value=True),              mock.patch("claude_continue.update.urllib.request.urlopen",
+                        side_effect=lambda **kw: real_mkdtemp(dir=owned)),              mock.patch("claude_continue.update.is_frozen", return_value=True),              mock.patch("claude_continue.update._open_download",
                         side_effect=lambda *a, **k: _FakeDownloadResp([b"payload"])),              mock.patch("claude_continue.update._apply_windows_dir", return_value="INSTALLED"),              mock.patch("claude_continue.update._apply_macos", return_value="INSTALLED"),              mock.patch("claude_continue.update.osenv.detect", return_value="windows"),              mock.patch("claude_continue.update.time.sleep"):
             return update.apply_update(info, relaunch=False)
 
