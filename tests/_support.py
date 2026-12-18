@@ -71,6 +71,10 @@ def _no_real_console_writes():
         raise RealMachineTouched("a test reached the real console injection (pid %s)" % pid)
 
     winterm._inject_one = refuse
+    # Whether a pid still belongs to the listed process is asked of the real OS by
+    # default; test pids are made up and may name a real process here. Tests of that
+    # check inject their own start times.
+    winterm.still_the_listed_process = lambda pid, **_k: True
 
 
 _no_real_console_writes()

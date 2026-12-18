@@ -578,6 +578,35 @@ class TestSendKeysTypesOnlyIntoTheTarget(unittest.TestCase):
         self.assertFalse(winterm.window_match("Windows Terminal", ["Notepad"]))
 
 
+class TestRecycledPidIsNotTypedInto(unittest.TestCase):
+    """A session can exit between listing and injection, and Windows can give its pid
+    to another console process; pid_alive alone then says alive."""
+
+    def setUp(self):
+        self._saved = winterm._LISTED_START
+        self.addCleanup(setattr, winterm, "_LISTED_START", self._saved)
+        winterm.parse_instances('4100\t1\t50000000\tclaude.exe\t"C:\\bin\\claude.exe"\n')
+
+    def test_the_same_process_matches_within_wmi_precision(self):
+        self.assertTrue(winterm._listed_start_matches("4100", started=lambda pid: 50000007))
+
+    def test_a_process_that_started_later_does_not(self):
+        self.assertFalse(winterm._listed_start_matches("4100", started=lambda pid: 90000000))
+
+    def test_unknown_on_either_side_keeps_the_session(self):
+        self.assertTrue(winterm._listed_start_matches("4100", started=lambda pid: None))
+        self.assertTrue(winterm._listed_start_matches("9999", started=lambda pid: 1))
+
+    def test_continue_instances_skips_and_reports_a_reused_pid(self):
+        injected = []
+        out = winterm.continue_instances(
+            "continue", instances=[("claude", "4100"), ("claude", "4200")],
+            inject=lambda pid, keys: injected.append(pid), is_alive=lambda pid: True,
+            same_process=lambda pid: pid != "4100")
+        self.assertEqual(injected, ["4200"])
+        self.assertEqual(len(out), 1)
+
+
 class TestSendKeystroke(unittest.TestCase):
     def test_dry_run_sends_nothing(self):
         out = winterm.send_keystroke("continue", window_title="WT", dry_run=True)

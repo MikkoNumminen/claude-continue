@@ -381,6 +381,7 @@ def parse_instances(stdout: str) -> list:
             return None
 
     ct_by_pid = {pid: _ft(ctime) for pid, _ppid, ctime, _name in rows}
+    _remember_start_times(ct_by_pid)
     out = []
     for pid, ppid, ctime, name in rows:
         parent_ct, child_ct = ct_by_pid.get(ppid), _ft(ctime)
@@ -392,6 +393,38 @@ def parse_instances(stdout: str) -> list:
             continue
         out.append(Instance(_clean_name(name), pid))
     return out
+
+
+# Creation time (FILETIME, from the lister) of every pid the last listing returned.
+# A session can exit between listing and injection and Windows can hand its pid to
+# another console process; pid_alive alone then says "alive" and the keystrokes go
+# into that process. Replaced whole on every listing, so readers on other threads
+# see one listing or the other, never a mix.
+_LISTED_START: dict = {}
+# WMI reports the creation time to the microsecond, GetProcessTimes to 100 ns.
+_START_TOLERANCE = 10_000_000  # one second, in FILETIME units
+
+
+def _remember_start_times(ct_by_pid) -> None:
+    global _LISTED_START
+    _LISTED_START = {pid: ct for pid, ct in ct_by_pid.items() if ct is not None}
+
+
+def still_the_listed_process(pid) -> bool:
+    """False only when ``pid`` now belongs to a process that started at a different
+    time than the one the last listing saw. Unknown on either side keeps it (the
+    caller's other checks still apply), so this can only ever skip a send."""
+    return _listed_start_matches(pid, started=osenv.process_start_time)
+
+
+def _listed_start_matches(pid, *, started) -> bool:
+    listed = _LISTED_START.get(str(pid))
+    if listed is None:
+        return True
+    now = started(int(pid))
+    if now is None:
+        return True
+    return abs(now - listed) <= _START_TOLERANCE
 
 
 def list_claude_instances(*, timeout: float = 30.0, run=None, cwd_fn=None) -> list:
@@ -735,7 +768,7 @@ def _inject_one(pid, text: str) -> None:
 
 def continue_instances(text: str, *, instances=None, dry_run: bool = False,
                        timeout: float = 30.0, inject=None, list_fn=None, is_alive=None,
-                       skip_dirs=()) -> list:
+                       skip_dirs=(), same_process=None) -> list:
     """Send ``text``+Enter to EVERY running Claude session by injecting into each
     one's console input. Returns one label per session acted on.
 
@@ -760,6 +793,7 @@ def continue_instances(text: str, *, instances=None, dry_run: bool = False,
     list_fn = list_fn or list_claude_instances
     inject = inject or _inject_one
     is_alive = is_alive or osenv.pid_alive
+    same_process = same_process or still_the_listed_process
     if instances is None:
         instances = list_fn(timeout=timeout)
     keys = text + "\r"
@@ -780,6 +814,12 @@ def continue_instances(text: str, *, instances=None, dry_run: bool = False,
                 continue  # exited between listing and now — nothing to resume, skip quietly
         except (ValueError, OSError):
             pass  # liveness check is only a narrowing optimization; fall through to inject
+        try:
+            if not same_process(pid):
+                failures.append("%s: the pid now belongs to another process; skipped" % label)
+                continue  # exited and its pid was reused: never type into a stranger
+        except (ValueError, OSError):
+            pass
         try:
             inject(pid, keys)
             out.append(label)
