@@ -39,7 +39,7 @@ PYTHONPATH=src python3 -m claude_continue.cli --help
 ./bin/claude-continue status          # bare shim: sets PYTHONPATH for you
 .\bin\claude-continue status          # Windows equivalent (bin\claude-continue.cmd)
 
-# Run the full test suite (offline, fast — ~0.4s, ~300 tests)
+# Run the full test suite (offline, fast — ~850 tests, about ten seconds)
 python3 -m unittest discover -s tests -q
 
 # Run one test module / filter to one case (use discover so tests/_support, which
@@ -60,7 +60,8 @@ mypy src/claude_continue
 
 # Build the standalone app (throwaway venv; doesn't touch system Python)
 ./packaging/build-macos.sh        # -> dist/claude-continue.app   (macOS)
-.\packaging\build-windows.ps1     # -> dist/claude-continue.exe   (Windows)
+.\packaging\build-windows.ps1     # -> dist/claude-continue.exe   (Windows, one-file; what CI builds)
+.\packaging\build-windows.ps1 -OneDir   # -> dist/claude-continue/ folder (what releases ship)
 ```
 
 **CI gates (all must pass):** tests on **Python 3.9 + 3.12 × {ubuntu, macOS,
@@ -76,15 +77,20 @@ does **not** enable pyupgrade, so `%`-formatting stays.
 ```
 src/claude_continue/      the package (stdlib only) — see ARCHITECTURE.md
   cli.py                  argparse entrypoint: status|doctor|watch|gui|once|fire|install|uninstall|update
-  config.py               Config dataclass + precedence (flags > env > JSON file > defaults)
+  config.py               Config dataclass + precedence (flags > env > JSON file > defaults); save_setting
   watch.py                the self-rescheduling loop (the heart)
   ccusage.py / model.py   read + parse the active 5-hour block
   schedule.py             next-fire-time math
-  action.py               what to do at a reset (dispatch)
+  action.py               what to do at a reset (dispatch + the limit gate)
+  limits.py               per-session rate-limit state read from Claude Code's transcripts
   iterm.py / tmux.py / winterm.py   the per-platform "resume" mechanisms
+  doctor.py               preflight checks behind `doctor`
+  lock.py                 single-instance pidfile lock for `watch`
+  log.py                  stdout logging (launchd captures it to a file)
   update.py               self-update from GitHub releases (TLS verify + checksum)
   selfremove.py           "remove completely" (agent + config + bundle)
   gui.py                  Tkinter window (lazy-imports tkinter inside run())
+  winshortcut.py          Windows Start Menu shortcut + App Paths key (frozen build only)
   osenv.py                platform detection + detached-process helpers
   launchd.py / tasksched.py / scheduler.py   the unattended agents
 tests/                    offline unit tests + fixtures/ (mirror src module names)
@@ -98,13 +104,15 @@ bin/claude-continue(.cmd) no-pip shim (.cmd = the Windows wrapper)
 
 1. Branch from `main` (`feat/…` or `fix/…`).
 2. Implement in `src/`, keeping pure logic in testable module-level functions.
-3. Add/extend tests in `tests/test_<module>.py`. Keep them **offline** — mock
+3. Add/extend tests in `tests/test_<module>.py`, importing `_support` first (it
+   sandboxes the run — see `CONTRIBUTING.md`). Keep them **offline** — mock
    subprocesses (ccusage, osascript, tmux, ditto) and inject clock/sleep.
 4. `python3 -m unittest discover -s tests -q` must pass.
 5. Open a PR; CI (ubuntu/macOS/windows + the two builds) must be green.
 6. Review (we run an adversarial review), fix findings, squash-merge.
 7. Releases: bump `__version__` in `src/claude_continue/__init__.py` **and**
-   `version` in `pyproject.toml`, merge, then `git tag vX.Y.Z && git push --tags`
+   `version` in `pyproject.toml`, merge, then
+   `git tag -a vX.Y.Z -m "claude-continue vX.Y.Z" && git push origin vX.Y.Z`
    — `release.yml` builds and attaches the `.app` zip and the Windows one-dir zip.
 
 ## Conventions
@@ -127,7 +135,7 @@ bin/claude-continue(.cmd) no-pip shim (.cmd = the Windows wrapper)
   blindly). See `watch._verify_and_retry`.
 - AppleScript reserved words bite inside `tell application "iTerm2"` blocks
   (`tab`, `rows` are iTerm terms; `st` is reserved) — see comments in `iterm.py`.
-- The macОS native Tk button ignores `fg`/`bg`; convey color via a **glyph in the
+- The macOS native Tk button ignores `fg`/`bg`; convey color via a **glyph in the
   label** (see `gui.update_button_label`).
 - A frozen PyInstaller app's bundled OpenSSL can load **zero CA certs**;
   `update._ssl_context()` falls back to the system CA bundle.

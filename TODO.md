@@ -30,11 +30,12 @@ Gatekeeper workaround (right-click → Open / `xattr -dr com.apple.quarantine`).
 currently config-file / env / `--skip-dir` only; the "Claude instances" panel
 shows which rows are skipped but has no way to toggle one from the GUI. Add a
 per-row control (e.g. a right-click or small button) that adds/removes that
-row's folder from `skip_dirs` — needs a small persist path first, since the GUI
-today only *reads* `Config`, it never writes the config file back out.
+row's folder from `skip_dirs`. The persist path exists now: `config.save_setting`
+merges one key into the JSON config file (the GUI already uses it for the
+`require_limit` checkbox).
 
-- [ ] Per-row "skip this session" toggle in the instances panel, backed by a
-  new config-write path (today `gui.py` has no code that saves `Config` to disk).
+- [ ] Per-row "skip this session" toggle in the instances panel, saving
+  `skip_dirs` through `config.save_setting`.
 
 ## Hardening surfaced by the #37 review (free, deferred as out-of-scope there)
 

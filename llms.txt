@@ -12,8 +12,14 @@ Key facts for an LLM working with this repo:
 - Reset detection: `npx ccusage blocks --active --json --offline` (estimate;
   verified after firing). Fixed-schedule fallback via `--at` / `--every`.
 - Reset action (dispatch order): `--exec` headless > `--start-window` (quota
-  mode, headless `claude -p`) > `--tmux` > macOS iTerm2 broadcast > Windows/WSL
-  `--keystroke`. Busy sessions are skipped unless `--force`.
+  mode, headless `claude -p`) > `--tmux` > macOS iTerm2 broadcast > native
+  Windows `--keystroke-all` (console injection into every Claude session) >
+  Windows/WSL single-window `--keystroke`. iTerm2/tmux skip busy sessions unless
+  `--force`; Windows has no busy signal, so the limit gate covers it there.
+- Limit gate (`require_limit`, default on; `--no-require-limit` turns it off):
+  only sessions whose own transcript shows them parked on a hit limit whose
+  reset has arrived get `continue`; a session that just finished its work, or
+  whose limit is stale, is left alone.
 - Self-update from GitHub releases with SHA-256 verification; "remove completely"
   tears down agent + config + the bundle.
 
@@ -38,6 +44,6 @@ Key facts for an LLM working with this repo:
 
 ## Build & test
 
-- Tests: `python3 -m unittest discover -s tests -q` (offline, ~300 tests).
+- Tests: `python3 -m unittest discover -s tests -q` (offline, ~850 tests).
 - Build app: `./packaging/build-macos.sh` / `.\packaging\build-windows.ps1`.
 - Run from source: `PYTHONPATH=src python3 -m claude_continue.cli` or `./bin/claude-continue`.

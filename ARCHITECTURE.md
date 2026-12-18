@@ -39,9 +39,11 @@ back-to-back with no idle gap.
 
    limits.py     per-session rate-limit state read from Claude Code's own transcripts
    gui.py        a Tkinter window driving the same WatchController/watch.run
+   doctor.py     preflight checks (ccusage, node, agent, config, action, limits)
    update.py     self-update from GitHub releases (check → verify checksum → swap → relaunch)
    selfremove.py "remove completely": uninstall agent + delete config/logs + self-delete bundle
    launchd.py / tasksched.py (via scheduler.py)   install watch.run as an unattended agent
+   winshortcut.py  Windows Start Menu shortcut + App Paths key for the frozen build
    osenv.py      platform detection + detached-Popen / pid-alive helpers used everywhere
 ```
 
@@ -116,12 +118,15 @@ All are caught where they'd otherwise crash the daemon.
 
 ## Testing model
 
-Every external effect is injectable, so the suite is **offline and fast** (~650
-tests, a couple of seconds): `watch.run` takes
+Every external effect is injectable, so the suite is **offline and fast** (~850
+tests, about ten seconds): `watch.run` takes
 `clock`/`sleep`/`get_block`/`perform`/`snapshot`/`stop`; transcript discovery
 takes a `root` and reads from a temp directory;
 ccusage is mocked via fixtures or the `CLAUDE_CONTINUE_CCUSAGE_CMD` hook;
 `osenv.detect()` honors `CLAUDE_CONTINUE_PLATFORM`; subprocess calls (osascript,
-tmux, ditto, Popen) are mocked. Pure decision functions (`schedule.*`,
+tmux, ditto, Popen) are mocked, bar a few gated integration tests (real
+`cmd.exe` on Windows, real `ditto` on macOS). `tests/_support.py`, imported first by
+every test module, sandboxes per-user folders, temp and env, and makes real
+registry writes and console injection raise. Pure decision functions (`schedule.*`,
 `update_decision`, `watch_explanation`, `should_auto_recheck`, …) are tested
 directly. See `CONTRIBUTING.md`.

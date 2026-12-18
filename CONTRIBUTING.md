@@ -19,18 +19,31 @@ PYTHONPATH=src python3 -m claude_continue.cli --help   # or: ./bin/claude-contin
 ## Running tests
 
 ```bash
-python3 -m unittest discover -s tests -q                       # all (~300, offline, ~0.4s)
+python3 -m unittest discover -s tests -q                       # all (~850, offline, about ten seconds)
 python3 -m unittest discover -s tests -p "test_watch.py"       # one module
 python3 -m unittest discover -s tests -p "test_update.py" -k SslContext   # filter to one case
 ```
 
 Tests must stay **offline and fast**. Don't call real `ccusage`, `osascript`,
-`tmux`, `ditto`, or the network:
+`tmux`, or the network. The few deliberate exceptions are gated integration
+tests: the Windows-only `TestWindowsDirSwapScriptLive` (`test_update.py`) and
+`TestWrapperRoundTrip` (`test_tasksched.py`) run real `cmd.exe` (with `robocopy`
+/ `tasklist` inside the swap script), a couple of `test_update.py` cases run real
+`ditto` where it exists (macOS), and `test_ccusage.py` spawns `python` child
+processes as a stand-in ccusage.
 
 - Feed canned ccusage JSON with `CLAUDE_CONTINUE_CCUSAGE_CMD="cat tests/fixtures/active.json"`.
 - Inject `clock`/`sleep`/`get_block`/`perform`/`stop` into `watch.run`.
 - Force the OS with `CLAUDE_CONTINUE_PLATFORM=windows|macos|wsl|linux`.
 - Mock `subprocess.run`/`Popen` for anything that shells out.
+
+**Every test module imports `_support` first** (`import _support`, before any
+`claude_continue` import). It sandboxes the run before the package is imported:
+`HOME`/`USERPROFILE`/`APPDATA`/`LOCALAPPDATA`/`TEMP`/`TMP`/`CLAUDE_CONFIG_DIR`
+point at a throwaway folder, every `CLAUDE_CONTINUE_*` env var is cleared, and the
+real `winreg` writes and the real console injection (`winterm._inject_one`) raise
+`_support.RealMachineTouched` — a `BaseException`, so the package's best-effort
+`except Exception` can't swallow it. `tests/test_sandbox.py` pins all of this.
 
 ## Lint & type-check
 
