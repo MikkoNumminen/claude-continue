@@ -851,6 +851,29 @@ class TestNoWindowButSessionsParked(unittest.TestCase):
                               poll_interval=600)
         self.assertEqual(len(fired), 2)
 
+    def test_a_session_parked_before_another_is_not_forgotten(self):
+        # A is tried to the cap, then can't be read while B parks; B is resumed by
+        # hand with A still unreadable. A may still be parked: no new count.
+        seq = [
+            dict(ready=1, ready_labels={"a"}),
+            dict(ready=1, unknown=1, ready_labels={"b"}, unknown_labels={"a"}),
+            dict(ready=0, unknown=1, unknown_labels={"a"}),
+            dict(ready=1, ready_labels={"a"}),
+        ]
+        calls = {"n": 0}
+
+        def snap(now):
+            step = seq[min(calls["n"] // 3, 3)]
+            calls["n"] += 1
+            kw = dict(step)
+            kw["ready_labels"] = frozenset(kw.get("ready_labels", ()))
+            kw["unknown_labels"] = frozenset(kw.get("unknown_labels", ()))
+            return action_mod.Snapshot(known=True, **kw)
+
+        T0, fired = self._run(snap, stops_after=900, retry_cap=2, retry_interval=120,
+                              poll_interval=600)
+        self.assertEqual(len(fired), 2)
+
     def test_the_give_up_is_logged_once(self):
         logger = mock.Mock()
         self._run(lambda now: action_mod.Snapshot(known=True, ready=1,

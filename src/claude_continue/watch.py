@@ -454,7 +454,9 @@ def run(
                 # sessions sat parked. Ask the sessions themselves.
                 snap = snapshot()
                 if snap is not None and snap.known and snap.ready:
-                    last_parked = snap.ready_labels
+                    # those parked now, and those parked before that can't be read now
+                    # (they may still be parked)
+                    last_parked = snap.ready_labels | (last_parked & snap.unknown_labels)
                 elif snap is not None and snap.known \
                         and not (last_parked & snap.unknown_labels):
                     # Nothing parked, and every session last seen parked was read as
