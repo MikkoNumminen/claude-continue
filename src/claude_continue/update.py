@@ -522,8 +522,10 @@ def cmd_script_command(path: str) -> str:
     drops those quotes when the path also holds ``( ) @`` or ``&`` (a profile folder
     like ``John (Work)``): it ran other commands, never the helper. ``/s`` strips
     only the outer pair of ``""path""``, so the path stays one quoted word; ``/d``
-    skips the AutoRun commands a user may have set for every cmd."""
-    return 'cmd /d /s /c ""%s""' % path
+    skips the AutoRun commands a user may have set for every cmd; ``/v:off`` keeps a
+    ``!`` in the path when delayed expansion is on for every cmd in the registry.
+    (``% & ^`` are refused before this, see _BAT_UNSAFE_CHARS.)"""
+    return 'cmd /d /v:off /s /c ""%s""' % path
 
 
 def _assert_swap_safe_path(path: str, label: str) -> None:

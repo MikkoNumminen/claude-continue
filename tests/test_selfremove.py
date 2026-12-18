@@ -72,7 +72,11 @@ class TestSelfDeleteScripts(unittest.TestCase):
              mock.patch("claude_continue.selfremove.subprocess.Popen") as popen:
             selfremove._spawn_self_delete(r"C:\app")
         argv, kwargs = popen.call_args
-        self.assertEqual(argv[0], update.cmd_script_command(argv[0][len('cmd /d /s /c ""'):-2]))
+        prefix = 'cmd /d /v:off /s /c ""'
+        self.assertTrue(argv[0].startswith(prefix) and argv[0].endswith('""'))
+        script = argv[0][len(prefix):-2]
+        self.assertTrue(script.endswith("claude-continue-remove.cmd"))
+        self.assertTrue(os.path.isfile(script))  # the one written, not just a shape
         self.assertEqual(kwargs.get("cwd"), tempfile.gettempdir())
 
 

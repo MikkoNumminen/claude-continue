@@ -21,7 +21,7 @@ from claude_continue import osenv, update
 
 def _script_of(command: str) -> str:
     """The helper path in a command line from update.cmd_script_command."""
-    prefix, suffix = 'cmd /d /s /c ""', '""'
+    prefix, suffix = 'cmd /d /v:off /s /c ""', '""'
     assert command.startswith(prefix) and command.endswith(suffix), command
     return command[len(prefix):-len(suffix)]
 
@@ -450,10 +450,14 @@ class TestWindowsDirSwapScriptLive(unittest.TestCase):
         # pid 999999 doesn't exist -> tasklist reports no match -> the wait loop falls
         # straight through to the swap (verified: tasklist returns errorlevel 0 here).
         script = update.windows_dir_swap_script(install, new, relaunch=False, pid=999999, wait_s=5)
-        sp = os.path.join(d, "swap.cmd")
+        # From a folder cmd used to split, launched as the app launches it: the
+        # script's own %~f0 / %~dp0 must hold too.
+        folder = os.path.join(d, "John (Work) @x!")
+        os.makedirs(folder, exist_ok=True)
+        sp = os.path.join(folder, "swap.cmd")
         with open(sp, "w", newline="") as f:
             f.write(script)
-        subprocess.run(["cmd", "/c", sp], cwd=tempfile.gettempdir(), timeout=90,
+        subprocess.run(update.cmd_script_command(sp), cwd=tempfile.gettempdir(), timeout=90,
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                        env=None if env is None else dict(os.environ, **env))
 
@@ -682,7 +686,7 @@ class TestApplyWindowsDir(unittest.TestCase):
             update._apply_windows_dir(zip_path, tmp, relaunch=True)
         nwk.assert_called()                                 # CREATE_NO_WINDOW, not DETACHED
         argv, kwargs = popen.call_args
-        self.assertTrue(argv[0].startswith('cmd /d /s /c ""'))  # cmd /c <script>
+        self.assertTrue(argv[0].startswith('cmd /d /v:off /s /c ""'))  # cmd /c <script>
         self.assertEqual(kwargs.get("creationflags"), 0x08000000)
         # the helper must run from %TEMP%, NOT the install dir, or Windows blocks the
         # move/rmdir of that very directory (it would be a live process's CWD).
@@ -1757,11 +1761,11 @@ class TestTheCmdHelperCommandLine(unittest.TestCase):
     @unittest.skipUnless(os.name == "nt", "runs cmd.exe")
     def test_a_helper_under_a_profile_folder_cmd_would_split_still_runs(self):
         # ["cmd", "/c", path]: cmd dropped the quotes around a path with a space and
-        # ( ) & @, ran other commands, and never the helper (Update and Remove said
+        # ( ) @, ran other commands, and never the helper (Update and Remove said
         # they were under way). The helper here only writes a file.
         base = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, base, True)
-        folder = os.path.join(base, "John (Work) A&B @x")
+        folder = os.path.join(base, "John (Work) @x!")
         os.mkdir(folder)
         out, script = os.path.join(base, "ran.txt"), os.path.join(folder, "h.cmd")
         with open(script, "w", newline="") as f:
@@ -1772,7 +1776,7 @@ class TestTheCmdHelperCommandLine(unittest.TestCase):
 
     def test_the_path_is_one_quoted_word(self):
         self.assertEqual(update.cmd_script_command(r"C:\T\a b\h.cmd"),
-                         'cmd /d /s /c ""C:\\T\\a b\\h.cmd""')
+                         'cmd /d /v:off /s /c ""C:\\T\\a b\\h.cmd""')
 
 
 class TestMacosRelauncherCap(unittest.TestCase):

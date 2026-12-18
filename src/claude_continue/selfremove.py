@@ -136,9 +136,10 @@ def _spawn_self_delete(target: str) -> None:
         # The helper runs rmdir /S /Q on the whole folder: only if it is the app's own.
         update.assert_app_only_folder(target)
         script = windows_self_delete_script(target, pid=os.getpid())
-        # A '%' in the temp folder would expand on the command line that runs the
-        # helper (see update.cmd_script_command, which keeps the rest whole); refused
-        # as Update refuses it, before anything is written.
+        # A temp folder with % & ^ (legal in an account name) would break the
+        # helper's command line or script: refused before anything is written, as
+        # Update refuses it. Spaces and ( ) @ ! are kept whole by
+        # update.cmd_script_command.
         update._assert_swap_safe_path(tempfile.gettempdir(), "the temp folder")
         path = update.private_script_path("claude-continue-remove.cmd")
         # newline="" so \r\n isn't doubled; CREATE_NO_WINDOW (not DETACHED) so the
