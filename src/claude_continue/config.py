@@ -8,6 +8,7 @@ Env vars are ``CLAUDE_CONTINUE_<FIELD>`` (e.g. ``CLAUDE_CONTINUE_BUFFER=120``).
 from __future__ import annotations
 
 import json
+import math
 import os
 from dataclasses import dataclass, field, fields
 from pathlib import Path
@@ -129,7 +130,10 @@ def _coerce_env(name: str, raw: str):
     if name in _INT_FIELDS:
         return int(raw)
     if name in _FLOAT_FIELDS:
-        return float(raw)
+        number = float(raw)
+        if not math.isfinite(number):
+            raise ValueError("not a finite number: %r" % raw)
+        return number
     if name in _LIST_FIELDS:
         return [p for p in (x.strip() for x in raw.split(",")) if p]
     return raw
@@ -173,10 +177,10 @@ def _coerce_file_value(name: str, value):
             return (False, None)
         try:
             number = float(value) if isinstance(value, str) else value
-            if not isinstance(number, (int, float)):
-                return (False, None)
+            if not isinstance(number, (int, float)) or not math.isfinite(number):
+                return (False, None)  # JSON's Infinity/NaN, or "1e999"
             return (True, int(number) if name in _INT_FIELDS else float(number))
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             return (False, None)
     if name in _CLOCK_FIELDS:
         if value is None:
@@ -269,6 +273,9 @@ def save_setting(name: str, value, *, config_path: Path = CONFIG_PATH) -> bool:
     """
     if name not in {f.name for f in fields(Config)}:
         raise KeyError("unknown setting %r" % name)
+    # _load_file answers {} for a file it can't parse, which is right for reading
+    # settings and wrong here: merging into {} would replace a hand-edited file that
+    # has one typo with this single key, losing everything else in it for good.
     # _load_file answers {} for a file it can't parse, which is right for reading
     # settings and wrong here: merging into {} would replace a hand-edited file that
     # has one typo with this single key, losing everything else in it for good.

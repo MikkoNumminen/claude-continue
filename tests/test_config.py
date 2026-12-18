@@ -184,6 +184,19 @@ class TestResolveRefusesUnusableValues(unittest.TestCase):
     def test_true_is_not_a_number(self):
         self.assertEqual(self._resolve({"retry_cap": True}).retry_cap, Config().retry_cap)
 
+    def test_an_infinite_number_keeps_the_default(self):
+        # json reads 1e999 and Infinity as float infinity; int() of it raised
+        # OverflowError, which nothing caught, and resolve() crashed.
+        for text in ('{"buffer": 1e999}', '{"buffer": "1e999"}', '{"buffer": Infinity}',
+                     '{"every_hours": NaN}'):
+            self.path.write_text(text, encoding="utf-8")
+            cfg = config.resolve(config_path=self.path)
+            self.assertEqual((cfg.buffer, cfg.every_hours), (Config().buffer, Config().every_hours))
+
+    def test_an_infinite_environment_number_keeps_the_setting_below_it(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_EVERY_HOURS": "inf"}):
+            self.assertEqual(config.resolve(config_path=self.path).every_hours, Config().every_hours)
+
     def test_an_impossible_clock_time_is_dropped(self):
         self.assertIsNone(self._resolve({"at": "25:00"}).at)
         self.assertEqual(self._resolve({"at": "06:30"}).at, "06:30")
