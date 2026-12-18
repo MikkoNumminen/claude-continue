@@ -1754,6 +1754,9 @@ class TestWindowWords(unittest.TestCase):
             self.assertNotIn(said, timing_explanation(Config(buffer=buffer)))
             with mock.patch("claude_continue.osenv.detect", return_value="windows"):
                 self.assertIn(said, how_it_works(Config(keystroke_all=True, buffer=buffer), True))
+                # a configured start_window is the quota button's, not the main one's
+                self.assertIn(said, how_it_works(Config(keystroke_all=True, start_window=True,
+                                                        buffer=buffer), True))
                 for c, gate in ((Config(keystroke_all=True, buffer=buffer), False),
                                 (Config(keystroke_all=True, tmux=True, buffer=buffer), True),
                                 (Config(keystroke=True, buffer=buffer), True)):
