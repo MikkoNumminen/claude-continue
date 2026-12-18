@@ -1364,6 +1364,15 @@ class TestFireView(unittest.TestCase):
                                source="unavailable", now=now)
         self.assertTrue(left.startswith("in "), left)
 
+    def test_a_watch_that_cant_read_usage_says_so_not_a_window_action(self):
+        # "At your next window" / "Opening a window now" while the loop polled
+        # after a failed reading
+        for quota in (False, True):
+            self.assertEqual(fire_view(None, 0, watching=True, quota=quota, clock=(17, 42),
+                                       source="unavailable")[2], HINT_UNKNOWN)
+            self.assertEqual(fire_view(None, 0, watching=True, quota=quota,
+                                       source="unavailable")[2], HINT_UNKNOWN)
+
     def test_no_countdown_to_a_typed_time_while_usage_cant_be_read(self):
         # The loop waits for a usage reading to measure the time against; a countdown
         # to it promised a send that never came.
@@ -2203,6 +2212,15 @@ class TestFittedGeometry(unittest.TestCase):
 
 
 class TestOpeningSize(unittest.TestCase):
+    def test_the_minimum_width_holds_the_widest_row_of_controls(self):
+        # a fixed 450 px minimum let the footer's controls be cut at 200% scaling
+        self.assertEqual(opening_size((900, 783), (0, 0, 1920, 1040), controls_w=760)[1],
+                         (760, 420))
+        self.assertEqual(opening_size((900, 783), (0, 0, 700, 1040), controls_w=760)[1][0],
+                         700 - gui._HIDDEN_CHROME[0])  # never more than the screen
+        self.assertEqual(opening_size((532, 783), (0, 0, 1920, 1040), controls_w=300)[1],
+                         (450, 420))
+
     def test_opens_at_the_baseline_width_and_the_contents_height(self):
         # The height is what the content needs: a fixed 600 left an empty band under
         # the footer once the window said less.
@@ -2392,6 +2410,24 @@ class TestStartOnAUsedUpTime(unittest.TestCase):
         self.assertTrue(recommit_on_estimate(True, True, False, pending=False))
         self.assertFalse(recommit_on_estimate(False, True, False, pending=False))
         self.assertFalse(recommit_on_estimate(True, True, True, pending=False))
+
+
+class TestAPressIsTimedFromTheMouseDown(unittest.TestCase):
+    def test_a_press_begun_within_the_guard_is_refused_though_let_go_after(self):
+        # the guard measured the release (a click acts on it): a second click begun
+        # 0.2 s after Stop's swap and let go at 0.6 s started a watch
+        swapped = 100.0
+        self.assertFalse(gui.swap_settled(swapped, gui.press_moment(100.2, 100.6)))
+        self.assertTrue(gui.swap_settled(swapped, gui.press_moment(None, 100.6)))  # a key
+        self.assertTrue(gui.swap_settled(swapped, gui.press_moment(90.0, 100.6)))  # stale
+
+
+class TestTheTimeShownIsTheWatchsFloor(unittest.TestCase):
+    def test_a_correction_gives_the_instant_shown(self):
+        raw = utc(2026, 6, 14, 17)
+        self.assertEqual(gui.shown_time(raw, 3600, None), utc(2026, 6, 14, 18))
+        self.assertIsNone(gui.shown_time(raw, 0, (18, 0)))  # a typed time has its own
+        self.assertIsNone(gui.shown_time(None, 0, None))
 
 
 class TestFieldStateIsAppliedWithFocus(unittest.TestCase):

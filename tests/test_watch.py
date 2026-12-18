@@ -1263,6 +1263,28 @@ class TestATypedTimeWithSessionsParked(unittest.TestCase):
                       fire_clock=(at.hour, at.minute), fire_at=utc(2026, 6, 14, 8))
         self.assertEqual(fired, [utc(2026, 6, 14, 8, 0, 1)])
 
+    def test_a_parked_session_waits_for_the_time_the_button_showed(self):
+        # A correction in force (estimate 17:00, the user's 18:00): ccusage then saw
+        # no window and a parked session was continued at once, before the time the
+        # main button promised.
+        fc = FakeClock(utc(2026, 6, 14, 17, 5))
+        fired = []
+        with mock.patch("claude_continue.osenv.detect", return_value="windows"):
+            watch.run(cfg(keystroke_all=True, require_limit=True), clock=fc.now,
+                      sleep=fc.sleep, get_block=lambda t: None,
+                      perform=lambda c, dry_run=False: fired.append(fc.now()) or ["s"],
+                      snapshot=lambda: action_mod.Snapshot(known=True, ready=0 if fired else 1),
+                      stop=lambda: fc.now() >= utc(2026, 6, 14, 18, 30), use_lock=False,
+                      not_before=utc(2026, 6, 14, 18))
+        self.assertTrue(fired)
+        self.assertGreaterEqual(fired[0], utc(2026, 6, 14, 18))
+
+    def test_the_session_floor_is_the_typed_time_else_the_time_shown(self):
+        typed, shown = utc(2026, 6, 14, 8), utc(2026, 6, 14, 9)
+        self.assertEqual(watch.session_floor((8, 0), typed, shown), typed)
+        self.assertEqual(watch.session_floor(None, typed, shown), shown)
+        self.assertIsNone(watch.session_floor(None, None, None))
+
     def test_a_stop_before_the_typed_time_keeps_it(self):
         # Stopped at 07:00: the typed 08:00 hasn't been used, so it isn't reported as
         # settled (the window would drop it, and a restart would continue at once).

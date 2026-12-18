@@ -150,7 +150,7 @@ class WatchController:
         return settled
 
     # --- control ---
-    def start(self, cfg, fire_clock=None, fire_at=None) -> None:
+    def start(self, cfg, fire_clock=None, fire_at=None, not_before=None) -> None:
         with self._lock:
             if self.is_watching():
                 return
@@ -160,7 +160,8 @@ class WatchController:
             self._last_warning = None  # a previous run's; this one has none yet
             self._next_fire = None
             self._settled_offset = None
-            thread = threading.Thread(target=self._run, args=(cfg, fire_clock, fire_at),
+            thread = threading.Thread(target=self._run,
+                                      args=(cfg, fire_clock, fire_at, not_before),
                                       daemon=True)
             self._thread = thread
             thread.start()
@@ -203,11 +204,13 @@ class WatchController:
         self._logger.info("%s", message)
 
     # --- internals ---
-    def _run(self, cfg, fire_clock=None, fire_at=None) -> None:
+    def _run(self, cfg, fire_clock=None, fire_at=None, not_before=None) -> None:
         try:
             # stop=Event.is_set + sleep=Event.wait => Stop interrupts the sleep at once
             extra: dict = {} if fire_clock is None else {"fire_clock": fire_clock,
                                                          "fire_at": fire_at}
+            if not_before is not None:
+                extra["not_before"] = not_before
             self._runner(
                 cfg,
                 logger=self._logger,
@@ -847,7 +850,10 @@ def fire_view(raw_reset, offset_seconds: int, *, watching: bool = False,
         # measure it against — the loop waits for one. The primary button and the
         # watch panel name a time only when there is a countdown to it.
         if watching and armed is None:
-            return (shown, "", HINT_OPENING if quota else HINT_NEXT_WINDOW)
+            # (usage that can't be read is said so: the loop is polling, not opening
+            # or waiting for a window)
+            return (shown, "", HINT_UNKNOWN if source == "unavailable"
+                    else HINT_OPENING if quota else HINT_NEXT_WINDOW)
         if raw_reset is None and source in ("unavailable", "none", "checking") \
                 and not (watching and armed is not None):
             return (shown, "", {"unavailable": HINT_UNKNOWN, "none": HINT_NO_WINDOW,
@@ -856,6 +862,8 @@ def fire_view(raw_reset, offset_seconds: int, *, watching: bool = False,
         return (shown, left, HINT_SET if by_user else HINT_ESTIMATE)
     kept = (" · %+d min kept" % mins) if mins else ""
     if watching:
+        if source == "unavailable":
+            return ("", "", HINT_UNKNOWN + kept)
         return ("", "", (HINT_OPENING if quota else HINT_NEXT_WINDOW) + kept)
     if source == "checking":
         return ("", "", HINT_CHECKING)
@@ -926,12 +934,23 @@ def watch_panel_text(*, quota: bool, time_text: str, stopping: bool) -> str:
 # The primary button and the watch panel's Stop share one place: a press this soon
 # after it swapped is the second click of a double-click meant for the other one.
 SWAP_HOLD_S = 0.5
+PRESS_STALE_S = 5.0  # a mouse-down older than this was let go elsewhere
 
 
 def swap_settled(swapped_at: float, now: float) -> bool:
     """Whether the action place has shown what it shows long enough to take a press
     (``SWAP_HOLD_S``). Pure."""
     return now - swapped_at >= SWAP_HOLD_S
+
+
+def press_moment(pressed, now: float) -> float:
+    """When a press on the main or quota button began: the mouse-down (``pressed``,
+    a click acts on release, so a press begun within the swap guard and let go
+    after it slipped through), else now (a key, or a mouse-down so old it was a
+    press let go elsewhere). Pure."""
+    if pressed is not None and 0 <= now - pressed < PRESS_STALE_S:
+        return pressed
+    return now
 
 
 def focus_after_swap(watching: bool) -> str:
@@ -1296,6 +1315,15 @@ def reset_controls_state(*, watching: bool, offset: int, pending: bool = False,
     return (entry_enabled, btn_enabled)
 
 
+def shown_time(raw_reset, offset: int, clock):
+    """The instant the main button showed at Start, when it is a correction of an
+    estimate: the watch's floor for a fire the sessions start with no window. None
+    for a pending typed time (its own instant is the floor) or no estimate. Pure."""
+    if clock is not None or raw_reset is None:
+        return None
+    return raw_reset + timedelta(seconds=offset)
+
+
 def entry_state_change(current: str, enabled: bool):
     """The state to give the "Fire at" field, or None when it has it: applied
     whether or not the field has the keyboard (Tk lets a disabled field keep
@@ -1622,7 +1650,7 @@ def _windows_work_area(hwnd):  # pragma: no cover - needs a real window
         return None
 
 
-def opening_size(need, area, chrome=_HIDDEN_CHROME):
+def opening_size(need, area, chrome=_HIDDEN_CHROME, controls_w=0):
     """The (size, minimum size) to open the window with, each a (w, h). Pure.
 
     The baseline or what the content needs, whichever is larger, but never more than
@@ -1630,12 +1658,17 @@ def opening_size(need, area, chrome=_HIDDEN_CHROME):
     only grows. The minimum gives way too, or it would force the size back up.
 
     ``chrome`` is what the title bar and borders add. It can't be measured until the
-    window is shown, so it defaults to, and is never taken as less than, an estimate."""
+    window is shown, so it defaults to, and is never taken as less than, an estimate.
+
+    ``controls_w`` is the width the widest row of controls needs (the footer, the time
+    row): the minimum width is never less, so narrowing the window can't cut a
+    control at 150-200% scaling, where a fixed minimum was too small. Text wraps or
+    gives way; controls don't."""
     left, top, right, bottom = area
     room = (right - left - max(chrome[0], _HIDDEN_CHROME[0]),
             bottom - top - max(chrome[1], _HIDDEN_CHROME[1]))
     size = (min(max(_BASE_SIZE[0], need[0]), room[0]), min(max(_BASE_SIZE[1], need[1]), room[1]))
-    return size, (min(_MIN_SIZE[0], room[0]), min(_MIN_SIZE[1], room[1]))
+    return size, (min(max(_MIN_SIZE[0], controls_w), room[0]), min(_MIN_SIZE[1], room[1]))
 
 
 def height_to_give(heights, deficit):
@@ -2643,17 +2676,24 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # window it sees (watch.run's fire_clock).
         override["entered"] = field_anchor("start", override["offset"], override["entered"])
         controller.start(cfg, fire_clock=override["clock"],
-                         fire_at=override["clock_at"] if override["clock"] else None)
+                         fire_at=override["clock_at"] if override["clock"] else None,
+                         not_before=shown_time(poll["reset_at"], override["offset"],
+                                               override["clock"]))
         render_limit_mode()  # lock the switch now: a toggle after Start wouldn't apply
         render_reset_field()  # lock the field NOW, not on the next refresh tick (~1s later)
         poll_ccusage()
 
     commands = watch_commands(
         controller, watch_mode, start_watch,
-        ready=lambda: swap_settled(action_place["swapped"], time.monotonic()),
+        ready=lambda: swap_settled(action_place["swapped"],
+                                   press_moment(action_place.pop("pressed", None),
+                                                time.monotonic())),
         repaint=lambda: render_reset_field())
     for widget, key in ((button, "primary"), (quota_button, "quota"), (stop_button, "stop")):
         widget.config(command=commands[key])
+    for widget in (button, quota_button):
+        widget.bind("<ButtonPress-1>",
+                    lambda _e: action_place.__setitem__("pressed", time.monotonic()), add="+")
 
     def check_for_update(auto=False):
         if not begin_update_check(upd, auto=auto, now=time.monotonic()):
@@ -2873,10 +2913,18 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     poll_ccusage()   # fetch the reset estimate so "Fire at" pre-fills before watching
     refresh()
 
+    def controls_width():
+        # The widest row of controls, "Use estimate" counted even while it is hidden
+        # (it comes and goes with a correction), plus the window's side padding.
+        extra = 0 if reset_estimate_btn.winfo_manager() else \
+            reset_estimate_btn.winfo_reqwidth() + px(8)
+        return max(footer.winfo_reqwidth(), time_row.winfo_reqwidth() + extra,
+                   limit_frame.winfo_reqwidth()) + pad[0] + pad[2]
+
     def apply_opening_size(**measured):
         size, min_size = opening_size((root.winfo_reqwidth(), root.winfo_reqheight()),
                                       work_area((root.winfo_x(), root.winfo_y()), _BASE_SIZE[0]),
-                                      **measured)
+                                      controls_w=controls_width(), **measured)
         root.minsize(*min_size)
         root.geometry("%dx%d" % size)
 

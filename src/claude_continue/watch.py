@@ -370,6 +370,14 @@ def _prune(fired_targets: dict, keep: str) -> None:
         del fired_targets[key]
 
 
+def session_floor(fire_clock, typed_floor, not_before):
+    """The earliest a fire the sessions start (no window) may be: a pending typed
+    time's instant, else the time the window showed at the start. Pure."""
+    if fire_clock is not None and typed_floor is not None:
+        return typed_floor
+    return not_before
+
+
 def run(
     cfg: Config,
     *,
@@ -384,13 +392,17 @@ def run(
     snapshot: Optional[Callable] = None,
     fire_clock=None,
     fire_at: Optional[datetime] = None,
+    not_before: Optional[datetime] = None,
 ) -> None:
     """Run the loop until ``stop``. ``fire_clock`` is an ``(hour, minute)`` the user
     typed as the fire time before any window was known (the GUI's "Fire at" with
     no estimate): the first window the loop sees turns it into ``reset_offset``,
     kept for every window after, as a correction typed against an estimate is.
     ``fire_at`` is the instant that time named when it was typed; without it, the
-    next HH:MM after the start (a start a moment after it would read tomorrow's)."""
+    next HH:MM after the start (a start a moment after it would read tomorrow's).
+    ``not_before`` is the time the window's main button showed at the start ("Wait
+    until 18:00"): a fire the sessions start with no window isn't made before it
+    (the window's own estimate, with its correction, already is that time)."""
     logger = logger or get_logger()
     clock = clock or _utc_now
     get_block = get_block or ccusage_mod.get_active_block
@@ -547,12 +559,13 @@ def run(
                                    "window ccusage can see; leaving them to the next window",
                                    snap.ready, orphan_fires)
                 plan = _plan_from_sessions(snap, clock(), orphan_fires, cfg, logger) or plan
-                if fire_clock is not None and typed_floor is not None \
-                        and plan.kind == "fire" and plan.target is not None \
-                        and plan.target < typed_floor:
-                    # A time the user typed is a promise not to continue before it.
-                    plan = replace(plan, target=typed_floor, reason="%s; not before "
-                                   "the typed %02d:%02d" % (plan.reason, *fire_clock))
+                floor = session_floor(fire_clock, typed_floor, not_before)
+                if floor is not None and plan.kind == "fire" and plan.target is not None \
+                        and plan.target < floor:
+                    # A time the user typed, or the one the button showed, is a promise
+                    # not to continue before it.
+                    plan = replace(plan, target=floor, reason="%s; not before %s"
+                                   % (plan.reason, floor.astimezone().strftime("%H:%M")))
 
             if plan.kind == "poll":
                 logger.info("%s; polling in %ds", plan.reason, cfg.poll_interval)
