@@ -58,6 +58,7 @@ from claude_continue.gui import (
     swap_settled,
     focus_after_swap,
     estimate_moved_under,
+    field_follows,
     due_in_force,
     refusal_on_tick,
     settle_clock as _settle_clock,
@@ -2251,8 +2252,16 @@ class TestStartAndStopSafety(unittest.TestCase):
         self.assertTrue(estimate_moved_under(False, a, None))
         self.assertTrue(estimate_moved_under(False, a, a + timedelta(minutes=10)))
         self.assertFalse(estimate_moved_under(False, a, a))
-        # what is typed in the focused field is read as typed, against the new one
+        # what is typed in the field is read as typed, against the new one
         self.assertFalse(estimate_moved_under(True, a, None))
+
+    def test_a_focused_field_not_edited_follows_the_estimate(self):
+        # After Stop the cursor lands in the field: its 17:00 stayed while the
+        # estimate moved to 19:00, and Start read it as a correction of -2 h.
+        self.assertTrue(field_follows(True, "17:00", "17:00"))
+        self.assertFalse(field_follows(True, "17:05", "17:00"))   # edited
+        self.assertTrue(field_follows(False, "17:05", "17:00"))
+        self.assertFalse(field_follows(True, "17:00", None))      # never painted
 
     def test_the_time_shown_read_back_keeps_its_offset(self):
         # Re-reading the field's own text moved it to the HH:MM nearest the

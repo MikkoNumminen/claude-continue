@@ -106,7 +106,10 @@ way; an empty label takes no space (`grid_remove`).
   second click lands: Stop cannot recall what has already gone out.
   If the estimate changed in the second before Start was pressed (the field and
   the button showed the old one), Start repaints and asks for another press
-  (`estimate_moved_under`) rather than run on a time the button didn't show. Stop repaints at once. The field's tooltip is not shown over its error.
+  (`estimate_moved_under`) rather than run on a time the button didn't show. The
+  field follows the estimate unless its text was edited (`field_follows`): the
+  cursor in it, as after Stop, is not an edit, and its old time is not read as
+  one typed. Stop repaints at once. The field's tooltip is not shown over its error.
 - **What the time means**: before Start it is the reset (estimated, or typed).
   While watching, once the loop is armed, it is the moment it is armed for: the
   reset plus the buffer, so it moves on by the buffer at that point. Until then it
