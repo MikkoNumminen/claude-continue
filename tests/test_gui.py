@@ -33,6 +33,7 @@ from claude_continue.gui import (
     fire_view,
     how_it_works,
     primary_label,
+    update_prompt_text,
     status_text,
     watch_panel_text,
     height_to_give,
@@ -1205,6 +1206,15 @@ class TestFireView(unittest.TestCase):
     def test_a_passed_time_is_due_now(self):
         raw = _local_raw(17, 0)
         self.assertEqual(fire_view(raw, 0, now=raw + timedelta(minutes=5))[1], "due now")
+
+
+class TestUpdatePrompt(unittest.TestCase):
+    def test_it_says_the_watch_stops(self):
+        # An update restarted the app mid-watch and the firing was missed: the
+        # question never said the watch would end.
+        info = UpdateInfo("0.15.2", "v0.15.3", True, "u", "a")
+        self.assertIn("stops the watch", update_prompt_text(info, watching=True))
+        self.assertNotIn("watch", update_prompt_text(info, watching=False))
 
 
 class TestWindowWords(unittest.TestCase):

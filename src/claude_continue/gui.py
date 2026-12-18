@@ -951,6 +951,18 @@ def begin_update_check(upd, *, auto: bool, now: float) -> bool:
     return True
 
 
+def update_prompt_text(info, *, watching: bool) -> str:
+    """The question before an update. It restarts the app, which ends a running
+    watch: a fire due meanwhile is missed, and the new version doesn't start one
+    again. That was said nowhere, and a firing was missed that way. Pure."""
+    text = "%s is available (you have v%s).\nDownload it and restart now?" % (
+        info.latest, info.current)
+    if watching:
+        text += ("\n\nThis stops the watch. After the restart, press the wait button "
+                 "again, or it won't continue anything.")
+    return text
+
+
 def update_button_color(info, *, frozen):
     """Tint for the Update button: green when an installable update is available,
     gray when up-to-date (or not installable), None when unknown (no check yet /
@@ -1983,7 +1995,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                 if dialog(
                     messagebox.askyesno,
                     "Update available",
-                    "%s is available (you have v%s).\nDownload it and restart now?" % (info.latest, info.current),
+                    update_prompt_text(info, watching=controller.is_watching()
+                                       or controller.is_stopping()),
                 ):
                     _start_apply(info)
                 else:
