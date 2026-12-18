@@ -824,7 +824,10 @@ def _refuse_for_swap_lock(lock: str) -> None:
         raise UpdateError("%s is in the way of the update, and it isn't one this app "
                           "left. Look at what it holds and move it elsewhere, then try "
                           "again" % lock)
-    if time.time() - stamp < _SWAP_LOCK_STALE_S:
+    now = time.time()
+    # A lock dated in the future (a clock that was ahead, copied timestamps) would
+    # read as in progress until that date: treat it as one that didn't finish.
+    if stamp <= now + 300 and now - stamp < _SWAP_LOCK_STALE_S:
         try:
             when = "after %s" % time.strftime(
                 "%H:%M", time.localtime(stamp + _SWAP_LOCK_STALE_S))

@@ -955,6 +955,14 @@ class TestUpdateMovesOnlyTheAppsOwnFolder(unittest.TestCase):
                                update._SWAP_LOCK_OWNER + " " * 8 + "my notes", 7200)
         self.assertFalse(update.swap_lock_left_by_us(lock))
 
+    def test_a_lock_dated_in_the_future_is_one_that_did_not_finish(self):
+        # it would otherwise read as in progress until that date
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "app")
+        self._lock_with(install, None, -30 * 86400)
+        self.assertIn("didn't finish", self._refusal(install))
+
     def test_a_lock_dated_out_of_range_still_gets_a_message(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
