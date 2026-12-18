@@ -222,13 +222,27 @@ class TestInstall(unittest.TestCase):
             self.assertEqual(f.read(), "not ours")
         self.assertEqual(self._files(), ["run.cmd", "run.cmd.new"])
 
+    def test_a_first_install_with_no_wrapper_put_in_place_deletes_its_task(self):
+        # a task with no wrapper is one uninstall can't see (it said "none
+        # installed" and Remove went on while an elevated task stayed)
+        with mock.patch("claude_continue.tasksched.os.replace",
+                        side_effect=PermissionError("in use")):
+            err, run = self._install(_cp(0), _cp(0))
+        self.assertIn("deleted again", str(err))
+        self.assertIn("/delete", run.call_args_list[1][0][0])
+        self.assertEqual(self._files(), [])
+        with mock.patch("claude_continue.tasksched.os.replace",
+                        side_effect=PermissionError("in use")):
+            err, _run = self._install(_cp(0), _cp(1, err="denied"))
+        self.assertIn("Task Scheduler", str(err))
+
     def test_a_wrapper_that_cant_be_swapped_in_is_said(self):
         self._old_wrapper()
         with mock.patch("claude_continue.tasksched.os.replace",
                         side_effect=PermissionError("in use")):
             err, _run = self._install(_cp(0))
         self.assertIsInstance(err, RuntimeError)
-        self.assertIn("run install again", str(err))
+        self.assertIn("previous settings", str(err))
         self.assertEqual(self._read(), "old wrapper")
         self.assertEqual(self._files(), ["run.cmd"])
 

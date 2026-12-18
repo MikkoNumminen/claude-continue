@@ -87,7 +87,8 @@ built as separate commits the owner may leave out.
   (the error says which file to delete if you removed the task yourself). An install
   writes the new wrapper to a file of its own and puts it in place only once the
   task is created: one that fails leaves the wrapper there (and what the old task
-  runs) as it was, and a first one leaves none. The window stops its watch and lets go of its own
+  runs) as it was, and a first one leaves none (a task created whose wrapper can't be put in
+  place is deleted again). The window stops its watch and lets go of its own
   log before Remove deletes the folder it is in, and removes nothing if the watch
   won't stop. A settings folder left behind is
   reported, not called deleted, and `uninstall --app` exits 1 when any step failed

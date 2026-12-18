@@ -161,6 +161,7 @@ def install(launch_argv, watch_flags, cfg) -> str:
     # runs, and a write that failed emptied it.
     staged = _stage_wrapper(launch_argv, watch_flags)
     wrapper = str(wrapper_path())
+    existed = os.path.lexists(wrapper)
     tr = tr_value(wrapper, wsl=osenv.is_wsl(), distro=os.environ.get("WSL_DISTRO_NAME", ""))
     try:
         proc = _run([
@@ -173,10 +174,11 @@ def install(launch_argv, watch_flags, cfg) -> str:
                 % (proc.returncode, (proc.stderr or proc.stdout or "").strip()))
         try:
             os.replace(staged, wrapper)
-        except OSError as e:
-            raise RuntimeError(
-                "the task was created, but its wrapper %s couldn't be updated (%s): "
-                "run install again" % (wrapper, e)) from e
+        except BaseException as e:
+            why = _not_in_place(wrapper, e, existed)
+            if isinstance(e, OSError):
+                raise RuntimeError(why) from e
+            raise
     finally:
         if os.path.lexists(staged):  # ours: made by this call, never anything else
             try:
@@ -184,6 +186,23 @@ def install(launch_argv, watch_flags, cfg) -> str:
             except OSError:
                 pass
     return tr
+
+
+def _not_in_place(wrapper, error, existed) -> str:
+    """The task was created but its wrapper couldn't be put in place: say what is
+    left. With a wrapper there, the task runs it, with its settings, as before the
+    install. With none, the task is deleted again: a task with no wrapper is one
+    uninstall can't see (the wrapper marks a task that may be there)."""
+    if existed:
+        return ("the task was created, but its wrapper %s couldn't be updated (%s): "
+                "it runs the previous one, with its previous settings; run install "
+                "again" % (wrapper, error))
+    if _run([_schtasks(), "/delete", "/tn", TASK_NAME, "/f"]).returncode == 0:
+        return ("its wrapper %s couldn't be put in place (%s), so the task was "
+                "deleted again: run install again" % (wrapper, error))
+    return ("the task was created, but its wrapper %s couldn't be put in place (%s) "
+            "and the task couldn't be deleted again: delete the %s task in Task "
+            "Scheduler, then run install again" % (wrapper, error, TASK_NAME))
 
 
 def _listed(csv_text: str) -> bool:
