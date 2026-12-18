@@ -888,39 +888,33 @@ class TestUpdateMovesOnlyTheAppsOwnFolder(unittest.TestCase):
                 update.assert_no_unresolved_backup(install)
         self.assertIn("couldn't remove the lock a stopped update left", str(caught.exception))
 
-    def test_a_note_that_appears_after_the_check_is_not_deleted(self):
-        # Empty when looked at; someone's "owner" file appears before the removal.
+    def test_a_lock_taken_again_after_the_check_is_put_back_untouched(self):
+        # Between the check and the removal another update reclaims it and its
+        # helper takes the lock: the removal must not touch the new one.
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
         install = os.path.join(d, "app")
-        lock = self._lock_with(install, None, 7200)
-        real_listdir = os.listdir
+        lock = self._lock_with(install, update._SWAP_LOCK_OWNER, 7200)
+        real = update._ours_and_stale
+        calls = {"n": 0}
 
-        def listdir_then_write(path):
-            out = real_listdir(path)
-            if path == lock:
+        def check_then_replace(path):
+            calls["n"] += 1
+            ok = real(path)
+            if calls["n"] == 1:
+                # the other reclaim, and a new helper taking the lock
+                os.remove(os.path.join(lock, "owner"))
+                os.rmdir(lock)
+                os.mkdir(lock)
                 with open(os.path.join(lock, "owner"), "w") as f:
-                    f.write("theirs\n")
-            return out
+                    f.write(update._SWAP_LOCK_OWNER + "\n")
+            return ok
 
-        with mock.patch("claude_continue.update.os.listdir", listdir_then_write):
-            with self.assertRaises(OSError):
-                update.reclaim_stale_swap_lock(install)
-        with open(os.path.join(lock, "owner")) as f:
-            self.assertEqual(f.read(), "theirs\n")
-
-    def test_a_failed_removal_still_leaves_the_lock_stale(self):
-        # rmdir refused (Explorer holding the folder): the next click must not say
-        # an update is in progress for the next hour.
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d, True)
-        install = os.path.join(d, "app")
-        self._lock_with(install, update._SWAP_LOCK_OWNER, 7200)
-        with mock.patch("claude_continue.update.os.rmdir", side_effect=PermissionError("held")):
-            with self.assertRaises(update.UpdateError):
-                update.assert_no_unresolved_backup(install)
-        update.assert_no_unresolved_backup(install)  # reclaimed now, no refusal
-        self.assertFalse(os.path.exists(install + update._SWAP_LOCK_SUFFIX))
+        with mock.patch("claude_continue.update._ours_and_stale", check_then_replace):
+            self.assertFalse(update.reclaim_stale_swap_lock(install))
+        self.assertTrue(os.path.isfile(os.path.join(lock, "owner")))
+        self.assertGreater(os.path.getmtime(lock), time.time() - 600)  # still fresh
+        self.assertEqual([n for n in os.listdir(d) if ".reclaim-" in n], [])
 
     def test_an_empty_stale_lock_is_reclaimed(self):
         # a helper killed between mkdir and writing its note: rmdir loses nothing

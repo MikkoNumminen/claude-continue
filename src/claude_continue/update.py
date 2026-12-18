@@ -784,44 +784,67 @@ _SWAP_LOCK_STALE_S = 3600
 _SWAP_LOCK_OWNER = "claude-continue update"
 
 
+def _ours_and_stale(lock: str) -> bool:
+    """Whether ``lock`` is a swap lock a killed helper left: a real folder over an
+    hour old holding nothing, or only our owner note. Raises OSError if unreadable."""
+    if _is_link(lock) or not os.path.isdir(lock):
+        return False
+    if time.time() - os.path.getmtime(lock) < _SWAP_LOCK_STALE_S:
+        return False
+    held = os.listdir(lock)
+    if held == []:
+        return True
+    owner = os.path.join(lock, "owner")
+    if held != ["owner"] or _is_link(owner):
+        return False
+    with open(owner, encoding="utf-8", errors="replace") as f:
+        return f.read().strip() == _SWAP_LOCK_OWNER
+
+
 def reclaim_stale_swap_lock(install: str) -> bool:
     """True when no swap lock stands in the way of ``install``'s next update. A lock
     over an hour old that holds nothing but our owner note, or nothing at all, was
     left by a helper that was killed (a swap takes seconds): it is removed. A fresh
     lock, a link, or a folder of that name with anything else in it is left alone,
-    and False. Raises OSError when it is ours to remove but can't be removed."""
+    and False. Raises OSError when it is ours to remove but can't be removed.
+
+    It is first renamed to a name only this call knows (atomic), and checked and
+    removed there: nothing another process does to ``<install>.swap`` meanwhile, a
+    new helper taking it included, can be touched by the removal."""
     lock = install + _SWAP_LOCK_SUFFIX
-    owner = os.path.join(lock, "owner")
     try:
         if not os.path.lexists(lock):
             return True
-        if _is_link(lock) or not os.path.isdir(lock):
+        if not _ours_and_stale(lock):
             return False
-        if time.time() - os.path.getmtime(lock) < _SWAP_LOCK_STALE_S:
-            return False
-        # Empty: a helper killed between taking the lock and writing its note, or
-        # between deleting the note and the lock. rmdir of an empty folder loses nothing.
-        held = os.listdir(lock)
-        if held not in ([], ["owner"]) or (held and _is_link(owner)):
-            return False
-        if held:
-            with open(owner, encoding="utf-8", errors="replace") as f:
-                if f.read().strip() != _SWAP_LOCK_OWNER:
-                    return False
     except OSError:
         return False  # can't tell whose it is: leave it
-    stamp = os.path.getmtime(lock)
-    if held:
-        os.remove(owner)  # the note read above, and only that
+    claimed = "%s.reclaim-%d-%s" % (lock, os.getpid(), os.urandom(4).hex())
+    os.rename(lock, claimed)  # OSError: it is ours but can't be moved, say so
     try:
-        os.rmdir(lock)  # refuses, and keeps it, if anything appeared in it since
+        ours = _ours_and_stale(claimed)
     except OSError:
-        # Deleting the note made the folder look fresh: keep it stale, or the next
-        # click would say an update is in progress for the next hour.
+        ours = False
+    if not ours:
+        # Not the one checked (taken again meanwhile): put it back untouched.
         try:
-            os.utime(lock, (stamp, stamp))
+            os.rename(claimed, lock)
         except OSError:
             pass
+        return False
+    stamp = os.path.getmtime(claimed)
+    owner = os.path.join(claimed, "owner")
+    try:
+        if os.path.lexists(owner):
+            os.remove(owner)
+        os.rmdir(claimed)
+    except OSError:
+        # Put it back as it was found, still stale, so the next click tries again.
+        try:
+            os.utime(claimed, (stamp, stamp))
+            os.rename(claimed, lock)
+        except OSError:
+            pass  # stays under its claimed name, out of the next update's way
         raise
     return True
 
