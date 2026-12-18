@@ -860,6 +860,23 @@ class TestUpdateMovesOnlyTheAppsOwnFolder(unittest.TestCase):
             self.assertFalse(update.reclaim_stale_swap_lock(install), name)
             self.assertTrue(os.path.isdir(lock), name)
 
+    def test_a_launch_leaves_a_stale_lock_to_the_next_update_click(self):
+        # The fewer moments something removes the lock, the fewer can race a helper
+        # taking it: only Update reclaims it.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "app")
+        os.makedirs(install)
+        exe = os.path.join(install, "claude-continue.exe")
+        open(exe, "w").close()
+        lock = self._lock_with(install, update._SWAP_LOCK_OWNER, 7200)
+        with mock.patch("claude_continue.update.tempfile.gettempdir", return_value=d), \
+             mock.patch("claude_continue.update.is_frozen", return_value=True), \
+             mock.patch("claude_continue.update.sys.executable", exe), \
+             mock.patch("claude_continue.update.osenv.detect", return_value="windows"):
+            update.cleanup_stale_update()
+        self.assertTrue(os.path.isdir(lock))
+
     def test_an_empty_stale_lock_is_reclaimed(self):
         # a helper killed between mkdir and writing its note: rmdir loses nothing
         d = tempfile.mkdtemp()

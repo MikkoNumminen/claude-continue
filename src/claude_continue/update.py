@@ -933,8 +933,9 @@ def cleanup_stale_update() -> str | None:
         for note in (done, told):
             if os.path.isfile(note) and not os.path.isdir(old):
                 os.remove(note)
-        # a swap helper that was killed mid-swap leaves its lock behind
-        reclaim_stale_swap_lock(install)
+        # A lock a killed helper left is reclaimed only when Update is clicked
+        # (assert_no_unresolved_backup), not at every launch: the fewer moments
+        # something removes it, the fewer can race a helper taking it.
     except OSError:
         pass  # still locked, or vanished — next launch tries again
     # pending stamp: a surviving stamp whose target version is newer than the one
