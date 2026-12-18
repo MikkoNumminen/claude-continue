@@ -52,7 +52,7 @@ built as separate commits the owner may leave out.
   compares whole window titles. Its script holds no double quote, which WSL's
   command line may not keep.
 - **A window title or text with a typographic apostrophe (’) no longer breaks the
-  SendKeys script.**
+  SendKeys script**, nor a profile folder like `O’Brien` the Start Menu shortcut.
 - *(decision)* **No `continue` into a pid that now belongs to another process.**
 - *(decision)* **Remove and Update leave an app folder alone if it holds other files.**
 - *(decision)* **A config file that doesn't parse is no longer replaced** by the
@@ -64,8 +64,9 @@ built as separate commits the owner may leave out.
   app into it; the startup cleanup deletes a backup only under the update's lock.
   Update and Remove helpers delete their private temp folder with themselves.
 - **Huge numbers in the config, a repeat interval under a minute and impossible clock
-  times in the environment are refused**, and two windows saving the checkbox at once
-  no longer share a temp file.
+  times in the environment are refused** (`--every` says why; 0 is off everywhere,
+  without a warning), and two windows saving the checkbox at once no longer share a
+  temp file.
 - **"Already running" names the lock file**, to check or clear it by hand.
 
 ### Documentation
