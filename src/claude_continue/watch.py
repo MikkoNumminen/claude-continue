@@ -5,7 +5,9 @@ Cycle:
        - If a fixed schedule is configured (``at`` / ``every_hours``), use it.
        - Else read the active ccusage block → fire at ``reset + reset_offset
          correction + buffer``.
-       - Else (idle / ccusage unavailable) poll and retry.
+       - Else (idle / ccusage unavailable) poll and retry — on Windows
+         continue-all with the limit gate on, first asking the sessions'
+         transcripts whether one is parked on a reset that has passed.
   2. Sleep until the target, in ≤60s slices so we wake promptly after the Mac
      sleeps (a suspended ``sleep`` would otherwise overshoot by hours).
   3. Fire the action (broadcast ``continue`` / run the headless exec).
@@ -27,6 +29,7 @@ from typing import Callable, Optional
 
 from . import action as action_mod
 from . import ccusage as ccusage_mod
+from . import osenv
 from . import schedule
 from .config import Config, clamp_timing
 from .lock import PidLock
@@ -137,21 +140,30 @@ def _next_plan(cfg: Config, now: datetime, get_block: BlockGetter, logger,
     return _Plan("fire", target=target, block=block, reason=reason)
 
 
+def _sessions_can_drive(cfg: Config) -> bool:
+    """Whether the transcripts may start a fire when ccusage sees no window: only on
+    the path that checks every target against its OWN transcript (Windows
+    continue-all with the limit gate on). The other paths gate on "any recent
+    transcript is resumable" — one the user has closed counts for 12 hours — and
+    then type into every matching idle session, so there the transcripts would
+    choose to send into sessions they say nothing about."""
+    return (cfg.require_limit and cfg.keystroke_all and not cfg.tmux and not cfg.exec_cmd
+            and not cfg.start_window and osenv.detect() == osenv.WINDOWS)
+
+
 def _plan_from_sessions(snap, now: datetime, orphan_fires: int, cfg: Config,
                         logger) -> Optional[_Plan]:
     """A plan from the transcripts when ccusage reports no window, or None to keep
     polling. Fires now when a session is parked on a reset that has passed (the
     action's own gate still decides which sessions get the text), arms on the
-    soonest stated reset when sessions are waiting, and gives up after
-    ``retry_cap`` such fires so a continue that never lands can't repeat forever.
-    Between two of them the loop waits ``retry_interval`` (see run)."""
+    soonest stated reset when sessions are waiting, and stops after ``retry_cap``
+    such attempts, failed ones included, so a continue that never lands can't
+    repeat forever. Between two of them the loop waits ``retry_interval`` (see run);
+    the count starts again once no session is parked."""
     if snap is None or not snap.known:
         return None
     if snap.ready:
         if orphan_fires >= cfg.retry_cap:
-            logger.warning("%d session(s) still parked after %d fire(s) with no window "
-                           "ccusage can see; leaving them to the next window",
-                           snap.ready, orphan_fires)
             return None
         return _Plan("fire", target=now,
                      reason="ccusage sees no window, but %d session(s) are parked on a "
@@ -413,6 +425,7 @@ def run(
     # Fires made on the sessions' word alone, with no window ccusage could see (see
     # _plan_from_sessions); bounded by retry_cap like the verifier's re-fires.
     orphan_fires = 0
+    orphan_told = False
     try:
         if cfg.exec_cmd:
             action_label = "exec"
@@ -430,13 +443,22 @@ def run(
                 plan = _next_plan(cfg, clock(), get_block, logger, fired_targets)
 
             if plan.kind == "poll" and plan.block is None and snapshot is not None \
-                    and not cfg.start_window and not (cfg.at or cfg.every_hours) \
+                    and not (cfg.at or cfg.every_hours) and _sessions_can_drive(cfg) \
                     and plan.reason.startswith("idle"):
                 # ccusage sees no window, but its estimate is floored to the hour and
                 # expires before the real reset: a watch (re)started in that gap, or a
                 # fire that failed near the estimate, polled forever while the
                 # sessions sat parked. Ask the sessions themselves.
-                plan = _plan_from_sessions(snapshot(), clock(), orphan_fires, cfg, logger) or plan
+                snap = snapshot()
+                if snap is not None and snap.known and not snap.ready:
+                    orphan_fires, orphan_told = 0, False  # nothing parked: a fresh start
+                elif snap is not None and snap.ready and orphan_fires >= cfg.retry_cap \
+                        and not orphan_told:
+                    orphan_told = True
+                    logger.warning("%d session(s) still parked after %d attempt(s) with no "
+                                   "window ccusage can see; leaving them to the next window",
+                                   snap.ready, orphan_fires)
+                plan = _plan_from_sessions(snap, clock(), orphan_fires, cfg, logger) or plan
 
             if plan.kind == "poll":
                 logger.info("%s; polling in %ds", plan.reason, cfg.poll_interval)
@@ -456,7 +478,10 @@ def run(
             result = _fire(cfg, perform, logger)
             attempts += 1
             if plan.block is None and not cfg.start_window and not (cfg.at or cfg.every_hours):
-                orphan_fires = orphan_fires + 1 if result.acted else orphan_fires
+                # Every attempt counts, a failed one too: a fire that keeps failing
+                # (the window not in front, the console refusing) would otherwise
+                # retry every retry_interval for as long as the transcript says parked.
+                orphan_fires = orphan_fires if result.gated else orphan_fires + 1
             else:
                 orphan_fires = 0  # a window ccusage can see takes over again
             if result.acted:

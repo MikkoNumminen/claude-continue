@@ -738,7 +738,8 @@ class TestNoWindowButSessionsParked(unittest.TestCase):
     between that estimate and the real reset. A watch (re)started there used to poll
     forever while the sessions sat parked."""
 
-    def _run(self, snap_fn, *, max_fires=None, stops_after=None, **cfgkw):
+    def _run(self, snap_fn, *, max_fires=None, stops_after=None, platform="windows",
+             fail=False, **cfgkw):
         T0 = utc(2026, 6, 14, 6)
         fc = FakeClock(T0)
         fired = []
@@ -746,16 +747,57 @@ class TestNoWindowButSessionsParked(unittest.TestCase):
 
         def perform(c, dry_run=False):
             fired.append(fc.now())
+            if fail:
+                raise RuntimeError("the console refused")
             return ["s"]
 
         def stop():
             sleeps["n"] += 1
             return stops_after is not None and sleeps["n"] > stops_after
 
-        watch.run(cfg(**cfgkw), clock=fc.now, sleep=fc.sleep, get_block=lambda t: None,
-                  perform=perform, snapshot=lambda: snap_fn(fc.now()), stop=stop,
-                  use_lock=False, max_fires=max_fires)
+        cfgkw = dict(dict(keystroke_all=True, require_limit=True), **cfgkw)
+        with mock.patch("claude_continue.osenv.detect", return_value=platform):
+            watch.run(cfg(**cfgkw), clock=fc.now, sleep=fc.sleep, get_block=lambda t: None,
+                      perform=perform, snapshot=lambda: snap_fn(fc.now()), stop=stop,
+                      use_lock=False, max_fires=max_fires)
         return T0, fired
+
+    def test_never_with_the_limit_gate_off(self):
+        # Off, nothing checks the sessions it types into: every one gets the text.
+        T0, fired = self._run(lambda now: action_mod.Snapshot(known=True, ready=1),
+                              stops_after=200, require_limit=False)
+        self.assertEqual(fired, [])
+
+    def test_never_on_a_path_that_types_into_every_matching_session(self):
+        # iTerm2, tmux and SendKeys gate on "any recent transcript is resumable" — a
+        # session the user closed counts — and then type into every idle session.
+        for kw in (dict(keystroke_all=False), dict(tmux=True), dict(exec_cmd="claude -p go")):
+            T0, fired = self._run(lambda now: action_mod.Snapshot(known=True, ready=1),
+                                  stops_after=200, **kw)
+            self.assertEqual(fired, [], kw)
+        T0, fired = self._run(lambda now: action_mod.Snapshot(known=True, ready=1),
+                              stops_after=200, platform="macos")
+        self.assertEqual(fired, [])
+
+    def test_failed_attempts_count_toward_the_cap(self):
+        T0, fired = self._run(lambda now: action_mod.Snapshot(known=True, ready=1),
+                              stops_after=400, retry_cap=3, retry_interval=120, fail=True)
+        self.assertEqual(len(fired), 3)
+
+    def test_the_count_starts_again_once_nothing_is_parked(self):
+        # One session parks, is tried to the cap, then resumes by hand; a later one
+        # parking in the same idle stretch still gets its own attempts.
+        T0 = utc(2026, 6, 14, 6)
+
+        def snap(now):
+            mins = (now - T0).total_seconds() / 60
+            parked = mins < 30 or mins >= 60
+            return action_mod.Snapshot(known=True, ready=1 if parked else 0)
+
+        T0, fired = self._run(snap, stops_after=600, retry_cap=2, retry_interval=120)
+        early = [f for f in fired if f < T0 + timedelta(minutes=30)]
+        late = [f for f in fired if f >= T0 + timedelta(minutes=60)]
+        self.assertEqual((len(early), len(late)), (2, 2))
 
     def test_a_parked_session_is_resumed_without_a_window(self):
         T0, fired = self._run(lambda now: action_mod.Snapshot(known=True, ready=1),
