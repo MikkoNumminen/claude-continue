@@ -2722,9 +2722,14 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         repaint=lambda: render_reset_field())
     for widget, key in ((button, "primary"), (quota_button, "quota"), (stop_button, "stop")):
         widget.config(command=commands[key])
+    def note_press(_e=None):
+        # Tk runs only the most specific sequence of a tag: this one replaces the
+        # tooltip's <ButtonPress> on these buttons, so it hides the tip too.
+        hide_tip()
+        action_place["pressed"] = time.monotonic()
+
     for widget in (button, quota_button):
-        widget.bind("<ButtonPress-1>",
-                    lambda _e: action_place.__setitem__("pressed", time.monotonic()), add="+")
+        widget.bind("<ButtonPress-1>", note_press, add="+")
 
     def check_for_update(auto=False):
         if not begin_update_check(upd, auto=auto, now=time.monotonic()):

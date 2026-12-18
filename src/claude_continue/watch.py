@@ -148,11 +148,13 @@ def _next_plan(cfg: Config, now: datetime, get_block: BlockGetter, logger,
             _fmt(block.reset_at), _fmt(corrected), round(cfg.reset_offset / 60))
     else:
         reason = "reset %s" % _fmt(block.reset_at)
-    if far and fire_at is not None and target < fire_at and fire_at not in already:
+    late = fire_at + timedelta(seconds=cfg.buffer) if fire_at is not None else None
+    if far and late is not None and target < late and late not in already:
         # A typed time is a promise not to continue before it (as on the sessions'
         # path): the estimate is waited past, and the typed time stays pending until
-        # it comes (then used up, and later windows run on the estimate).
-        return _Plan("fire", target=fire_at, block=block,
+        # it comes (then used up, and later windows run on the estimate). The buffer
+        # follows it, as it follows a typed time that settles on a window.
+        return _Plan("fire", target=late, block=block,
                      reason="%s; not before the typed %02d:%02d" % (reason, *fire_clock))
 
     if target in already:

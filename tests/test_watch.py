@@ -1006,6 +1006,10 @@ class TestAFireTimeTypedBeforeAnyWindow(unittest.TestCase):
                                 fire_clock=(local.hour, local.minute), fire_at=typed_at)
         self.assertEqual((plan.kind, plan.target, plan.settled_offset),
                          ("fire", typed_at, None))
+        # the buffer follows it, as it follows a typed time that settles
+        plan = watch._next_plan(cfg(buffer=90), T0, lambda t: block(1, reset), mock.Mock(),
+                                fire_clock=(local.hour, local.minute), fire_at=typed_at)
+        self.assertEqual(plan.target, typed_at + timedelta(seconds=90))
         # a typed time earlier than the window doesn't hold it back
         early = utc(2026, 6, 14, 19, 30)
         local = early.astimezone()
