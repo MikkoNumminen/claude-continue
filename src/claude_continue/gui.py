@@ -1446,14 +1446,20 @@ def idle_note_kind(update_phase: str, remove_phase: str) -> str:
     return "idle"
 
 
-def stopped_note(*, error: bool, stopping: bool, removing: bool) -> str:
+def stopped_note(*, error: bool, removing: bool) -> str:
     """The line under the buttons when a watch has failed or is stopping: "removing"
     while Remove runs (over the error, and while the watch it stopped winds down),
-    else "error" or "" (stopping). A watch's error is told (a dialog when its line
-    is cut) only once it is the line shown. Pure."""
+    else "error" when there is one, else "". Pure."""
     if removing:
         return "removing"
     return "error" if error else ""
+
+
+def tell_error_now(line: str, told, error) -> bool:
+    """Whether a watch's error is told now (marked told, with a dialog when its line
+    is cut): once, and only when it is the line shown, not while Remove's line
+    stands in its place. Pure."""
+    return line == "error" and told != error
 
 
 def update_action(kind: str, *, auto: bool, watching: bool) -> str:
@@ -2166,8 +2172,10 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # The line under the main button while idle (a watch's error, when there is
         # one, is painted by refresh and kept).
         kind = idle_note_kind(upd["phase"], rem["phase"])
-        if controller.is_watching() or controller.is_stopping() or controller.error:
-            return  # (painted by refresh, Remove's line included)
+        if controller.is_watching() or controller.is_stopping():
+            return  # (painted by refresh)
+        if controller.error and kind != "removing":
+            return  # the error stays (refresh paints it); Remove running says so over it
         if kind == "removing":
             note.configure(text=NOTE_REMOVING, foreground=_NOTE_WARN)
         elif kind == "updating":
@@ -2468,14 +2476,14 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # Remove running says so on the line under the buttons, over a watch's error
         # and while the watch it stopped winds down; the error is told once it shows.
         removing = idle_note_kind(upd["phase"], rem["phase"]) == "removing"
-        line = stopped_note(error=bool(controller.error), stopping=stopping, removing=removing)
+        line = stopped_note(error=bool(controller.error), removing=removing)
         if controller.error:
             set_dot(palette["error"])
             if line == "removing":
                 note.configure(text=NOTE_REMOVING, foreground=_NOTE_WARN)
             else:
                 note.configure(text=short_message(controller.error), foreground=_NOTE_WARN)
-                if layout["told"] != controller.error:
+                if tell_error_now(line, layout["told"], controller.error):
                     layout["told"] = controller.error  # once per failure, not every second
                     # after(): a dialog opened right here would hold up this refresh loop
                     root.after(0, tell_if_hidden, note, "Watch stopped", controller.error)
