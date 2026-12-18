@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import _support  # noqa: F401
@@ -15,7 +16,8 @@ class TestPidLock(unittest.TestCase):
 
     def tearDown(self):
         try:
-            for leftover in (self.path, Path(str(self.path) + ".lock")):
+            for leftover in (self.path, Path(str(self.path) + ".lock"),
+                             Path(str(self.path) + ".start")):
                 if leftover.exists():
                     leftover.unlink()
             os.rmdir(self.dir)
@@ -41,6 +43,26 @@ class TestPidLock(unittest.TestCase):
         lock = PidLock(self.path, alive=lambda pid: False)
         lock.acquire()  # should not raise
         self.assertEqual(self.path.read_text().split()[0], str(os.getpid()))
+
+    def test_a_pidfile_of_undecodable_bytes_is_stale(self):
+        # A crash or a disk error mid-write: every later watch died on a decoding
+        # error naming no file. Read as no pid, it is reclaimed like any stale one.
+        self.path.write_bytes(b"\xff\xfe\x81")
+        lock = PidLock(self.path, alive=lambda pid: True)
+        lock.acquire()
+        self.assertEqual(self.path.read_text().split()[0], str(os.getpid()))
+        # a start file of such bytes neither stops the claim nor the release
+        Path(str(self.path) + ".start").write_bytes(b"\xff\xfe")
+        lock.release()
+        self.assertFalse(self.path.exists())
+
+    def test_a_garbled_start_file_beside_a_live_holder_is_no_crash(self):
+        # The pidfile names a live holder; its start file is garbled: read as no
+        # start, the holder stands (AlreadyRunning), not a decoding error.
+        self.path.write_text("4242")
+        Path(str(self.path) + ".start").write_bytes(b"\xff\xfe\x81")
+        with self.assertRaises(AlreadyRunning):
+            PidLock(self.path, alive=lambda pid: pid == 4242, started=lambda pid: None).acquire()
 
     def test_reclaims_own_pid(self):
         self.path.write_text(str(os.getpid()))
@@ -94,8 +116,75 @@ class TestPidLock(unittest.TestCase):
     def test_the_same_process_still_holds_it(self):
         self.path.write_text("4242 1000")
         lock = PidLock(self.path, alive=lambda pid: True, started=lambda pid: 1000)
-        with self.assertRaises(AlreadyRunning):
+        with self.assertRaises(AlreadyRunning) as e:
             lock.acquire()
+        # the message says where the lock is, to check or clear it by hand
+        self.assertIn(str(self.path), str(e.exception))
+
+    def test_the_pidfile_stays_readable_by_older_builds(self):
+        # They read it with int(): "<pid> <start>" was stale to them, so they deleted
+        # it and ran a second watch beside this one.
+        lock = PidLock(self.path, started=lambda pid: 1234)
+        lock.acquire()
+        self.addCleanup(lock.release)
+        self.assertEqual(int(self.path.read_text().strip()), os.getpid())
+        self.assertEqual(Path(str(self.path) + ".start").read_text(), "%d 1234" % os.getpid())
+
+    def test_a_reused_pid_is_told_apart_by_the_start_file(self):
+        self.path.write_text("4242")
+        Path(str(self.path) + ".start").write_text("4242 1000")
+        lock = PidLock(self.path, alive=lambda pid: True,
+                       started=lambda pid: 2000 if pid == 4242 else None)
+        lock.acquire()  # the start time differs: not the holder
+        self.assertEqual(self.path.read_text().strip(), str(os.getpid()))
+
+    def test_a_start_file_older_than_the_pidfile_is_ignored(self):
+        # Left by a crashed holder whose pid number a live older build (no start file)
+        # now holds: read as that build's, it made the build look like a reused pid.
+        start = Path(str(self.path) + ".start")
+        start.write_text("4242 1000")
+        os.utime(start, (1000, 1000))
+        self.path.write_text("4242")
+        with self.assertRaises(AlreadyRunning):
+            PidLock(self.path, alive=lambda pid: True, started=lambda pid: 2000).acquire()
+
+    def test_release_drops_the_start_file_before_the_pidfile(self):
+        # The other way round, a watch claiming in between had its start file deleted.
+        lock = PidLock(self.path, started=lambda pid: 1234)
+        lock.acquire()
+        order = []
+        real = Path.unlink
+
+        def spy(p, *a, **kw):
+            order.append(p.name)
+            return real(p, *a, **kw)
+
+        with mock.patch.object(Path, "unlink", spy):
+            lock.release()
+        self.assertEqual(order, ["watch.pid.start", "watch.pid"])
+
+    def test_release_takes_its_start_file_along(self):
+        lock = PidLock(self.path, started=lambda pid: 1234)
+        lock.acquire()
+        lock.release()
+        self.assertFalse(Path(str(self.path) + ".start").exists())
+
+    @unittest.skipUnless(hasattr(os, "symlink") and os.name != "nt", "a POSIX link")
+    def test_the_start_file_is_not_written_through_a_link(self):
+        target = Path(self.dir) / "someone-elses"
+        target.write_text("keep")
+        self.addCleanup(lambda: target.exists() and target.unlink())
+        os.symlink(target, str(self.path) + ".start")
+        lock = PidLock(self.path, started=lambda pid: 1234)
+        lock.acquire()
+        self.addCleanup(lock.release)
+        self.assertEqual(target.read_text(), "keep")
+
+    def test_a_start_file_left_by_another_pid_is_ignored(self):
+        self.path.write_text("4242")
+        Path(str(self.path) + ".start").write_text("777 1000")
+        with self.assertRaises(AlreadyRunning):  # the pid alone is trusted
+            PidLock(self.path, alive=lambda pid: True, started=lambda pid: 2000).acquire()
 
     def test_a_pidfile_from_an_older_build_still_holds(self):
         self.path.write_text("4242")
@@ -164,7 +253,7 @@ class TestPidLock(unittest.TestCase):
                 raise AssertionError("spinning")
             raise PermissionError("denied")
 
-        with mock.patch.object(Path, "read_text", denied):
+        with mock.patch.object(Path, "read_bytes", denied):
             with self.assertRaises(PermissionError):
                 PidLock(self.path, alive=lambda pid: True).acquire()
         self.assertEqual(len(reads), 1)

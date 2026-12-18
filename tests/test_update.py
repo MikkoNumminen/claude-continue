@@ -7,6 +7,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 import urllib.error
 import zipfile
@@ -16,6 +17,13 @@ import _support  # noqa: F401
 
 from claude_continue import osenv, update
 
+
+
+def _script_of(command: str) -> str:
+    """The helper path in a command line from update.cmd_script_command."""
+    prefix, suffix = 'cmd /d /v:off /s /c ""', '""'
+    assert command.startswith(prefix) and command.endswith(suffix), command
+    return command[len(prefix):-len(suffix)]
 
 class _ForcePlatform:
     def __init__(self, plat):
@@ -351,6 +359,65 @@ class TestWindowsDirSwapScriptLive(unittest.TestCase):
     the install dir blocks the rename exactly as an Explorer window or AV scan would).
     Validates the swap end-to-end, not just the script text."""
 
+    def test_a_lock_that_cant_be_made_relaunches_one_held_does_not(self):
+        # The generated mkdir line, run by cmd.exe: a lock that can't be made because
+        # its folder refuses it starts the app again; one another helper holds doesn't.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        for case in ("refused", "held"):
+            base = os.path.join(d, case)
+            os.makedirs(base)
+            if case == "refused":
+                open(os.path.join(base, "parent"), "w").close()  # a file, not a folder
+                install = os.path.join(base, "parent", "app")
+            else:
+                install = os.path.join(base, "app")
+                os.makedirs(install + update._SWAP_LOCK_SUFFIX)
+            script = update.windows_dir_swap_script(install, os.path.join(d, "new"), True,
+                                                    pid=1)
+            line = [ln for ln in script.split("\r\n") if ln.startswith("mkdir")][0]
+            ended, relaunched = os.path.join(base, "ended"), os.path.join(base, "relaunched")
+            sp = os.path.join(base, "t.cmd")
+            with open(sp, "w") as f:
+                f.write("\r\n".join(["@echo off", line, "goto :eof",
+                                      ":ccend", 'echo x> "%s"' % ended, "goto :eof",
+                                      ":ccrelaunch", 'echo x> "%s"' % relaunched, ""]))
+            subprocess.run(["cmd", "/c", sp], cwd=base, timeout=60, stdin=subprocess.DEVNULL,
+                           capture_output=True)
+            self.assertEqual((os.path.exists(relaunched), os.path.exists(ended)),
+                             (case == "refused", case == "held"), case)
+
+    def test_a_refused_note_skips_the_swap_and_relaunches(self):
+        # The real script, with two lines swapped out: its mkdir (the lock is made
+        # beforehand, with a folder where the note goes, so the note can't be written)
+        # and the relaunch's `start` (writes a marker instead of running anything).
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install, new = self._make_trees(d)
+        lock = install + update._SWAP_LOCK_SUFFIX
+        os.makedirs(os.path.join(lock, "owner"))
+        relaunched = os.path.join(d, "relaunched")
+        script = update.windows_dir_swap_script(install, new, relaunch=True, pid=999999,
+                                                wait_s=5)
+        lines = script.split("\r\n")
+        made = [k for k, ln in enumerate(lines) if ln.startswith('mkdir "%s"' % lock)]
+        start = [k for k, ln in enumerate(lines) if ' start "" ' in ln]
+        self.assertEqual((len(made), len(start)), (1, 1))
+        lines[made[0]] = "rem lock made by the test"
+        # keep its exe check; only the launch becomes a marker
+        cond, _, _ = lines[start[0]].partition(' start "" ')
+        lines[start[0]] = '%s echo x> "%s"' % (cond, relaunched)
+        sp = os.path.join(d, "swap.cmd")
+        with open(sp, "w", newline="") as f:
+            f.write("\r\n".join(lines))
+        # stdin closed: the script's `del` of the note asks "Are you sure?" when a
+        # folder sits there, and would otherwise wait on whatever stdin the suite has
+        subprocess.run(["cmd", "/c", sp], cwd=d, timeout=90, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.assertTrue(os.path.exists(relaunched))
+        self.assertEqual(self._read(install, "claude-continue.exe"), "OLD")
+        self.assertFalse(os.path.exists(install + ".old"))
+
     def _make_trees(self, d):
         install = os.path.join(d, "app")
         os.makedirs(os.path.join(install, "_internal"))
@@ -379,15 +446,23 @@ class TestWindowsDirSwapScriptLive(unittest.TestCase):
             f.write("NEWDLL-V2")
         return install, new
 
-    def _run_script(self, d, install, new):
+    def _run_script(self, d, install, new, env=None):
         # pid 999999 doesn't exist -> tasklist reports no match -> the wait loop falls
         # straight through to the swap (verified: tasklist returns errorlevel 0 here).
         script = update.windows_dir_swap_script(install, new, relaunch=False, pid=999999, wait_s=5)
-        sp = os.path.join(d, "swap.cmd")
+        # From a folder cmd used to split, launched as the app launches it: the
+        # script's own %~f0 / %~dp0 must hold too.
+        folder = os.path.join(d, "John (Work) @x!")
+        os.makedirs(folder, exist_ok=True)
+        sp = os.path.join(folder, "swap.cmd")
         with open(sp, "w", newline="") as f:
             f.write(script)
-        subprocess.run(["cmd", "/c", sp], cwd=tempfile.gettempdir(), timeout=90,
-                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(update.cmd_script_command(sp), cwd=tempfile.gettempdir(), timeout=90,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                       env=None if env is None else dict(os.environ, **env))
+        # Every path of the script ends by deleting itself and its folder: gone, the
+        # script ran to its end and its own %~f0 and %~dp0 held under that name.
+        self.assertFalse(os.path.exists(folder), "the swap script did not reach its end")
 
     def _read(self, *parts):
         with open(os.path.join(*parts)) as f:
@@ -454,6 +529,77 @@ class TestWindowsDirSwapScriptLive(unittest.TestCase):
         self.assertEqual(self._read(old, "claude-continue.exe"), "OLD")
         self.assertEqual(self._read(old, "_internal", "lib.dll"), "OLDDLL")
         self.assertFalse(os.path.exists(done))
+
+    def test_a_second_swap_of_the_same_install_does_nothing(self):
+        # Two app windows both updating: the second helper would clear the backup
+        # the first had just made. It finds the first one's lock and leaves.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install, new = self._make_trees(d)
+        lock = install + update._SWAP_LOCK_SUFFIX
+        os.mkdir(lock)  # the first helper is mid-swap
+        self._run_script(d, install, new)
+        self.assertEqual(self._read(install, "claude-continue.exe"), "OLD")
+        self.assertFalse(os.path.exists(install + ".old"))
+        self.assertTrue(os.path.isdir(lock))  # not its lock to remove
+
+    def test_an_inherited_lock_flag_does_not_make_the_lock_ours(self):
+        # The app a helper relaunches inherits _cclock=1, and so does the helper of
+        # its next update: finding the lock taken, it must not remove it.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install, new = self._make_trees(d)
+        lock = install + update._SWAP_LOCK_SUFFIX
+        os.mkdir(lock)
+        self._run_script(d, install, new, env={"_cclock": "1"})
+        self.assertTrue(os.path.isdir(lock))
+        self.assertEqual(self._read(install, "claude-continue.exe"), "OLD")
+
+    def test_the_swap_stops_if_its_note_cant_be_written(self):
+        lines = update.windows_dir_swap_script(r"C:\app", r"C:\new", True, pid=1).split("\r\n")
+        note = [i for i, ln in enumerate(lines) if "\\owner\")" in ln and ln.startswith("(echo")]
+        self.assertEqual(len(note), 1)
+        self.assertTrue(lines[note[0]].endswith("|| goto ccrelaunch"))
+        swap = [i for i, ln in enumerate(lines) if ln.startswith('move /Y "C:\\app" ')]
+        self.assertTrue(swap and note[0] < swap[0], swap)
+
+    def test_a_backup_that_will_not_go_stops_the_swap(self):
+        # A file in the old backup held open: rmdir leaves the folder, and `move`
+        # put the live install inside it, where the next cleanup deleted it.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install, new = self._make_trees(d)
+        old = install + ".old"
+        os.makedirs(old)
+        open(old + update._OLD_DONE_SUFFIX, "w").close()
+        held = open(os.path.join(old, "held.dll"), "w")
+        self.addCleanup(held.close)
+        self._run_script(d, install, new)
+        self.assertEqual(self._read(install, "claude-continue.exe"), "OLD")  # untouched
+        self.assertFalse(os.path.exists(os.path.join(old, "app")))           # not moved in
+        # the remnant keeps its marker: the next launch finishes removing it rather
+        # than offering it as "the previous version"
+        self.assertTrue(os.path.exists(old + update._OLD_DONE_SUFFIX))
+
+    def test_a_helper_removes_its_private_folder_with_itself(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        folder = os.path.join(d, "cc-helper-x")
+        os.makedirs(folder)
+        sp = os.path.join(folder, "h.cmd")
+        with open(sp, "w", newline="") as f:
+            f.write("@echo off\r\n" + update._DELETE_SELF_AND_FOLDER + "\r\n")
+        subprocess.run(["cmd", "/c", sp], cwd=d, timeout=60, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.assertFalse(os.path.exists(folder))
+
+    def test_a_swap_removes_its_own_lock(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install, new = self._make_trees(d)
+        self._run_script(d, install, new)
+        self.assertEqual(self._read(install, "claude-continue.exe"), "NEW-V2")
+        self.assertFalse(os.path.exists(install + update._SWAP_LOCK_SUFFIX))
 
     def test_rename_path_swaps_a_free_install(self):
         d = tempfile.mkdtemp()
@@ -543,12 +689,12 @@ class TestApplyWindowsDir(unittest.TestCase):
             update._apply_windows_dir(zip_path, tmp, relaunch=True)
         nwk.assert_called()                                 # CREATE_NO_WINDOW, not DETACHED
         argv, kwargs = popen.call_args
-        self.assertEqual(argv[0][:2], ["cmd", "/c"])        # cmd /c <script>
+        self.assertTrue(argv[0].startswith('cmd /d /v:off /s /c ""'))  # cmd /c <script>
         self.assertEqual(kwargs.get("creationflags"), 0x08000000)
         # the helper must run from %TEMP%, NOT the install dir, or Windows blocks the
         # move/rmdir of that very directory (it would be a live process's CWD).
         self.assertEqual(kwargs.get("cwd"), tempfile.gettempdir())
-        with open(argv[0][2], "rb") as f:                   # binary: see the real bytes
+        with open(_script_of(argv[0]), "rb") as f:                   # binary: see the real bytes
             raw = f.read()
         self.assertIn(b"robocopy", raw)                     # the real dir-swap script was written
         self.assertIn(b'cd /d "%TEMP%"', raw)               # belt-and-suspenders CWD escape
@@ -685,6 +831,33 @@ class TestPrivateHelperScripts(unittest.TestCase):
             self.assertIn("%~dp0cc-", script)
 
     def test_spawned_update_helper_is_not_at_the_old_fixed_path(self):
+        # The update itself, end to end up to the spawn: each launch gets a script
+        # in a private folder of its own.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "app")
+        os.makedirs(install)
+        exe = os.path.join(install, "claude-continue.exe")
+        open(exe, "w").close()
+        zp = os.path.join(d, "release.zip")
+        with zipfile.ZipFile(zp, "w") as zf:
+            zf.writestr("claude-continue/claude-continue.exe", "NEW")
+        scripts = []
+        with mock.patch("claude_continue.update.sys.executable", exe), \
+             mock.patch.object(update, "assert_app_only_folder"), \
+             mock.patch.object(update.osenv, "no_window_kwargs", return_value={}), \
+             mock.patch("claude_continue.update.subprocess.Popen") as popen:
+            for run in ("one", "two"):
+                tmp = os.path.join(d, run)
+                os.makedirs(tmp)
+                update._apply_windows_dir(zp, tmp, relaunch=False)
+                scripts.append(_script_of(popen.call_args[0][0]))
+        self.assertNotEqual(scripts[0], scripts[1])
+        for s in scripts:
+            self.assertTrue(os.path.isfile(s))
+            self.assertNotEqual(os.path.dirname(s), tempfile.gettempdir())
+
+    def test_spawned_remove_helper_is_not_at_the_old_fixed_path(self):
         from claude_continue import selfremove
         with mock.patch.object(selfremove.osenv, "is_macos", return_value=False), \
              mock.patch.object(selfremove.osenv, "no_window_kwargs", return_value={}), \
@@ -692,7 +865,7 @@ class TestPrivateHelperScripts(unittest.TestCase):
              mock.patch("claude_continue.selfremove.subprocess.Popen") as popen:
             selfremove._spawn_self_delete(r"C:\app")
             selfremove._spawn_self_delete(r"C:\app")
-        first, second = (c[0][0][2] for c in popen.call_args_list)
+        first, second = (_script_of(c[0][0]) for c in popen.call_args_list)
         self.assertNotEqual(first, second)
         self.assertNotEqual(os.path.dirname(first), tempfile.gettempdir())
 
@@ -720,7 +893,12 @@ class TestPrivateHelperScripts(unittest.TestCase):
         self.assertEqual(lines[clear + 1], 'if exist "%s" goto ccrelaunch' % done)
         # a new swap's failure gets its own warning
         self.assertEqual(lines[clear + 2], 'del "C:\\app.old%s" >NUL 2>&1' % update._OLD_TOLD_SUFFIX)
-        self.assertLess(clear, lines.index('rmdir /S /Q "C:\\app.old" >NUL 2>&1'))
+        # cleared before the move makes the new backup, after the old one is gone (a
+        # remnant keeps its marker, so the next launch finishes removing it)
+        drop = lines.index('rmdir /S /Q "C:\\app.old" >NUL 2>&1')
+        self.assertEqual(lines[drop + 1], 'if exist "C:\\app.old" goto ccrelaunch')
+        self.assertLess(drop, clear)
+        self.assertLess(clear, lines.index('move /Y "C:\\app" "C:\\app.old" >NUL 2>&1'))
         # and a rollback never falls through into the backup removal
         restore = lines.index('move /Y "C:\\app.old" "C:\\app" >NUL 2>&1')
         self.assertEqual(lines[restore + 1], "goto ccrelaunch")
@@ -783,6 +961,155 @@ class TestUpdateMovesOnlyTheAppsOwnFolder(unittest.TestCase):
         self.assertIn("tax-return.pdf", str(caught.exception))
         popen.assert_not_called()
 
+    def test_apply_refuses_while_another_swap_is_under_way(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "app")
+        os.makedirs(os.path.join(install, "_internal"))
+        exe = os.path.join(install, "claude-continue.exe")
+        open(exe, "w").close()
+        os.mkdir(os.path.realpath(install) + update._SWAP_LOCK_SUFFIX)
+        with mock.patch("claude_continue.update.sys.executable", exe), \
+             mock.patch("claude_continue.update.subprocess.Popen") as popen:
+            with self.assertRaises(update.UpdateError) as caught:
+                update._apply_windows_dir(os.path.join(d, "none.zip"), d, True, "9.9.9")
+        self.assertIn("in progress", str(caught.exception))
+        popen.assert_not_called()
+
+    def _lock_with(self, install, owner, age_s):
+        lock = install + update._SWAP_LOCK_SUFFIX
+        os.mkdir(lock)
+        if owner is not None:
+            with open(os.path.join(lock, "owner"), "w") as f:
+                f.write(owner + "\n")
+        old = time.time() - age_s
+        os.utime(lock, (old, old))
+        return lock
+
+    def _refusal(self, install):
+        with self.assertRaises(update.UpdateError) as caught:
+            update.assert_no_unresolved_backup(install)
+        return str(caught.exception)
+
+    def test_a_lock_is_never_removed_only_explained(self):
+        # Every automatic removal tried could race a helper taking the lock, and two
+        # swaps at once can clear the backup: Update says whose it is instead.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        cases = (("ours-old", update._SWAP_LOCK_OWNER, 7200, "didn't finish"),
+                 ("empty-old", None, 7200, "didn't finish"),
+                 ("ours-new", update._SWAP_LOCK_OWNER, 10, "in progress"),
+                 ("empty-new", None, 10, "in progress"),
+                 ("theirs", "someone's notes", 7200, "isn't one this app left"))
+        for name, owner, age, says in cases:
+            install = os.path.join(d, name)
+            lock = self._lock_with(install, owner, age)
+            self.assertIn(says, self._refusal(install), name)
+            self.assertTrue(os.path.isdir(lock), name)
+            self.assertEqual(os.path.exists(os.path.join(lock, "owner")), owner is not None, name)
+
+    def test_a_huge_note_is_not_read_whole(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "app")
+        lock = self._lock_with(install, update._SWAP_LOCK_OWNER + "x" * 100000, 7200)
+        reads = []
+        real_open = open
+
+        def spy(path, *a, **k):
+            f = real_open(path, *a, **k)
+            real_read = f.read
+            f.read = lambda n=-1: reads.append(n) or real_read(n)
+            return f
+
+        with mock.patch("builtins.open", spy):
+            self.assertFalse(update.swap_lock_left_by_us(lock))
+        self.assertTrue(reads and all(0 < n < 100 for n in reads), reads)
+
+    def test_a_lock_gone_while_being_looked_at_lets_the_update_go_on(self):
+        # its helper finished just then: not "a stranger's folder in the way"
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "app")
+        lock = self._lock_with(install, update._SWAP_LOCK_OWNER, 10)
+
+        def finished(path):
+            shutil.rmtree(path)
+            return False
+
+        with mock.patch("claude_continue.update.swap_lock_left_by_us", finished):
+            update.assert_no_unresolved_backup(install)
+        self.assertFalse(os.path.exists(lock))
+
+    def test_in_progress_names_the_lock_and_when_it_counts_as_stopped(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "app")
+        lock = self._lock_with(install, None, 10)
+        said = self._refusal(install)
+        self.assertIn(lock, said)
+        stale_at = os.path.getmtime(lock) + update._SWAP_LOCK_STALE_S
+        self.assertIn("after %s it counts as stopped"
+                      % time.strftime("%H:%M", time.localtime(stale_at)), said)
+
+    def test_a_note_that_only_starts_like_ours_is_not_ours(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        lock = self._lock_with(os.path.join(d, "app"),
+                               update._SWAP_LOCK_OWNER + " " * 8 + "my notes", 7200)
+        self.assertFalse(update.swap_lock_left_by_us(lock))
+
+    def test_a_lock_dated_up_to_five_minutes_ahead_is_still_in_progress(self):
+        # Pinned in seconds, not from the constant: 300 ahead is fresh, 301 isn't.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "app")
+        lock = self._lock_with(install, None, 0)
+        stamp = os.path.getmtime(lock)
+        for ahead, says in ((300, "in progress"), (301, "didn't finish")):
+            with mock.patch("claude_continue.update.time.time", return_value=stamp - ahead):
+                self.assertIn(says, self._refusal(install), ahead)
+
+    def test_a_lock_dated_in_the_future_is_one_that_did_not_finish(self):
+        # it would otherwise read as in progress until that date
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "app")
+        self._lock_with(install, None, -30 * 86400)
+        self.assertIn("didn't finish", self._refusal(install))
+
+    def test_a_lock_dated_out_of_range_still_gets_a_message(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "app")
+        self._lock_with(install, None, 10)
+        with mock.patch("claude_continue.update.time.localtime",
+                        side_effect=OverflowError("out of range")):
+            self.assertIn("an hour after it was made", self._refusal(install))
+
+    def test_a_file_in_the_way_is_not_ours(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "app")
+        with open(install + update._SWAP_LOCK_SUFFIX, "w") as f:
+            f.write("x")
+        self.assertIn("isn't one this app left", self._refusal(install))
+
+    def test_a_launch_leaves_a_stale_lock_alone(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "app")
+        os.makedirs(install)
+        exe = os.path.join(install, "claude-continue.exe")
+        open(exe, "w").close()
+        lock = self._lock_with(install, update._SWAP_LOCK_OWNER, 7200)
+        with mock.patch("claude_continue.update.tempfile.gettempdir", return_value=d), \
+             mock.patch("claude_continue.update.is_frozen", return_value=True), \
+             mock.patch("claude_continue.update.sys.executable", exe), \
+             mock.patch("claude_continue.update.osenv.detect", return_value="windows"):
+            update.cleanup_stale_update()
+        self.assertTrue(os.path.isfile(os.path.join(lock, "owner")))
+
     def test_apply_refuses_while_an_earlier_backup_is_kept(self):
         # The swap clears <install>.old to make room; one with no completion marker
         # may be the only intact copy, and retrying Update would have deleted it.
@@ -828,6 +1155,48 @@ class TestCleanupStaleUpdate(unittest.TestCase):
         self.assertFalse(os.path.exists(old))  # leftover dir removed
         self.assertFalse(os.path.exists(old + update._OLD_DONE_SUFFIX))  # and its marker
         self.assertTrue(os.path.exists(exe))   # the live exe untouched
+
+    def _cleanup_frozen(self, exe):
+        with mock.patch("claude_continue.update.is_frozen", return_value=True), \
+             mock.patch("claude_continue.update.sys.executable", exe), \
+             mock.patch("claude_continue.update.osenv.detect", return_value="windows"):
+            return update.cleanup_stale_update()
+
+    def _marked_backup(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "install")
+        os.makedirs(install)
+        exe = os.path.join(install, "claude-continue.exe")
+        open(exe, "w").close()
+        old = install + ".old"
+        os.makedirs(old)
+        open(old + update._OLD_DONE_SUFFIX, "w").close()
+        return install, exe, old
+
+    def test_a_marked_backup_is_kept_while_a_swap_holds_the_lock(self):
+        # The swap under way may have just made that very path its new backup.
+        install, exe, old = self._marked_backup()
+        os.mkdir(install + update._SWAP_LOCK_SUFFIX)
+        self._cleanup_frozen(exe)
+        self.assertTrue(os.path.isdir(old))
+        self.assertTrue(os.path.isdir(install + update._SWAP_LOCK_SUFFIX))  # not ours
+
+    def test_a_note_that_cannot_be_written_leaves_no_lock(self):
+        # mkdir took the lock, the owner note failed (disk full): an empty .swap
+        # left behind would refuse every Update.
+        install, exe, old = self._marked_backup()
+        with mock.patch("claude_continue.update.open", side_effect=OSError("full"),
+                        create=True):
+            self._cleanup_frozen(exe)
+        self.assertFalse(os.path.exists(install + update._SWAP_LOCK_SUFFIX))
+        self.assertTrue(os.path.isdir(old))  # not removed without the lock's note
+
+    def test_reaping_a_backup_leaves_no_lock_behind(self):
+        install, exe, old = self._marked_backup()
+        self._cleanup_frozen(exe)
+        self.assertFalse(os.path.exists(old))
+        self.assertFalse(os.path.exists(install + update._SWAP_LOCK_SUFFIX))
 
     def test_keeps_old_dir_without_the_done_marker(self):
         # A robocopy that failed partway leaves the new exe without its _internal folder
@@ -901,6 +1270,8 @@ class TestCleanupStaleUpdate(unittest.TestCase):
             warn = update.cleanup_stale_update()
         self.assertIsNotNone(warn)
         self.assertIn("9.9.9", warn)
+        self.assertIn("check that %s can be written to" % os.path.dirname(os.path.realpath(d)),
+                      warn)  # where the lock goes; a retry alone may keep failing
         self.assertFalse(os.path.exists(pending))  # cleared so it warns at most once
 
     def test_pending_stamp_silent_when_version_advanced(self):
@@ -1389,6 +1760,31 @@ class TestApplyContract(unittest.TestCase):
         self.assertFalse(os.path.exists(bundle + ".old"))
 
 
+class TestTheCmdHelperCommandLine(unittest.TestCase):
+    @unittest.skipUnless(os.name == "nt", "runs cmd.exe")
+    def test_a_helper_under_a_profile_folder_cmd_would_split_still_runs(self):
+        # ["cmd", "/c", path]: cmd dropped the quotes around a path with a space and
+        # ( ) @, ran other commands, and never the helper (Update and Remove said
+        # they were under way). The helper here only writes a file. (The "!" is kept
+        # whole by /v:off only where delayed expansion is on in the registry, which a
+        # test can't set without changing the machine: test_the_path_is_one_quoted_word
+        # pins /v:off.)
+        base = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, base, True)
+        folder = os.path.join(base, "John (Work) @x!")
+        os.mkdir(folder)
+        out, script = os.path.join(base, "ran.txt"), os.path.join(folder, "h.cmd")
+        with open(script, "w", newline="") as f:
+            f.write('@echo ok> "%s"\r\n' % out)
+        subprocess.run(update.cmd_script_command(script), cwd=base, timeout=60,
+                       stdin=subprocess.DEVNULL, capture_output=True)
+        self.assertTrue(os.path.exists(out))
+
+    def test_the_path_is_one_quoted_word(self):
+        self.assertEqual(update.cmd_script_command(r"C:\T\a b\h.cmd"),
+                         'cmd /d /v:off /s /c ""C:\\T\\a b\\h.cmd""')
+
+
 class TestMacosRelauncherCap(unittest.TestCase):
     def test_wait_loop_is_capped(self):
         # the relaunch helper must not wait forever on a recycled/never-dying PID
@@ -1401,6 +1797,9 @@ class TestMacosRelauncherCap(unittest.TestCase):
             script = f.read()
         self.assertIn("kill -0", script)
         self.assertIn("[ $i -lt 100 ]", script)  # bounded loop, not an infinite kill -0 wait
+        # and it goes with its private folder, not leaving it behind empty (U21)
+        self.assertTrue(script.endswith(update._SH_DELETE_SELF_AND_FOLDER))
+        self.assertIn('rmdir "$(dirname "$0")"', update._SH_DELETE_SELF_AND_FOLDER)
 
 
 class TestMacosRollbackFailure(unittest.TestCase):
@@ -1470,6 +1869,22 @@ class TestTlsTransportHint(unittest.TestCase):
             with self.assertRaises(update.UpdateError) as cm:
                 update.apply_update(info, relaunch=False)
         self.assertIn("antivirus", str(cm.exception))
+
+
+class TestATempFolderTheHelperCantRunFrom(unittest.TestCase):
+    def test_update_refuses_it_before_downloading(self):
+        info = update.UpdateInfo(current="0.14.0", latest="v0.14.1", newer=True,
+                                 asset_name="claude-continue-windows-x64.zip",
+                                 asset_url=_OK_URL, asset_digest="sha256:" + "0" * 64)
+        with mock.patch("claude_continue.update.is_frozen", return_value=True), \
+             mock.patch("claude_continue.update.osenv.detect", return_value="windows"), \
+             mock.patch("claude_continue.update.tempfile.gettempdir",
+                        return_value=r"C:\Users\50%\AppData\Local\Temp"), \
+             mock.patch("claude_continue.update._download") as download:
+            with self.assertRaises(update.UpdateError) as cm:
+                update.apply_update(info, relaunch=False)
+        download.assert_not_called()
+        self.assertIn("temp folder", str(cm.exception))
 
 
 class TestUnverifiableAssetIsRefused(unittest.TestCase):

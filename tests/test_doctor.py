@@ -305,6 +305,14 @@ class TestActionCheck(unittest.TestCase):
         self.assertEqual(c.status, FAIL)
         self.assertIn("(none open)", c.detail)
 
+    def test_windows_keystroke_empty_title_fails(self):
+        with _ForcePlatform("windows"):
+            c = self._check(Config(keystroke=True, window_title=""),
+                            which=lambda n: "powershell.exe",
+                            window_titles=lambda: ["Notepad"], preview=lambda: ["keystroke"])
+        self.assertEqual(c.status, FAIL)
+        self.assertIn("empty", c.detail)
+
     def test_windows_keystroke_two_matching_windows_fails(self):
         # SendKeys types only when exactly one window matches; the doctor said OK and
         # every fire then failed with "2 windows match; typed nothing".

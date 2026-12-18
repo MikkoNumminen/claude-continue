@@ -205,6 +205,68 @@ class TestResolveRefusesUnusableValues(unittest.TestCase):
         self.assertFalse(self._resolve({"keystroke": "false"}).keystroke)  # the default
         self.assertTrue(self._resolve({"keystroke": True}).keystroke)
 
+    def test_a_huge_but_finite_number_keeps_the_default(self):
+        # 1e100 passed the finiteness check and overflowed timedelta at the first plan.
+        for text in ('{"buffer": 1e100}', '{"every_hours": 1e300}'):
+            self.path.write_text(text, encoding="utf-8")
+            cfg = config.resolve(config_path=self.path)
+            self.assertEqual((cfg.buffer, cfg.every_hours), (Config().buffer, Config().every_hours))
+        self.assertEqual(self._resolve({"buffer": 3600}).buffer, 3600)
+
+    def test_an_empty_or_zero_environment_interval_turns_the_file_one_off(self):
+        self.path.write_text('{"every_hours": 5}', encoding="utf-8")
+        for raw in ("0", ""):
+            with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_EVERY_HOURS": raw}):
+                self.assertIsNone(config.resolve(config_path=self.path).every_hours)
+
+    def test_the_command_line_interval_has_the_same_bounds(self):
+        import argparse
+        self.assertEqual(config.every_hours_arg("0"), 0)     # off
+        self.assertEqual(config.every_hours_arg("0.5"), 0.5)
+        for raw in ("0.001", "-1", "1e-310", "1e300", "soon"):
+            with self.assertRaises(argparse.ArgumentTypeError) as e:
+                config.every_hours_arg(raw)
+            self.assertIn("1 minute", str(e.exception))  # says why, not a function name
+
+    def test_a_zero_interval_in_the_file_is_off_without_a_warning(self):
+        self.path.write_text('{"every_hours": 0}', encoding="utf-8")
+        with mock.patch("claude_continue.config._warn") as warn:
+            self.assertIsNone(config.resolve(config_path=self.path).every_hours)
+        warn.assert_not_called()
+
+    def test_a_repeat_interval_must_be_a_minute_or_more(self):
+        # 0 or less raised at the first plan; 1e-310 overflowed it.
+        for text in ('{"every_hours": 0}', '{"every_hours": -2}', '{"every_hours": 1e-310}'):
+            # (0 is off, without a warning; the others are refused)
+            self.path.write_text(text, encoding="utf-8")
+            self.assertIsNone(config.resolve(config_path=self.path).every_hours)
+        with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_EVERY_HOURS": "1e-310"}):
+            self.assertIsNone(config.resolve(config_path=self.path).every_hours)
+        self.assertEqual(self._resolve({"every_hours": 0.5}).every_hours, 0.5)
+
+    def test_an_int_too_long_to_read_does_not_crash(self):
+        # Python 3.11+ refuses int literals past 4300 digits with a ValueError that
+        # isn't a JSONDecodeError.
+        self.path.write_text('{"buffer": %s}' % ("9" * 5000), encoding="utf-8")
+        self.assertEqual(config.resolve(config_path=self.path).buffer, Config().buffer)
+
+    def test_a_huge_environment_number_keeps_the_setting_below_it(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_BUFFER": "1" + "0" * 400,
+                                          "CLAUDE_CONTINUE_EVERY_HOURS": "1e300"}):
+            cfg = config.resolve(config_path=self.path)
+        self.assertEqual((cfg.buffer, cfg.every_hours), (Config().buffer, Config().every_hours))
+
+    def test_an_empty_environment_clock_time_turns_the_file_one_off(self):
+        self.path.write_text('{"at": "06:30"}', encoding="utf-8")
+        with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_AT": ""}):
+            self.assertIsNone(config.resolve(config_path=self.path).at)
+
+    def test_an_impossible_environment_clock_time_is_dropped(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_AT": "25:00"}):
+            self.assertIsNone(config.resolve(config_path=self.path).at)
+        with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_AT": "06:30"}):
+            self.assertEqual(config.resolve(config_path=self.path).at, "06:30")
+
     def test_a_bad_environment_number_does_not_raise(self):
         with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_BUFFER": "ninety"}):
             cfg = config.resolve(config_path=self.path)
@@ -225,6 +287,23 @@ class TestSaveSetting(unittest.TestCase):
     def test_round_trips_through_resolve(self):
         self.assertTrue(config.save_setting("require_limit", False, config_path=self.path))
         self.assertFalse(config.resolve(config_path=self.path).require_limit)
+
+    def test_each_save_writes_through_a_file_of_its_own(self):
+        # A fixed "config.json.tmp" was shared by two windows saving at once.
+        seen = []
+        real = tempfile.mkstemp
+
+        def spy(*a, **kw):
+            fd, name = real(*a, **kw)
+            seen.append(name)
+            return fd, name
+
+        with mock.patch("claude_continue.config.tempfile.mkstemp", spy):
+            config.save_setting("require_limit", False, config_path=self.path)
+            config.save_setting("require_limit", True, config_path=self.path)
+        self.assertEqual(len(set(seen)), 2)
+        self.assertTrue(all(os.path.dirname(n) == str(self.path.parent) for n in seen))
+        self.assertEqual(os.listdir(self.path.parent), ["config.json"])
 
     def test_creates_a_missing_config_dir(self):
         self.assertFalse(self.path.parent.exists())

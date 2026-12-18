@@ -124,8 +124,16 @@ class TestTrValue(unittest.TestCase):
 
 
 class TestInstall(unittest.TestCase):
+    def _no_wrapper(self):
+        # never the machine's own wrapper: install reads (and may restore or drop) it
+        wp = mock.Mock()
+        wp.read_bytes.side_effect = FileNotFoundError
+        return mock.patch("claude_continue.tasksched.wrapper_path", return_value=wp), wp
+
     def test_calls_schtasks_create(self):
-        with mock.patch("claude_continue.tasksched._write_wrapper", return_value="C:\\x\\run.cmd"), \
+        patch_wp, _wp = self._no_wrapper()
+        with patch_wp, \
+             mock.patch("claude_continue.tasksched._write_wrapper", return_value="C:\\x\\run.cmd"), \
              mock.patch("claude_continue.tasksched._run", return_value=_cp(0)) as run, \
              mock.patch.dict(os.environ, {osenv.PLATFORM_ENV: "windows"}):
             tr = tasksched.install(["cc"], ["--buffer", "120"], None)
@@ -135,10 +143,41 @@ class TestInstall(unittest.TestCase):
             self.assertIn(token, argv)
 
     def test_raises_on_failure(self):
-        with mock.patch("claude_continue.tasksched._write_wrapper", return_value="x"), \
+        patch_wp, wp = self._no_wrapper()
+        with patch_wp, \
+             mock.patch("claude_continue.tasksched._write_wrapper", return_value="x"), \
              mock.patch("claude_continue.tasksched._run", return_value=_cp(1, err="denied")):
             with self.assertRaises(RuntimeError):
                 tasksched.install(["cc"], [], None)
+        # the listing failed too: nothing shows there is no task, so it stays
+        wp.unlink.assert_not_called()
+
+    def test_a_failed_install_drops_its_wrapper_when_no_task_is_listed(self):
+        # a wrapper left by a failed install made every later uninstall refuse
+        wp = mock.Mock()
+        wp.read_bytes.side_effect = FileNotFoundError  # none before this attempt
+        none = _cp(0, '"\\Other","N/A","Ready"\n')
+        with mock.patch("claude_continue.tasksched._write_wrapper", return_value="x"), \
+             mock.patch("claude_continue.tasksched.wrapper_path", return_value=wp), \
+             mock.patch("claude_continue.tasksched._run",
+                        side_effect=[_cp(1, err="denied"), none]):
+            with self.assertRaises(RuntimeError):
+                tasksched.install(["cc"], [], None)
+        wp.unlink.assert_called_once()
+
+    def test_a_failed_reinstall_puts_back_the_wrapper_the_old_task_runs(self):
+        # an elevated task a listing doesn't show may run it: never dropped, and
+        # put back as it was (the attempt had overwritten it)
+        wp = mock.Mock()
+        wp.read_bytes.return_value = b"old wrapper"
+        with mock.patch("claude_continue.tasksched._write_wrapper", return_value="x"), \
+             mock.patch("claude_continue.tasksched.wrapper_path", return_value=wp), \
+             mock.patch("claude_continue.tasksched._run",
+                        side_effect=[_cp(1, err="denied"), _cp(0, "")]):
+            with self.assertRaises(RuntimeError):
+                tasksched.install(["cc"], [], None)
+        wp.unlink.assert_not_called()
+        wp.write_bytes.assert_called_once_with(b"old wrapper")
 
 
 class TestDescribe(unittest.TestCase):
@@ -163,6 +202,67 @@ class TestUninstall(unittest.TestCase):
             self.assertTrue(tasksched.uninstall())
         self.assertIn("/delete", run.call_args[0][0])
         wp.unlink.assert_called_once()
+
+    def test_no_task_is_false(self):
+        listing = _cp(0, '"\\Other","N/A","Ready"\n"\\claude-continue-old","N/A","Ready"\n')
+        wp = mock.Mock()
+        wp.exists.return_value = False
+        with mock.patch("claude_continue.tasksched._run", side_effect=[_cp(1), listing]) as run, \
+             mock.patch("claude_continue.tasksched.wrapper_path", return_value=wp):
+            self.assertFalse(tasksched.uninstall())
+        self.assertIn("/query", run.call_args_list[1][0][0])  # a listing that ran
+        wp.unlink.assert_called_once()
+
+    def test_a_timed_out_delete_and_listing_raise(self):
+        with mock.patch("claude_continue.tasksched._run",
+                        side_effect=[_cp(124, "", "timed out"), _cp(124, "", "timed out")]), \
+             mock.patch("claude_continue.tasksched.wrapper_path", return_value=mock.Mock()):
+            with self.assertRaises(RuntimeError):
+                tasksched.uninstall()
+
+    def test_a_task_the_listing_leaves_out_but_a_wrapper_marks_raises(self):
+        # a task made elevated can be missing from a listing the user may run
+        wp = mock.Mock()
+        wp.exists.return_value = True
+        wp.__str__ = lambda _self: r"C:\cfg\run.cmd"
+        with mock.patch("claude_continue.tasksched._run",
+                        side_effect=[_cp(1, "", "denied"), _cp(0, '"\\Other","N/A","Ready"\n')]), \
+             mock.patch("claude_continue.tasksched.wrapper_path", return_value=wp):
+            with self.assertRaises(RuntimeError) as cm:
+                tasksched.uninstall()
+        wp.unlink.assert_not_called()
+        # the way out when the task is in fact gone (deleted by hand)
+        self.assertIn(r"delete C:\cfg\run.cmd and run this again", str(cm.exception))
+        self.assertNotIn("..", str(cm.exception))
+
+    def test_output_in_another_code_page_is_read(self):
+        # schtasks.exe under WSL answers in the console code page: not UTF-8
+        with mock.patch("claude_continue.tasksched.subprocess.run") as run:
+            tasksched._run(["schtasks.exe"])
+        self.assertEqual(run.call_args.kwargs.get("errors"), "replace")
+
+    def test_a_listing_that_fails_is_not_no_task(self):
+        # "denied" and "not there" look the same to a query of one task, and a
+        # listing that didn't run proves nothing: the task may still be there.
+        wp = mock.Mock()
+        with mock.patch("claude_continue.tasksched._run",
+                        side_effect=[_cp(1, "", "Access is denied."), _cp(1, "", "denied")]), \
+             mock.patch("claude_continue.tasksched.wrapper_path", return_value=wp):
+            with self.assertRaises(RuntimeError):
+                tasksched.uninstall()
+        wp.unlink.assert_not_called()
+
+    def test_a_delete_that_fails_on_a_task_that_is_there_raises(self):
+        # "Access is denied" read as "no task": the CLI said nothing was installed,
+        # and Remove deleted the app under a task that still runs it.
+        wp = mock.Mock()
+        results = [_cp(1, "", "ERROR: Access is denied."),
+                   _cp(0, '"\\claude-continue","N/A","Running"\n')]
+        with mock.patch("claude_continue.tasksched._run", side_effect=results), \
+             mock.patch("claude_continue.tasksched.wrapper_path", return_value=wp):
+            with self.assertRaisesRegex(RuntimeError, "Access is denied"):
+                tasksched.uninstall()
+        wp.unlink.assert_not_called()  # the task still runs it
 
 
 if __name__ == "__main__":

@@ -56,8 +56,10 @@ def powershell_create_shortcut_script(lnk: str, target: str, workdir: str) -> st
     All three paths are app-controlled (derived from sys.executable / %APPDATA%),
     never user input — but we still single-quote and double any embedded quote so a
     path can't break out of the string literal."""
+    from .winterm import _ps_quote  # every character PowerShell takes for a quote
+
     def q(s: str) -> str:
-        return "'" + s.replace("'", "''") + "'"
+        return "'" + _ps_quote(s) + "'"
     return (
         "$s=(New-Object -ComObject WScript.Shell).CreateShortcut(%s);" % q(lnk)
         + "$s.TargetPath=%s;" % q(target)

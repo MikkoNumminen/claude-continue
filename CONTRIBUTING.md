@@ -19,7 +19,7 @@ PYTHONPATH=src python3 -m claude_continue.cli --help   # or: ./bin/claude-contin
 ## Running tests
 
 ```bash
-python3 -m unittest discover -s tests -q                       # all (~850, offline, about ten seconds)
+python3 -m unittest discover -s tests -q                       # all (about a thousand, offline, about ten seconds)
 python3 -m unittest discover -s tests -p "test_watch.py"       # one module
 python3 -m unittest discover -s tests -p "test_update.py" -k SslContext   # filter to one case
 ```

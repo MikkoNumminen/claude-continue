@@ -375,6 +375,7 @@ def apply_update(info: UpdateInfo, *, timeout: float = 180.0, relaunch: bool = T
         raise UpdateError("running from source — update with `git pull` (or pip), not the button")
 
     plat = osenv.detect()
+    preflight()
     tmp = tempfile.mkdtemp(prefix="cc-update-")
     # Use a self-chosen filename, never the (attacker-influenceable) asset name,
     # so it can't traverse paths or inject into the Windows helper script. Both
@@ -468,7 +469,7 @@ def _spawn_macos_relauncher(bundle: str) -> None:
         "i=0\n"
         "while kill -0 %d 2>/dev/null && [ $i -lt 100 ]; do sleep 0.3; i=$((i+1)); done\n" % os.getpid()
         + "open %s\n" % shlex.quote(bundle)
-        + 'rm -f "$0"\n'
+        + _SH_DELETE_SELF_AND_FOLDER
     )
     path = private_script_path("claude-continue-relaunch.sh")
     with open(path, "x") as f:
@@ -495,25 +496,56 @@ def private_script_path(name: str) -> str:
     let the first script's ``del "%~f0"`` delete the second, and on a shared /tmp
     let another account plant a file or a symlink at that name before we wrote
     it. mkdtemp makes the folder with owner-only access and a unique name; the
-    caller opens the file with mode "x" so it is always new. On Windows a later
-    launch of the app removes the folder (see remove_helper_folder); elsewhere it
-    is left to the system's temp cleanup."""
+    caller opens the file with mode "x" so it is always new. The script removes
+    the folder when it ends (``_DELETE_SELF_AND_FOLDER``, ``_SH_DELETE_SELF_AND_FOLDER``);
+    on Windows a later launch of the app reaps one left behind (see
+    remove_helper_folder)."""
     return os.path.join(tempfile.mkdtemp(prefix=_HELPER_PREFIX), name)
+
+
+# How a sh helper ends: itself, then its private folder (empty by then; rmdir
+# removes nothing else). The .cmd helpers end with _DELETE_SELF_AND_FOLDER.
+_SH_DELETE_SELF_AND_FOLDER = 'rm -f "$0"; rmdir "$(dirname "$0")" 2>/dev/null\n'
 
 
 # Characters that would break the swap .cmd if they appeared in a substituted
 # path. ``"`` ends the quoted token; ``%`` triggers cmd variable expansion even
 # inside quotes; ``& < > | ^`` are cmd operators/escape; CR/LF end a statement.
-# Of these only ``%`` is actually legal in a Windows path — the rest can't occur
-# in a filename — but we refuse all of them rather than emit a malformed script.
+# ``% & ^`` are legal in Windows names (an account called A&B has such a profile
+# folder); ``< > | "`` and CR/LF are not. Every path in the scripts is quoted and
+# the helper's command line keeps its path one quoted word (cmd_script_command).
+# Of the legal ones, ``%`` breaks a path written into a script (Update's names the
+# download folder under temp: a lone % is dropped there); on a command line only
+# a ``%NAME%`` of a defined variable would. ``& ^`` break neither: they, and ``%``
+# where it wouldn't break anything, are refused as a precaution.
 _BAT_UNSAFE_CHARS = set('%&<>|^"') | {"\r", "\n"}
+
+
+def preflight() -> None:
+    """Raise UpdateError now for what would stop an update after its download: on
+    Windows, a temp folder the helper can't run from. The front ends call it before
+    they say "downloading", and apply_update calls it again."""
+    if osenv.detect() == "windows":
+        _assert_swap_safe_path(tempfile.gettempdir(), "the temp folder")
+
+
+def cmd_script_command(path: str) -> str:
+    """The command line that runs the .cmd helper at ``path``. A list such as
+    ``["cmd", "/c", path]`` quotes the path only when it has a space, and cmd then
+    drops those quotes when the path also holds ``( ) @`` or ``&`` (a profile folder
+    like ``John (Work)``): it ran other commands, never the helper. ``/s`` strips
+    only the outer pair of ``""path""``, so the path stays one quoted word; ``/d``
+    skips the AutoRun commands a user may have set for every cmd; ``/v:off`` keeps a
+    ``!`` in the path when delayed expansion is on for every cmd in the registry.
+    (``% & ^`` are refused before this, see _BAT_UNSAFE_CHARS.)"""
+    return 'cmd /d /v:off /s /c ""%s""' % path
 
 
 def _assert_swap_safe_path(path: str, label: str) -> None:
     bad = sorted(_BAT_UNSAFE_CHARS & set(path))
     if bad:
         raise UpdateError(
-            "%s contains characters that would break the update script (%s): %r"
+            "%s contains characters the helper scripts don't accept (%s): %r"
             % (label, " ".join(repr(c) for c in bad), path)
         )
 
@@ -630,11 +662,15 @@ def windows_dir_swap_script(install_dir: str, new_tree: str, relaunch: bool, *,
     in-place path against a held-open install dir (see the integration tests)."""
     old = install_dir + ".old"
     done = old + _OLD_DONE_SUFFIX
+    lock = install_dir + _SWAP_LOCK_SUFFIX
     exe = install_dir + "\\" + _WIN_EXE_NAME
     # beside the script, in its own private folder (see private_script_path)
     wait_file = "%~dp0cc-update-wait.txt"
     lines = [
         "@echo off",
+        # Ours only if THIS helper made the lock below. The app it relaunches inherits
+        # this environment, and so would the next update's helper: start clean.
+        'set "_cclock="',
         # NEVER hold the install dir as our CWD: Windows refuses to rename/delete a
         # directory that is any live process's current directory, and this helper
         # inherits the (double-clicked) app's CWD = the install dir. Move to %TEMP%
@@ -657,18 +693,38 @@ def windows_dir_swap_script(install_dir: str, new_tree: str, relaunch: bool, *,
         "goto ccwait",
         ":ccswap",
         'del "%s" >NUL 2>&1' % wait_file,
+        # One swap of this install at a time: a second helper (two app windows both
+        # updating) would clear the backup the first had just made. mkdir is atomic;
+        # the folder is removed at :ccend by the helper that made it. The owner note
+        # inside lets a later Update click (assert_no_unresolved_backup) tell one a
+        # killed helper left from a stranger's folder. When it can't be made and isn't
+        # there (the folder beside the install refuses writes), no update is under way:
+        # start the app again, untouched, rather than leave it closed. When it is
+        # there, another helper may be swapping: starting the app could hold its files.
+        'mkdir "%s" >NUL 2>&1 || if exist "%s\\" (goto ccend) else (goto ccrelaunch)'
+        % (lock, lock),
+        "set _cclock=1",
+        # A folder next to the install that refuses a small file (disk full, an
+        # antivirus hold, a locked-down ACL) would fail the swap partway, so don't
+        # start one. The app has exited by now: start it again, untouched.
+        '(echo %s> "%s\\owner") || goto ccrelaunch' % (_SWAP_LOCK_OWNER, lock),
         # A backup an earlier update kept (no completion marker) may be the only
         # intact copy: never clear it to make room (assert_no_unresolved_backup
         # refuses before this script is written; this covers a race with it).
         'if exist "%s" if not exist "%s" goto ccrelaunch' % (old, done),
+        # Clear a marked earlier backup. One that won't go (a file in it held open)
+        # stops the swap: `move` onto a folder that exists puts the install INSIDE
+        # it, where a later cleanup of the backup would delete it. Its marker stays
+        # with it, so the next launch finishes the removal instead of offering the
+        # remnant as "the previous version".
+        'rmdir /S /Q "%s" >NUL 2>&1' % old,
+        'if exist "%s" goto ccrelaunch' % old,
         # A marker left by an earlier update would vouch for THIS swap's backup: the
-        # next launch would drop <dir>.old even if this swap fails. Clear it first, and
-        # don't swap at all if it won't go.
+        # next launch would drop <dir>.old even if this swap fails. Clear it before the
+        # move, and don't swap at all if it won't go.
         'del "%s" >NUL 2>&1' % done,
         'if exist "%s" goto ccrelaunch' % done,
         'del "%s" >NUL 2>&1' % (old + _OLD_TOLD_SUFFIX),
-        # clear any stale backup, then move the live install dir aside.
-        'rmdir /S /Q "%s" >NUL 2>&1' % old,
         'move /Y "%s" "%s" >NUL 2>&1' % (install_dir, old),
         # move-aside didn't free the path (the dir is held open) -> in-place fallback
         # instead of bailing un-updated.
@@ -744,7 +800,9 @@ def windows_dir_swap_script(install_dir: str, new_tree: str, relaunch: bool, *,
         # file and exit WITHOUT swapping or relaunching (the install is untouched).
         'del "%s" >NUL 2>&1' % wait_file,
         ":ccend",
-        'del "%~f0"',
+        'if defined _cclock del "%s\\owner" >NUL 2>&1' % lock,
+        'if defined _cclock rmdir "%s" >NUL 2>&1' % lock,
+        _DELETE_SELF_AND_FOLDER,
     ]
     return "\r\n".join(lines) + "\r\n"
 
@@ -760,16 +818,85 @@ def _allow_foreground_handoff() -> None:
 
 
 _PENDING_SUFFIX = ".cc-update-pending"
+# The last line of a helper script: delete the script, then its private folder (empty
+# by then; a plain rmdir leaves it otherwise). One line, as cmd stops reading a file
+# that is gone.
+_DELETE_SELF_AND_FOLDER = 'del "%~f0" & rmdir "%~dp0" >NUL 2>&1'
 # Written by the swap script beside <install>.old once the install is complete again, so
 # a later launch knows the backup is no longer the only intact copy.
 _OLD_DONE_SUFFIX = ".done"
 _OLD_TOLD_SUFFIX = ".told"  # the "kept the backup" warning was shown
+# <install>.swap: a folder a swap helper holds while it works (see the script).
+_SWAP_LOCK_SUFFIX = ".swap"
+_SWAP_LOCK_STALE_S = 3600
+# How far ahead of now a lock's date may be and still be a fresh one (coarse file
+# times, a share's clock); further ahead, it is a leftover dated wrong.
+_LOCK_CLOCK_SKEW_S = 300
+_SWAP_LOCK_OWNER = "claude-continue update"
+
+
+def swap_lock_left_by_us(lock: str) -> bool:
+    """Whether ``lock`` looks like a swap helper's: a real folder holding nothing, or
+    only our owner note. Read-only; False when it can't be read."""
+    try:
+        if _is_link(lock) or not os.path.isdir(lock):
+            return False
+        held = os.listdir(lock)
+        if held == []:
+            return True
+        owner = os.path.join(lock, "owner")
+        if held != ["owner"] or _is_link(owner):
+            return False
+        limit = len(_SWAP_LOCK_OWNER) + 8  # ours is the marker and a line end
+        with open(owner, "rb") as f:
+            head = f.read(limit + 1)  # bounded: it may not be ours
+        return (len(head) <= limit
+                and head.decode("utf-8", "replace").strip() == _SWAP_LOCK_OWNER)
+    except OSError:
+        return False
+
+
+def _refuse_for_swap_lock(lock: str) -> None:
+    """Raise UpdateError saying what ``<install>.swap`` is: an update helper would
+    find it taken and quietly do nothing. Never removed here: every way of removing
+    it that was tried could race a helper taking it, and two swaps at once can clear
+    the backup. Returns if it was gone by the time it was looked at."""
+    try:
+        stamp = os.path.getmtime(lock)
+    except OSError:
+        stamp = time.time()
+    ours = swap_lock_left_by_us(lock)
+    if not os.path.lexists(lock):
+        return  # its helper just finished
+    if not ours:
+        raise UpdateError("%s is in the way of the update, and it isn't one this app "
+                          "left. Look at what it holds and move it elsewhere, then try "
+                          "again" % lock)
+    now = time.time()
+    # A lock dated in the future (a clock that was ahead, copied timestamps) would
+    # read as in progress until that date: treat it as one that didn't finish.
+    if stamp <= now + _LOCK_CLOCK_SKEW_S and now - stamp < _SWAP_LOCK_STALE_S:
+        try:
+            when = "after %s" % time.strftime(
+                "%H:%M", time.localtime(stamp + _SWAP_LOCK_STALE_S))
+        except (OSError, OverflowError, ValueError):
+            when = "an hour after it was made"
+        raise UpdateError("another update of this app is in progress, or one stopped "
+                          "recently (%s). Try again in a few minutes; %s it counts as "
+                          "stopped" % (lock, when))
+    raise UpdateError("an update that didn't finish left %s. Restart Windows so no "
+                      "update helper can still be running, then delete that folder "
+                      "and try again" % lock)
 
 
 def assert_no_unresolved_backup(install: str) -> None:
-    """Refuse to update while a backup an earlier update kept is still there: the
-    swap clears ``<install>.old`` to make room for the new backup, and one without
-    a completion marker may be the only intact copy of the app."""
+    """Refuse to update while another update's lock is there (_refuse_for_swap_lock),
+    or while a backup an earlier update kept is still there: the swap clears
+    ``<install>.old`` to make room for the new backup, and one without a completion
+    marker may be the only intact copy of the app."""
+    lock = install + _SWAP_LOCK_SUFFIX
+    if os.path.lexists(lock):
+        _refuse_for_swap_lock(lock)
     old = install + ".old"
     if os.path.isdir(old) and not os.path.isfile(old + _OLD_DONE_SUFFIX):
         raise UpdateError(
@@ -814,7 +941,7 @@ def _apply_windows_dir(zip_path: str, tmp: str, relaunch: bool, target_version: 
         # script is written to tolerate the no-console environment (see above).
         # cwd=%TEMP%: the helper must NOT inherit our install-dir CWD, or Windows
         # would block the move/rmdir of that very directory (it's a live CWD).
-        subprocess.Popen(["cmd", "/c", script_path], cwd=tempfile.gettempdir(),
+        subprocess.Popen(cmd_script_command(script_path), cwd=tempfile.gettempdir(),
                          **osenv.no_window_kwargs())
     except (OSError, subprocess.SubprocessError) as e:
         raise UpdateError("couldn't launch the Windows update helper: %s" % e) from e
@@ -831,6 +958,31 @@ def _apply_windows_dir(zip_path: str, tmp: str, relaunch: bool, target_version: 
     if relaunch:
         _allow_foreground_handoff()
     return exe
+
+
+def _reap_backup_under_swap_lock(install: str, old: str, done: str) -> None:
+    """Delete a marked backup while holding the swap helper's own lock: unlocked, a
+    helper starting meanwhile could clear the marker and make a NEW backup at the
+    same path, the swap's only intact copy, and this would delete that. Skipped
+    while another holds the lock (a swap under way); the next launch tries again."""
+    lock = install + _SWAP_LOCK_SUFFIX
+    try:
+        os.mkdir(lock)
+    except OSError:
+        return
+    try:
+        with open(os.path.join(lock, "owner"), "w") as f:
+            f.write(_SWAP_LOCK_OWNER + "\n")
+        if os.path.isfile(done):  # re-read under the lock
+            shutil.rmtree(old, ignore_errors=True)
+    finally:
+        # each on its own: a note that was never written must not keep the lock
+        for undo in (lambda: os.remove(os.path.join(lock, "owner")),
+                     lambda: os.rmdir(lock)):
+            try:
+                undo()
+            except OSError:
+                pass  # left with our owner note: Update says what it is
 
 
 def cleanup_stale_update() -> str | None:
@@ -859,11 +1011,12 @@ def cleanup_stale_update() -> str | None:
         # cases <install>.old is the only intact copy.
         if os.path.isdir(old):
             if os.path.isfile(exe) and os.path.isfile(done):
-                shutil.rmtree(old, ignore_errors=True)
+                _reap_backup_under_swap_lock(install, old, done)
             elif not os.path.exists(told):
                 # Once: a backup left by an older build's swap (which wrote no marker)
-                # is kept for good, and saying so at every launch helps no one. The
-                # next swap clears this note along with the marker.
+                # is kept for good, and saying so at every launch helps no one. No
+                # update runs while it is kept (assert_no_unresolved_backup); this
+                # note goes once the user deletes or restores the folder.
                 warning = ("an update didn't finish cleanly; the previous version is kept "
                            "at %s — if this version misbehaves, copy that folder back; "
                            "otherwise you can delete it" % old)
@@ -872,6 +1025,8 @@ def cleanup_stale_update() -> str | None:
         for note in (done, told):
             if os.path.isfile(note) and not os.path.isdir(old):
                 os.remove(note)
+        # A lock a killed helper left is never removed by the app: Update says
+        # whose it is and what to do (assert_no_unresolved_backup).
     except OSError:
         pass  # still locked, or vanished — next launch tries again
     # pending stamp: a surviving stamp whose target version is newer than the one
@@ -886,7 +1041,9 @@ def cleanup_stale_update() -> str | None:
                 failed = "the last update to %s didn't complete" % want
                 # Together with the kept-backup note, which is shown only once: one
                 # replacing the other lost the way back.
-                warning = (failed + "; " + warning) if warning else failed + " — try Update again"
+                warning = ((failed + "; " + warning) if warning else failed
+                           + " — try Update again. If it keeps failing, check that %s "
+                           "can be written to" % os.path.dirname(install))
     except OSError:
         pass
     # reap leaked temp dirs from apply_update's mkdtemp(prefix="cc-update-"), but ONLY
@@ -896,7 +1053,6 @@ def cleanup_stale_update() -> str | None:
     # older is a crashed/interrupted leftover).
     try:
         import glob
-        import time
         cutoff = time.time() - 3600
         for d in glob.glob(os.path.join(tempfile.gettempdir(), "cc-update-*")):
             try:

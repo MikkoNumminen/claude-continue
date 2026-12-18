@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import sys
+import tempfile
 import time
 from pathlib import Path
 from typing import IO, Optional
@@ -93,14 +94,24 @@ else:
 
 
 class AlreadyRunning(Exception):
-    def __init__(self, pid: int):
+    def __init__(self, pid: int, pidfile=None):
         self.pid = pid
-        super().__init__(f"another claude-continue watch is already running (pid {pid})")
+        # Named, so that a lock held by a pid this account can't look into (a reused
+        # pid now owned by a protected process) can be checked and cleared by hand.
+        where = "" if pidfile is None else "; its lock is %s" % pidfile
+        super().__init__(f"another claude-continue watch is already running (pid {pid}){where}")
+
+
+def _read(path) -> str:
+    """A pidfile's or start file's text. Only ASCII digits are ever written: other
+    bytes (a crash or a disk error mid-write) read as no pid, so the file is stale,
+    rather than a decoding error that every later watch would die on."""
+    return path.read_bytes().decode("ascii", "replace")
 
 
 def _parse(text: str):
-    """``(pid, start)`` from a pidfile: ``"<pid>"`` (older builds) or ``"<pid> <start>"``.
-    ``(None, None)`` when it holds no pid."""
+    """``(pid, start)`` from a pidfile (``"<pid>"``) or its start file
+    (``"<pid> <start>"``). ``(None, None)`` when it holds no pid."""
     parts = text.split()
     try:
         pid = int(parts[0])
@@ -119,6 +130,10 @@ class PidLock:
     def __init__(self, path: Path = DEFAULT_PIDFILE, *, alive=None, started=None,
                  clock=time.time, nap=time.sleep):
         self.path = Path(path)
+        # The holder's start time lives beside the pidfile, not in it: builds before
+        # it read the pidfile with int(), took "<pid> <start>" for stale, deleted it
+        # and ran a second watch. Tied to its pid, so one left by another is ignored.
+        self.start_path = Path(str(path) + ".start")
         self._acquired = False
         self._alive = alive or _alive
         self._started = started or _started
@@ -151,33 +166,82 @@ class PidLock:
                 fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
             except FileExistsError:
                 try:
-                    text = self.path.read_text()
+                    text = _read(self.path)
                     age = self._clock() - self.path.stat().st_mtime
                 except FileNotFoundError:
                     continue  # vanished in between: try the create again
                 pid, start = _parse(text)
+                if pid is not None and start is None:
+                    start = self._recorded_start(pid)
                 if pid is None and not text.strip() and 0 <= age < _EMPTY_GRACE_S:
                     self._nap(0.1)  # another process is between create and write
                     continue
                 if pid is not None and self._holder(pid, start):
-                    raise AlreadyRunning(pid) from None
+                    raise AlreadyRunning(pid, self.path) from None
                 # stale or our own pid — drop it and retry the exclusive create
                 try:
                     self.path.unlink()
                 except FileNotFoundError:
                     pass
                 continue
-            start = self._started(os.getpid())
             with os.fdopen(fd, "w") as f:
-                f.write(str(os.getpid()) if start is None else "%d %d" % (os.getpid(), start))
+                f.write(str(os.getpid()))
+            self._note_start(self._started(os.getpid()))
             self._acquired = True
             return
+
+    def _note_start(self, start) -> None:
+        """Write the start file after the pidfile (so it is never older than the one
+        it describes), through a file of its own replaced into place: a link at that
+        name is replaced, not written through. With no start time, an old start file
+        is removed. Best effort: without it the pid alone is trusted."""
+        try:
+            if start is None:
+                self._drop_start_file()
+                return
+            fd, tmp = tempfile.mkstemp(prefix=self.start_path.name + ".",
+                                       dir=str(self.start_path.parent))
+            try:
+                with os.fdopen(fd, "w") as f:
+                    f.write("%d %d" % (os.getpid(), start))
+                os.replace(tmp, self.start_path)
+            except OSError:
+                os.unlink(tmp)
+                raise
+        except OSError:
+            pass
+
+    def _drop_start_file(self) -> None:
+        try:
+            self.start_path.unlink()
+        except FileNotFoundError:
+            pass
+
+    def _recorded_start(self, pid):
+        """The start time noted for ``pid``, only from a start file at least as new as
+        the pidfile: one left behind by an earlier holder of that pid number (a
+        crash) would make a live older build, which writes no start file, look like
+        a reused pid, and a second watch would start."""
+        try:
+            noted_pid, start = _parse(_read(self.start_path))
+            if os.stat(self.start_path).st_mtime_ns < os.stat(self.path).st_mtime_ns:
+                return None
+        except OSError:
+            return None
+        return start if noted_pid == pid else None
 
     def release(self) -> None:
         if not self._acquired:
             return
         try:
-            if self.path.exists() and _parse(self.path.read_text())[0] == os.getpid():
+            # The start file first: while our pidfile exists no one else can claim
+            # and write theirs, which we would otherwise delete.
+            try:
+                if _parse(_read(self.start_path))[0] == os.getpid():
+                    self._drop_start_file()
+            except OSError:
+                pass
+            if self.path.exists() and _parse(_read(self.path))[0] == os.getpid():
                 self.path.unlink()
         except OSError:
             pass

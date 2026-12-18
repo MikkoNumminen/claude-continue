@@ -27,7 +27,7 @@ class TestSendKeysEscaping(unittest.TestCase):
 class TestBuildScript(unittest.TestCase):
     def test_targets_window_and_sends_enter(self):
         s = winterm.build_script("continue", "My Term")
-        self.assertIn("$want = 'My Term'", s)
+        self.assertIn("$want = ('My Term')", s)
         self.assertIn("AppActivate($want)", s)
         self.assertIn("continue{ENTER}", s)
         self.assertIn("SendKeys", s)
@@ -407,14 +407,16 @@ class TestListClaudeInstances(unittest.TestCase):
 class TestWindowTitles(unittest.TestCase):
     def test_parse_strips_blanks_and_keeps_repeats(self):
         # two windows with one title are two windows: SendKeys won't pick between them
-        out = winterm.parse_window_titles("  Term A \nChrome\nTerm A\n\n")
+        out = winterm.parse_window_titles("Term A\nChrome\nTerm A\n\n")
         self.assertEqual(out, ["Term A", "Chrome", "Term A"])
+        # kept as they are: the SendKeys script trims nothing either
+        self.assertEqual(winterm.parse_window_titles(" Claude \r\n"), [" Claude "])
 
     def test_the_lister_searches_the_windows_sendkeys_searches(self):
         # Every visible top-level window via the same helper as the SendKeys script,
         # not each process's main window (which shows two terminal windows as one).
         s = winterm.build_window_titles_script()
-        self.assertIn(winterm._FG_HELPER, s)
+        self.assertIn(winterm._helper_member(), s)
         self.assertIn("[CC.Fg]::Titles()", s)
         self.assertNotIn("MainWindowTitle", s)
 
@@ -422,29 +424,49 @@ class TestWindowTitles(unittest.TestCase):
         titles = ["a - Windows Terminal", "b - Windows Terminal", "Chrome"]
         self.assertEqual(winterm.count_matching_windows("Windows Terminal", titles), 2)
         self.assertEqual(winterm.count_matching_windows("Chrome", titles), 1)
+        self.assertEqual(winterm.count_matching_windows("Claude", ["Claude", " Claude "]), 1)
+        # OrdinalIgnoreCase: per character, no "ß" -> "SS"
+        self.assertEqual(winterm.count_matching_windows("STRASSE", ["Straße"]), 0)
+        self.assertEqual(winterm.count_matching_windows("straße", ["STRAßE - x"]), 1)
+
+    def test_the_title_seen_at_the_search_must_still_be_there(self):
+        # Two tabs of one window share its handle, and "Claude - Windows Terminal"
+        # and "PowerShell - Windows Terminal" both end with the target: only the
+        # exact title noted when the one window was found lets the keys through.
+        script = winterm.build_script("continue", "Windows Terminal")
+        # the title read in the SAME pass that matched the window, not a second
+        # read after it, when the tab may already have changed
+        self.assertLess(script.index("$seen = [CC.Fg]::Seen[0]"),
+                        script.index("$w.AppActivate($want)"))
+        self.assertIn("if (Match(t, w)) { r.Add(h); s.Add(t); }", winterm._FG_HELPER)
+        self.assertIn("[CC.Fg]::Title($fg) -cne $seen", script)
 
     def test_list_with_injected_runner(self):
         out = winterm.list_window_titles(run=lambda t: "Term A\nChrome\n")
         self.assertEqual(out, ["Term A", "Chrome"])
 
-    def test_match_is_prefix_and_case_insensitive(self):
-        self.assertTrue(winterm.window_match("windows terminal", ["Windows Terminal - claude"]))
-        self.assertTrue(winterm.window_match("WT", ["wt: a job"]))
-
-    def test_match_is_prefix_or_suffix_not_substring(self):
+    def test_match_is_prefix_or_suffix_and_case_insensitive(self):
         # AppActivate tries an exact title, then one that starts with the text, then
         # one that ends with it (WScript.Shell docs) — never a mid-string occurrence.
-        self.assertTrue(winterm.window_match("Terminal", ["Windows Terminal"]))
-        self.assertFalse(winterm.window_match("Term", ["Windows Terminal"]))
+        count = winterm.count_matching_windows
+        self.assertEqual(count("windows terminal", ["Windows Terminal - claude"]), 1)
+        self.assertEqual(count("WT", ["wt: a job"]), 1)
+        self.assertEqual(count("Terminal", ["Windows Terminal"]), 1)
+        self.assertEqual(count("Term", ["Windows Terminal"]), 0)
 
-    def test_match_empty_target_is_false(self):
-        self.assertFalse(winterm.window_match("", ["anything"]))
-        self.assertFalse(winterm.window_match("  ", ["anything"]))
+    def test_an_empty_target_is_refused_before_any_search(self):
+        # C#'s StartsWith("") is true for every title: with one window open it would
+        # be "the one match". The script refuses it first; the doctor counts none.
+        script = winterm.build_script("continue", "")
+        self.assertLess(script.index("if ($want.Length -eq 0)"),
+                        script.index("[CC.Fg]::Find($want)"))
+        self.assertEqual(winterm.count_matching_windows("", ["Notepad"]), 0)
 
     def test_match_real_wt_tab_title_fails(self):
         # the exact bug: Windows Terminal's window title is the active TAB's name,
         # never the literal "Windows Terminal", so the default target finds nothing.
-        self.assertFalse(winterm.window_match("Windows Terminal", ["⠂ Debug GUI app", "Chrome"]))
+        self.assertEqual(winterm.count_matching_windows(
+            "Windows Terminal", ["⠂ Debug GUI app", "Chrome"]), 0)
 
     def test_run_window_titles_nonzero_raises(self):
         fail = subprocess.CompletedProcess([], 1, "", "boom")
@@ -585,7 +607,7 @@ class TestSendKeysTypesOnlyIntoTheTarget(unittest.TestCase):
         steps = ["$hits = @([CC.Fg]::Find($want))", "if ($hits.Count -eq 0)",
                  "if ($hits.Count -gt 1)", "$w.AppActivate($want)",
                  "$fg = [CC.Fg]::GetForegroundWindow()",
-                 "if ($fg -ne $hits[0] -or -not [CC.Fg]::Match([CC.Fg]::Title($fg), $want))",
+                 "if ($fg -ne $hits[0] -or [CC.Fg]::Title($fg) -cne $seen -or -not [CC.Fg]::Match($seen, $want))",
                  "$w.SendKeys("]
         at = [script.index(step) for step in steps]
         self.assertEqual(at, sorted(at))
@@ -599,13 +621,48 @@ class TestSendKeysTypesOnlyIntoTheTarget(unittest.TestCase):
         for rule in ("t.Equals(w,", "t.StartsWith(w,", "t.EndsWith(w,", "IsWindowVisible(h)"):
             self.assertIn(rule, helper)
 
+    def test_no_double_quote_goes_on_the_command_line(self):
+        # WSL interop rebuilds the Windows command line and may not keep embedded
+        # quotes; then Add-Type fails and every SendKeys fire fails.
+        for script in (winterm.build_script("continue", "Windows Terminal"),
+                       winterm.build_window_titles_script()):
+            self.assertNotIn('"', script)
+        self.assertIn('"user32.dll"', winterm._FG_HELPER)
+
+    def test_titles_are_read_whole_not_cut_at_a_fixed_length(self):
+        # Two tabs whose titles shared their first 511 characters passed the exact
+        # check for each other when every read stopped there.
+        helper = winterm._FG_HELPER
+        self.assertIn("GetWindowTextLength(h) + 2", helper)
+        # a read that fills the buffer may be cut: read again, else no title at all
+        self.assertIn("if (GetWindowText(h, s, n) < n - 1) return s.ToString();", helper)
+        self.assertIn("return String.Empty;", helper)
+        self.assertNotIn("StringBuilder(512)", helper)
+
     def test_the_title_in_the_check_is_quoted_like_the_activation(self):
         script = winterm.build_script("continue", "it's mine")
-        self.assertIn("$want = 'it''s mine'", script)
+        self.assertIn("$want = ('it''s mine')", script)
+
+    def test_a_typographic_apostrophe_does_not_end_the_string(self):
+        # PowerShell reads ’ as a single quote: undoubled, "user’s" ended the string.
+        script = winterm.build_script("don’t stop", "Fix user’s login")
+        self.assertIn("$want = ('Fix user’’s login')", script)
+        self.assertEqual(winterm._ps_quote("a‘b‚c‛d'e"), "a‘‘b‚‚c‛‛d''e")
+
+    def test_double_quotes_in_a_title_or_the_text_stay_off_the_command_line(self):
+        script = winterm.build_script('say "go"', 'the "main" tab')
+        self.assertNotIn('"', script)
+        self.assertIn("$want = ('the ' + [string][char]34 + 'main' + [string][char]34 + ' tab')",
+                      script)
 
     def test_doctor_probe_matches_a_title_ending_with_the_target(self):
-        self.assertTrue(winterm.window_match("Windows Terminal", ["proj - Windows Terminal"]))
-        self.assertFalse(winterm.window_match("Windows Terminal", ["Notepad"]))
+        self.assertEqual(winterm.count_matching_windows(
+            "Windows Terminal", ["proj - Windows Terminal", "Notepad"]), 1)
+
+    def test_the_title_seen_must_still_match_the_target(self):
+        script = winterm.build_script("continue", "Claude")
+        self.assertLess(script.index("-not [CC.Fg]::Match($seen, $want)"),
+                        script.index("$w.SendKeys("))
 
 
 class TestRecycledPidIsNotTypedInto(unittest.TestCase):
@@ -626,6 +683,21 @@ class TestRecycledPidIsNotTypedInto(unittest.TestCase):
     def test_unknown_on_either_side_keeps_the_session(self):
         self.assertTrue(winterm._same_start(5, None))
         self.assertTrue(winterm._same_start(None, 1))
+
+    def test_the_real_check_skips_a_pid_now_held_by_a_later_process(self):
+        # Through the production comparator and the OS lookup it asks, not a stand-in:
+        # 4100 was listed created at 11, and now belongs to a process created at 99.
+        injected = []
+        starts = {4100: 99 * 10**7, 4200: 22}
+        with mock.patch.object(winterm, "still_the_listed_process",
+                               _support.REAL_STILL_THE_LISTED_PROCESS), \
+             mock.patch("claude_continue.winterm.osenv.process_start_time",
+                        side_effect=lambda pid: starts[pid]):
+            winterm.continue_instances(
+                "continue", instances=[winterm.Instance("claude", "4100", "", 11),
+                                       winterm.Instance("claude", "4200", "", 22)],
+                inject=lambda pid, keys: injected.append(pid), is_alive=lambda pid: True)
+        self.assertEqual(injected, ["4200"])
 
     def test_continue_instances_checks_each_target_against_its_own_listing(self):
         # Not against whatever another thread listed last: the GUI polls concurrently.
@@ -693,6 +765,14 @@ class TestSubprocessStdinHardening(unittest.TestCase):
     def test_run_window_titles_redirects_stdin(self):
         self.assertEqual(self._captured_kwargs(lambda: winterm._run_window_titles(5)).get("stdin"),
                          subprocess.DEVNULL)
+
+    def test_window_titles_come_as_utf8_whatever_the_code_page(self):
+        # One title outside the console code page ("Müller…" under cp1252 vs cp850)
+        # raised UnicodeDecodeError, and the doctor then skipped the check silently.
+        kw = self._captured_kwargs(lambda: winterm._run_window_titles(5))
+        self.assertEqual((kw.get("encoding"), kw.get("errors")), ("utf-8", "replace"))
+        self.assertIn("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8",
+                      winterm.build_window_titles_script())
 
     def test_send_keystroke_redirects_stdin(self):
         self.assertEqual(

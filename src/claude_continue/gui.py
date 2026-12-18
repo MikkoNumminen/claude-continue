@@ -86,6 +86,7 @@ class WatchController:
         # The GUI watch otherwise logs nowhere (unlike the launchd/Task-Scheduler
         # agent, whose stdout is captured). Off by default so tests stay
         # side-effect-free; the real GUI passes _default_gui_log_path().
+        self._log_path = log_path
         if log_path is not None:
             self._add_file_handler(log_path)
 
@@ -178,6 +179,24 @@ class WatchController:
         thread = self._thread
         if thread is not None:
             thread.join(timeout)
+
+    def close_log(self) -> None:
+        """Close the log file and stop writing to it. Remove calls this before it
+        deletes the settings folder the log lives in: on Windows a file held open
+        can't be deleted, and the folder stayed."""
+        for handler in list(self._logger.handlers):
+            if isinstance(handler, logging.FileHandler):
+                self._logger.removeHandler(handler)
+                handler.close()
+
+    def reopen_log(self) -> None:
+        """Write to the log file again after close_log, when Remove failed and the
+        window stays open."""
+        import os
+        # (not into a settings folder Remove deleted: that would make it again)
+        if self._log_path is not None and os.path.isdir(os.path.dirname(str(self._log_path))) and not any(
+                isinstance(h, logging.FileHandler) for h in self._logger.handlers):
+            self._add_file_handler(self._log_path)
 
     def record(self, message: str) -> None:
         """Write ``message`` to the GUI log without it counting as a watch event."""
@@ -1246,6 +1265,74 @@ def reset_controls_state(*, watching: bool, offset: int, pending: bool = False,
     entry_enabled = not watching
     btn_enabled = not watching and (offset != 0 or pending or (bad and estimate))
     return (entry_enabled, btn_enabled)
+
+
+def stop_before_remove(controller, timeout: float = 30) -> str | None:
+    """Stop the window's watch and let go of its log before Remove deletes the
+    folder it is in. The reason Remove must not go on, or None: a watch still
+    running after ``timeout`` could fire, and holds what Remove would delete.
+    For a worker thread, not the UI thread (it waits)."""
+    controller.stop(timeout=timeout)
+    if controller.is_watching():
+        return ("The watch didn't stop in time, so nothing was removed. "
+                "Try Remove again in a moment.")
+    controller.close_log()
+    return None
+
+
+def remove_outcome(summary, errs):
+    """``(phase, error)`` for the window after Remove, with the reasons Remove
+    logged, which the window used to drop. Pure.
+
+    - "error": the app itself survives (frozen, its deletion not scheduled). "What
+      it could" when a step before the app's own deletion failed too.
+    - "done_warn": done, but steps failed, and nothing waits for the window to
+      close (no delete helper): the window shows them before it closes.
+    - "done": done, or the delete helper waits for the window, which then closes
+      at once (the helper's wait is capped; a dialog could outlast it)."""
+    from .selfremove import BUNDLE_NOT_SCHEDULED
+    # DECISION U28: said in every outcome where the agent couldn't be shown removed
+    settings = (" Your settings are kept: the agent couldn't be shown removed, and it "
+                "runs with them." if summary.get("kept_settings") else "")
+    if not (summary["frozen"] and not summary["bundle_scheduled"]):
+        if errs and not summary["bundle_scheduled"]:
+            return ("done_warn", "Removed what it could.%s These steps failed:\n\n"
+                    % settings + "\n".join(errs))
+        return ("done", None)
+    if summary.get("kept"):  # DECISION U28
+        text = ("Removed what it could, and kept the app so Remove can run again "
+                "once this is fixed.")
+    elif summary.get("agent_failed"):
+        # not "delete it manually": an agent that may still be there runs it
+        text = "Removed what it could, but couldn't delete the app itself."
+    elif [e for e in errs if not e.startswith(BUNDLE_NOT_SCHEDULED)]:
+        text = ("Removed what it could, but couldn't delete the app itself — "
+                "please delete it manually.")
+    else:
+        text = ("Removed your settings and the background agent, but couldn't "
+                "delete the app itself — please delete it manually.")
+    text += settings
+    if summary.get("bundle"):
+        text += "\n%s" % summary["bundle"]
+    if errs:
+        text += "\n\n" + "\n".join(errs)
+    return ("error", text)
+
+
+def begin_apply(upd, info, preflight) -> bool:
+    """Start an update in the window's state ``upd``: ``preflight`` first, so what
+    would stop it after the download is said before "downloading…" (any exception
+    becomes the error shown, not a dead update poll). True when the download may
+    begin."""
+    try:
+        preflight()
+    except Exception as e:  # noqa: BLE001 - surfaced in the UI
+        upd["error"] = str(e)
+        upd["phase"] = "error"
+        return False
+    upd["phase"] = "applying"
+    upd["msg"] = "downloading %s…" % info.latest
+    return True
 
 
 def begin_update_check(upd, *, auto: bool, now: float) -> bool:
@@ -2353,8 +2440,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         root.after(1000, refresh)
 
     def start_watch(quota):
-        if controller.is_watching() or controller.is_stopping():
-            return
+        if controller.is_watching() or controller.is_stopping() or rem["phase"] != "idle":
+            return  # (nor while Remove runs: it deletes what a watch would use)
         if not can_start_watch(upd["phase"]):
             return  # DECISION U3: the app restarts when this update lands
         def moved_under(raw):
@@ -2449,8 +2536,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         threading.Thread(target=work, daemon=True).start()
 
     def _start_apply(info):
-        upd["phase"] = "applying"
-        upd["msg"] = "downloading %s…" % info.latest
+        if not begin_apply(upd, info, update.preflight):
+            return
 
         def work():
             try:
@@ -2480,6 +2567,13 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         def work():
             try:
                 from . import selfremove
+                # Off the UI thread: let the watch end (it logs to the settings
+                # folder), then let go of the log file, or Windows keeps the folder.
+                refused = stop_before_remove(controller)
+                if refused:
+                    rem["error"] = refused
+                    rem["phase"] = "error"
+                    return
                 errs = []
                 summary = selfremove.remove(
                     purge_config=True,
@@ -2489,14 +2583,13 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                 # (couldn't locate it, or the helper failed to spawn): config and
                 # the agent are gone but the app survives — surface that, don't
                 # report a clean "done" and quit.
-                if summary["frozen"] and not summary["bundle_scheduled"]:
-                    where = ("\n%s" % summary["bundle"]) if summary["bundle"] else ""
-                    rem["error"] = ("Removed your settings and the background agent, but couldn't "
-                                    "delete the app itself — please delete it manually." + where)
-                    rem["phase"] = "error"
-                else:
-                    rem["phase"] = "done"
+                phase, error = remove_outcome(summary, errs)
+                if phase == "error":
+                    controller.reopen_log()  # the window stays: keep its trail
+                rem["error"] = error  # before the phase the poll acts on
+                rem["phase"] = phase
             except Exception as e:  # noqa: BLE001 - surfaced in the UI
+                controller.reopen_log()
                 rem["error"] = str(e)
                 rem["phase"] = "error"
 
@@ -2516,6 +2609,16 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         if rem["phase"] == "done":
             # config/agent already gone; the detached helper deletes the bundle
             # once we exit. Quit promptly so it can run.
+            root.destroy()
+            return
+        if rem["phase"] == "done_warn":
+            # done, with steps that failed, and no helper waiting on our exit: it
+            # can wait its turn behind an open dialog (on X11 a second replaces it)
+            if dialogs["open"]:
+                root.after(500, update_poll)
+                return
+            rem["phase"] = "closing"
+            dialog(messagebox.showwarning, "Removed, with problems", rem["error"])
             root.destroy()
             return
         if dialogs["open"] and (rem["phase"] == "error" or upd["phase"] in ("checked", "error")):

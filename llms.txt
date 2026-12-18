@@ -47,6 +47,6 @@ Key facts for an LLM working with this repo:
 
 ## Build & test
 
-- Tests: `python3 -m unittest discover -s tests -q` (offline, ~850 tests).
+- Tests: `python3 -m unittest discover -s tests -q` (offline, about a thousand tests).
 - Build app: `./packaging/build-macos.sh` / `.\packaging\build-windows.ps1`.
 - Run from source: `PYTHONPATH=src python3 -m claude_continue.cli` or `./bin/claude-continue`.

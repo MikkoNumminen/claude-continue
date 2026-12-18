@@ -249,7 +249,9 @@ The **Remove app…** button removes claude-continue **completely** — after a
 confirmation it stops watching, removes the background agent, deletes your
 settings + logs, and deletes the app bundle itself (a detached helper removes
 the bundle once the app quits). The CLI equivalent is `claude-continue uninstall
---app`.
+--app`. If a step before that fails (the agent can't be removed, say), the app is
+kept and Remove can run again; when the agent can't be shown removed, so are the
+settings it runs with.
 
 ### Standalone macOS app (no Python required)
 
@@ -457,8 +459,10 @@ so retries span ~1h — enough to cover a worst-case-early estimate),
    parked on a limit whose reset has passed (or, on the ccusage fallback, the
    window hasn't rolled), it re-sends `continue` every `retry_interval`, up to
    `retry_cap` (~1h of coverage); if the transcript shows the reset is still
-   ahead, it re-arms on that time instead. That verification-and-retry is the
-   correctness mechanism — not the raw estimate.
+   ahead, it re-arms on that time instead. A new ccusage window ends the retries
+   even if a transcript still shows a session parked; that session then waits for
+   the next fire. That verification-and-retry is the correctness mechanism — not
+   the raw estimate.
 
 2. **A sleeping machine runs no timers.** If the machine is asleep when a window
    resets, nothing fires until it wakes (the loop then fires immediately for the

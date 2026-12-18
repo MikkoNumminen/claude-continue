@@ -1,5 +1,7 @@
 import logging
 import os
+import shutil
+import tempfile
 import threading
 import time
 import unittest
@@ -14,6 +16,9 @@ from claude_continue.action import ActionError
 from claude_continue.config import Config
 from claude_continue.gui import (
     WatchController,
+    remove_outcome,
+    stop_before_remove,
+    begin_apply,
     capped_in,
     dialog_text,
     effective_cfg,
@@ -131,6 +136,129 @@ class _ForcePlatform:
             os.environ.pop(osenv.PLATFORM_ENV, None)
         else:
             os.environ[osenv.PLATFORM_ENV] = self._old
+
+
+class TestCloseLog(unittest.TestCase):
+    def test_the_log_file_can_be_deleted_after(self):
+        # The window held gui.log open in the settings folder: on Windows Remove
+        # could never delete the folder.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        path = os.path.join(d, "gui.log")
+        c = WatchController(runner=lambda *a, **k: None, log_path=path)
+        c.record("hello")
+        c.close_log()
+        os.remove(path)  # raises on Windows while the file is open
+        self.assertFalse(os.path.exists(path))
+        c.record("after")  # nothing reopens it
+        self.assertFalse(os.path.exists(path))
+        c.reopen_log()  # Remove failed, the window stays: the trail goes on
+        c.record("again")
+        self.assertTrue(os.path.exists(path))
+        c.close_log()
+        # a folder Remove did delete is not made again
+        sub = os.path.join(d, "gone")
+        c2 = WatchController(runner=lambda *a, **k: None, log_path=os.path.join(sub, "gui.log"))
+        c2.close_log()
+        shutil.rmtree(sub)
+        c2.reopen_log()
+        self.assertFalse(os.path.exists(sub))
+
+    def test_remove_does_not_go_on_while_the_watch_runs(self):
+        # stop() returns after its timeout with the watch alive: it could still
+        # fire, and holds what Remove deletes.
+        class Stuck:
+            closed = False
+
+            def stop(self, timeout):
+                pass
+
+            def is_watching(self):
+                return True
+
+            def close_log(self):
+                self.closed = True
+
+        c = Stuck()
+        self.assertIn("didn't stop in time", stop_before_remove(c, timeout=0))
+        self.assertFalse(c.closed)
+
+        class Stopped(Stuck):
+            def is_watching(self):
+                return False
+
+        c = Stopped()
+        self.assertIsNone(stop_before_remove(c, timeout=0))
+        self.assertTrue(c.closed)
+
+
+class TestRemoveOutcome(unittest.TestCase):
+    def test_it_says_why_the_app_stayed(self):
+        # The reasons Remove logged were collected and never shown.
+        summary = {"frozen": True, "bundle_scheduled": False, "bundle": r"C:\app"}
+        phase, text = remove_outcome(summary, ["agent removal failed: denied"])
+        self.assertEqual(phase, "error")
+        self.assertIn(r"C:\app", text)
+        self.assertIn("agent removal failed: denied", text)
+        # with errors it doesn't claim the agent and the settings went
+        self.assertTrue(text.startswith("Removed what it could"))
+        phase, text = remove_outcome(summary, [])
+        self.assertTrue(text.startswith("Removed your settings and the background agent"))
+        # the app's own deletion failing is not a step before it: those went
+        phase, text = remove_outcome(summary, ["couldn't schedule bundle deletion: x"])
+        self.assertTrue(text.startswith("Removed your settings and the background agent"))
+        self.assertIn("couldn't schedule bundle deletion: x", text)
+
+    def test_a_kept_app_is_said_to_be_kept(self):
+        # DECISION U28: not "delete it manually", but run Remove again
+        phase, text = remove_outcome({"frozen": True, "bundle_scheduled": False,
+                                      "bundle": r"C:\app", "kept": True},
+                                     ["agent removal failed: denied"])
+        self.assertEqual(phase, "error")
+        self.assertIn("kept the app", text)
+        self.assertNotIn("manually", text)
+        phase, text = remove_outcome({"frozen": False, "bundle_scheduled": False,
+                                      "kept_settings": True}, ["agent removal failed: x"])
+        self.assertTrue(text.startswith("Removed what it could. Your settings are kept: "))
+        self.assertIn("runs with them. These steps failed:", text)
+        # frozen with no app to schedule: the settings are said, and no "manually"
+        phase, text = remove_outcome({"frozen": True, "bundle_scheduled": False,
+                                      "bundle": None, "agent_failed": True,
+                                      "kept_settings": True}, ["agent removal failed: x"])
+        self.assertIn("settings are kept", text)
+        self.assertNotIn("manually", text)
+
+    def test_done_when_the_app_goes_or_isnt_frozen(self):
+        # the delete helper waits for the window: it closes at once
+        self.assertEqual(remove_outcome({"frozen": True, "bundle_scheduled": True}, ["x"]),
+                         ("done", None))
+        self.assertEqual(remove_outcome({"frozen": False, "bundle_scheduled": False}, []),
+                         ("done", None))
+
+    def test_steps_that_failed_are_shown_when_nothing_waits(self):
+        # from source no helper waits: the failures are said before the window goes
+        phase, text = remove_outcome({"frozen": False, "bundle_scheduled": False},
+                                     ["agent removal failed: denied"])
+        self.assertEqual(phase, "done_warn")
+        self.assertIn("agent removal failed: denied", text)
+
+
+class TestBeginApply(unittest.TestCase):
+    def test_a_refusal_is_said_before_downloading(self):
+        info = type("Info", (), {"latest": "v0.16.0"})()
+        upd = {"phase": "prompting", "msg": ""}
+
+        def refuse():
+            raise RuntimeError("the temp folder contains characters")
+
+        # any exception, not only UpdateError: on the UI thread it ended the poll
+        self.assertFalse(begin_apply(upd, info, refuse))
+        self.assertEqual(upd["phase"], "error")
+        self.assertIn("temp folder", upd["error"])
+        self.assertNotIn("downloading", upd["msg"])
+        upd = {"phase": "prompting", "msg": ""}
+        self.assertTrue(begin_apply(upd, info, lambda: None))
+        self.assertEqual((upd["phase"], upd["msg"]), ("applying", "downloading v0.16.0…"))
 
 
 class TestWatchController(unittest.TestCase):
@@ -2322,3 +2450,4 @@ class TestStartAndStopSafety(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+

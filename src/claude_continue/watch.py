@@ -187,7 +187,8 @@ def _plan_from_sessions(snap, now: datetime, orphan_fires: int, cfg: Config,
     soonest stated reset when sessions are waiting, and stops after ``retry_cap``
     such attempts, failed ones included, so a continue that never lands can't
     repeat forever. Between two of them the loop waits ``retry_interval`` (see run);
-    the count starts again once no session is parked."""
+    the count starts again once no session is parked and none of those last seen
+    parked has turned unreadable (see run)."""
     if snap is None or not snap.known:
         return None
     if snap.ready:
@@ -462,6 +463,9 @@ def run(
     # _plan_from_sessions); bounded by retry_cap like the verifier's re-fires.
     orphan_fires = 0
     orphan_told = False
+    # The sessions last seen parked: if one of them can't be read now, it may still
+    # be parked, so its being missing from `ready` proves nothing.
+    last_parked: frozenset = frozenset()
     try:
         if cfg.exec_cmd:
             action_label = "exec"
@@ -525,12 +529,18 @@ def run(
                 # fire that failed near the estimate, polled forever while the
                 # sessions sat parked. Ask the sessions themselves.
                 snap = snapshot()
-                if snap is not None and snap.known and not snap.ready and not snap.unknown:
-                    # nothing parked, and every transcript read: a fresh start. One
-                    # that couldn't be read may be the parked one, and resetting then
-                    # would hand it a new set of attempts each time it flickers.
-                    orphan_fires, orphan_told = 0, False
-                elif snap is not None and snap.ready and orphan_fires >= cfg.retry_cap \
+                if snap is not None and snap.known:
+                    # Those parked now, and those parked before that can't be read
+                    # now (they may still be parked); one read as not parked drops out.
+                    last_parked = snap.ready_keys | (last_parked & snap.unknown_keys)
+                    if not snap.ready and not last_parked:
+                        # Nothing parked, and every session seen parked has been read as not parked: a
+                        # fresh start. One that can't be read may still be parked, and
+                        # resetting then would hand it new attempts each time it
+                        # flickers; a session unreadable all along (a fresh, empty one)
+                        # never was parked, so it doesn't hold the count.
+                        orphan_fires, orphan_told = 0, False
+                if snap is not None and snap.ready and orphan_fires >= cfg.retry_cap \
                         and not orphan_told:
                     orphan_told = True
                     logger.warning("%d session(s) still parked after %d attempt(s) with no "
