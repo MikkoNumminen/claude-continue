@@ -185,6 +185,11 @@ deletes what a watch would use. A Remove that fails says so in its dialog.
   has passed it is dropped for the estimate (see above). The alternative is
   to fire at the typed time like `--at`, gated as usual. Not built: it changes when
   the tool sends.
+- **A negative `buffer` in the config.** The config accepts it, and it moves every
+  continue earlier than the time it follows, a typed time that settles on a window
+  included, so "a time you typed is never continued before" holds only for a buffer
+  of 0 or more (a typed time far from any window is clamped to it). Refusing a
+  negative buffer changes what the config accepts; not built.
 - **`at` / `every_hours` in the config.** The loop follows the fixed schedule and the
   field's time is not used (as in 0.15.2). Showing the schedule instead of the field
   is not built.
