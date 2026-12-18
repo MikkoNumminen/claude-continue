@@ -67,7 +67,7 @@ def windows_self_delete_script(target: str, *, pid: int, wait_s: int = 30) -> st
     NOTE (flagged): unit-tested for text only, not run on real Windows — mirrors
     the self-update swap helper; verify before relying on it. The caller guards
     ``target`` with the same path-safety check the swap uses."""
-    wait_file = "%TEMP%\\cc-remove-wait.txt"
+    wait_file = "%~dp0cc-remove-wait.txt"  # beside the script, in its private folder
     return "\r\n".join([
         "@echo off",
         # don't hold the install dir as our CWD — Windows blocks rmdir of a live
@@ -95,8 +95,8 @@ def windows_self_delete_script(target: str, *, pid: int, wait_s: int = 30) -> st
 def _spawn_self_delete(target: str) -> None:
     if osenv.is_macos():
         script = macos_self_delete_script(target, os.getpid())
-        path = os.path.join(tempfile.gettempdir(), "claude-continue-remove.sh")
-        with open(path, "w") as f:
+        path = update.private_script_path("claude-continue-remove.sh")
+        with open(path, "x") as f:
             f.write(script)
         os.chmod(path, 0o755)
         subprocess.Popen(["/bin/sh", path], **osenv.detached_popen_kwargs())
@@ -106,10 +106,10 @@ def _spawn_self_delete(target: str) -> None:
         # spawn a malformed helper that could `del` an unintended path.
         update._assert_swap_safe_path(target, "the bundle path")
         script = windows_self_delete_script(target, pid=os.getpid())
-        path = os.path.join(tempfile.gettempdir(), "claude-continue-remove.cmd")
+        path = update.private_script_path("claude-continue-remove.cmd")
         # newline="" so \r\n isn't doubled; CREATE_NO_WINDOW (not DETACHED) so the
         # waitfor-based script runs correctly and no console flashes.
-        with open(path, "w", newline="") as f:
+        with open(path, "x", newline="") as f:
             f.write(script)
         # cwd=%TEMP%: the helper must NOT inherit our install-dir CWD, or Windows
         # would block the rmdir of that very directory (it's a live CWD).

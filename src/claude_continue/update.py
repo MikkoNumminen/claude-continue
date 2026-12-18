@@ -443,11 +443,27 @@ def _spawn_macos_relauncher(bundle: str) -> None:
         + "open %s\n" % shlex.quote(bundle)
         + 'rm -f "$0"\n'
     )
-    path = os.path.join(tempfile.gettempdir(), "claude-continue-relaunch.sh")
-    with open(path, "w") as f:
+    path = private_script_path("claude-continue-relaunch.sh")
+    with open(path, "x") as f:
         f.write(script)
     os.chmod(path, 0o755)
     subprocess.Popen(["/bin/sh", path], **osenv.detached_popen_kwargs())
+
+
+_HELPER_PREFIX = "cc-helper-"
+
+
+def private_script_path(name: str) -> str:
+    """A path for a helper script inside a fresh folder of its own.
+
+    A fixed name in the temp folder let two instances overwrite each other's
+    script while cmd.exe was still reading it (cmd reads a batch file by offset),
+    let the first script's ``del "%~f0"`` delete the second, and on a shared /tmp
+    let another account plant a file or a symlink at that name before we wrote
+    it. mkdtemp makes the folder with owner-only access and a unique name; the
+    caller opens the file with mode "x" so it is always new. The emptied folder
+    is reaped on a later launch with the cc-update-* leftovers."""
+    return os.path.join(tempfile.mkdtemp(prefix=_HELPER_PREFIX), name)
 
 
 # Characters that would break the swap .cmd if they appeared in a substituted
@@ -554,7 +570,8 @@ def windows_dir_swap_script(install_dir: str, new_tree: str, relaunch: bool, *,
     old = install_dir + ".old"
     done = old + _OLD_DONE_SUFFIX
     exe = install_dir + "\\" + _WIN_EXE_NAME
-    wait_file = "%TEMP%\\cc-update-wait.txt"
+    # beside the script, in its own private folder (see private_script_path)
+    wait_file = "%~dp0cc-update-wait.txt"
     lines = [
         "@echo off",
         # NEVER hold the install dir as our CWD: Windows refuses to rename/delete a
@@ -699,10 +716,10 @@ def _apply_windows_dir(zip_path: str, tmp: str, relaunch: bool, target_version: 
     if not os.path.isfile(os.path.join(new_tree, _WIN_EXE_NAME)):
         raise UpdateError("update archive didn't contain claude-continue\\%s" % _WIN_EXE_NAME)
     _assert_swap_safe_path(new_tree, "the download path")
-    script_path = os.path.join(tempfile.gettempdir(), "claude-continue-update.cmd")
     try:
+        script_path = private_script_path("claude-continue-update.cmd")
         # newline="" so the \r\n line endings aren't re-translated to \r\r\n.
-        with open(script_path, "w", newline="") as f:
+        with open(script_path, "x", newline="") as f:
             f.write(windows_dir_swap_script(install, new_tree, relaunch, pid=os.getpid()))
         # CREATE_NO_WINDOW (not DETACHED): a detached cmd's pipes/ping fail, and the
         # script is written to tolerate the no-console environment (see above).
@@ -781,7 +798,9 @@ def cleanup_stale_update() -> str | None:
         import glob
         import time
         cutoff = time.time() - 3600
-        for d in glob.glob(os.path.join(tempfile.gettempdir(), "cc-update-*")):
+        leftovers = (glob.glob(os.path.join(tempfile.gettempdir(), "cc-update-*"))
+                     + glob.glob(os.path.join(tempfile.gettempdir(), _HELPER_PREFIX + "*")))
+        for d in leftovers:
             try:
                 if os.path.isdir(d) and os.path.getmtime(d) < cutoff:
                     shutil.rmtree(d, ignore_errors=True)

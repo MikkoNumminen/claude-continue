@@ -626,6 +626,53 @@ class TestSafeExtract(unittest.TestCase):
         self.assertTrue(os.path.isfile(os.path.join(dest, "claude-continue", "_internal", "python311.dll")))
 
 
+class TestPrivateHelperScripts(unittest.TestCase):
+    """Helper scripts used fixed names in the shared temp folder: two instances
+    overwrote each other's script while cmd.exe was still reading it, and on a shared
+    /tmp another account could plant the file first."""
+
+    def test_each_script_gets_its_own_folder(self):
+        a = update.private_script_path("claude-continue-update.cmd")
+        b = update.private_script_path("claude-continue-update.cmd")
+        self.assertNotEqual(os.path.dirname(a), os.path.dirname(b))
+        for p in (a, b):
+            self.assertTrue(os.path.basename(os.path.dirname(p)).startswith(update._HELPER_PREFIX))
+            self.assertEqual(os.path.dirname(os.path.dirname(p)), tempfile.gettempdir())
+
+    def test_wait_files_live_beside_the_script_not_in_shared_temp(self):
+        from claude_continue import selfremove
+        for script in (update.windows_dir_swap_script(r"C:\app", r"C:\new", True, pid=1),
+                       selfremove.windows_self_delete_script(r"C:\app", pid=1)):
+            self.assertNotIn("%TEMP%\\cc-", script)
+            self.assertIn("%~dp0cc-", script)
+
+    def test_spawned_update_helper_is_not_at_the_old_fixed_path(self):
+        from claude_continue import selfremove
+        with mock.patch.object(selfremove.osenv, "is_macos", return_value=False), \
+             mock.patch.object(selfremove.osenv, "no_window_kwargs", return_value={}), \
+             mock.patch("claude_continue.selfremove.subprocess.Popen") as popen:
+            selfremove._spawn_self_delete(r"C:\app")
+            selfremove._spawn_self_delete(r"C:\app")
+        first, second = (c[0][0][2] for c in popen.call_args_list)
+        self.assertNotEqual(first, second)
+        self.assertNotEqual(os.path.dirname(first), tempfile.gettempdir())
+
+    def test_reaps_old_helper_folders_with_the_update_leftovers(self):
+        isolated = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, isolated, True)
+        helper = os.path.join(isolated, update._HELPER_PREFIX + "abc")
+        os.mkdir(helper)
+        os.utime(helper, (0, 0))
+        exe = os.path.join(isolated, "claude-continue.exe")
+        open(exe, "w").close()
+        with mock.patch("claude_continue.update.tempfile.gettempdir", return_value=isolated), \
+             mock.patch("claude_continue.update.is_frozen", return_value=True), \
+             mock.patch("claude_continue.update.sys.executable", exe), \
+             mock.patch("claude_continue.update.osenv.detect", return_value="windows"):
+            update.cleanup_stale_update()
+        self.assertFalse(os.path.exists(helper))
+
+
 class TestCleanupStaleUpdate(unittest.TestCase):
     def test_removes_old_dir_when_frozen_on_windows(self):
         d = tempfile.mkdtemp()
