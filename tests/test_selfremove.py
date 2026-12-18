@@ -84,10 +84,12 @@ class TestAFileGoneInBetween(unittest.TestCase):
     def test_is_not_a_failure(self):
         # the window's watch drops its own pidfile as Remove runs: not "couldn't delete"
         logged = []
+        d = tempfile.mkdtemp()  # (a path of the test's own, whatever is mocked)
+        self.addCleanup(shutil.rmtree, d, True)
         with mock.patch("claude_continue.winshortcut.unregister"), \
              mock.patch.object(selfremove.scheduler, "uninstall", return_value=True), \
              mock.patch.object(selfremove, "leftover_paths", return_value=[]), \
-             mock.patch.object(selfremove, "leftover_files", return_value=["/x/watch.pid"]), \
+             mock.patch.object(selfremove, "leftover_files", return_value=[os.path.join(d, "watch.pid")]), \
              mock.patch.object(selfremove, "_remove_plain_file",
                                side_effect=FileNotFoundError("gone")), \
              mock.patch.object(selfremove, "removal_target", return_value=None):
@@ -100,9 +102,12 @@ class TestASettingsFolderThatStays(unittest.TestCase):
         # rmtree(ignore_errors=True) never raises: a file in use left the folder
         # in place, and it was reported as deleted.
         logged = []
+        d = tempfile.mkdtemp()  # (a path of the test's own, whatever is mocked)
+        self.addCleanup(shutil.rmtree, d, True)
         with mock.patch("claude_continue.winshortcut.unregister"), \
              mock.patch.object(selfremove.scheduler, "uninstall", return_value=True), \
-             mock.patch.object(selfremove, "leftover_paths", return_value=["/cfg"]), \
+             mock.patch.object(selfremove, "leftover_paths",
+                               return_value=[os.path.join(d, "cfg")]), \
              mock.patch.object(selfremove, "leftover_files", return_value=[]), \
              mock.patch.object(selfremove.os.path, "isdir", return_value=True), \
              mock.patch.object(selfremove.shutil, "rmtree"), \
