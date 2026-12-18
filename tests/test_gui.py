@@ -1509,6 +1509,25 @@ class TestTheLoopsCorrectionReachesTheWindow(unittest.TestCase):
         self.assertEqual(c.take_settled_offset(), 1500)
         self.assertIsNone(c.take_settled_offset())
 
+    def test_the_fire_armed_when_a_typed_time_is_used_up_is_kept_then(self):
+        # a far typed time is used up a buffer before its fire; a declined fire can
+        # re-arm on a session's stated reset before the window next looks, and that
+        # re-arm was taken for the typed time's own fire
+        c = WatchController(runner=_blocking_runner)
+
+        def log(msg, **extra):
+            record = logging.LogRecord("x", logging.INFO, "f", 1, msg, (), None)
+            for k, v in extra.items():
+                setattr(record, k, v)
+            c._on_log(record)
+        late, later = utc(2026, 6, 15, 7, 1, 30), utc(2026, 6, 15, 9)
+        log("armed", cc_fire_at=late)
+        log("settled", cc_settled_offset=0)
+        log("nothing fired; next attempt")
+        log("armed", cc_fire_at=later)
+        self.assertEqual(c.take_settled_offset(), 0)
+        self.assertEqual(c.settled_fire(), late)
+
 
 class TestUpdatePrompt(unittest.TestCase):
     def test_it_says_the_watch_stops(self):

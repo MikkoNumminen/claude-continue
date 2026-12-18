@@ -76,6 +76,10 @@ class WatchController:
         # The correction the loop settled a typed time into (watch.run's fire_clock),
         # or None: the window takes it over, so it shows and keeps what the loop uses.
         self._settled_offset = None
+        # The fire the loop was armed for when that record came (a far typed time is
+        # used up a buffer before its fire): read then, as a later "armed" record can
+        # come before the window next looks.
+        self._settled_fire = None
         # A per-instance Logger (not via getLogger) so multiple controllers don't
         # share handlers. propagate=False keeps watch logs out of the root logger.
         self._logger = logging.Logger("claude_continue.gui")
@@ -149,6 +153,12 @@ class WatchController:
             settled, self._settled_offset = self._settled_offset, None
         return settled
 
+    def settled_fire(self):
+        """The fire the loop was armed for when it last settled or used up a typed
+        time, or None."""
+        with self._lock:
+            return self._settled_fire
+
     # --- control ---
     def start(self, cfg, fire_clock=None, fire_at=None, not_before=None) -> None:
         with self._lock:
@@ -160,6 +170,7 @@ class WatchController:
             self._last_warning = None  # a previous run's; this one has none yet
             self._next_fire = None
             self._settled_offset = None
+            self._settled_fire = None
             thread = threading.Thread(target=self._run,
                                       args=(cfg, fire_clock, fire_at, not_before),
                                       daemon=True)
@@ -234,6 +245,7 @@ class WatchController:
         if settled is not None:
             with self._lock:
                 self._settled_offset = settled
+                self._settled_fire = self._next_fire
         armed = getattr(record, "cc_fire_at", None)
         if armed is not None:
             self._next_fire = armed
@@ -2558,7 +2570,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             override["entered"] = field_anchor("settled", settled, override["entered"])
             if watch_mode["clock"] is not None:
                 # the fire armed as the typed time is used up is still the user's
-                watch_mode["typed_armed"] = controller.next_fire
+                watch_mode["typed_armed"] = controller.settled_fire()
             watch_mode["offset"], watch_mode["clock"] = settled, None
             watch_mode["clock_at"] = None
         status.config(text=status_text(watching=watching, stopping=stopping,
