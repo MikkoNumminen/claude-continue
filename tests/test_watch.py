@@ -1307,6 +1307,35 @@ class TestATypedTimeWithSessionsParked(unittest.TestCase):
                  if "cc_fire_at" in (c.kwargs.get("extra") or {})]
         self.assertEqual(armed[0], {"cc_fire_at": utc(2026, 6, 14, 18), "cc_typed_fire": False})
 
+    def test_a_window_read_earlier_than_shown_waits_for_the_time_shown(self):
+        # The button showed 18:00 (estimate 17:00, the user's +1 h); the watch then
+        # read a window resetting at 16:00, and with the gate off continued at
+        # 17:01:30, before the time promised.
+        fc = FakeClock(utc(2026, 6, 14, 15))
+        fired = []
+        watch.run(cfg(keystroke_all=True, reset_offset=3600), clock=fc.now, sleep=fc.sleep,
+                  get_block=lambda t: block(1, utc(2026, 6, 14, 16)),
+                  perform=lambda c, dry_run=False: fired.append(fc.now()) or ["s"],
+                  snapshot=lambda: action_mod.Snapshot(known=True, ready=0),
+                  stop=lambda: False, use_lock=False, max_fires=1,
+                  not_before=utc(2026, 6, 14, 18))
+        self.assertEqual(fired, [utc(2026, 6, 14, 18, 1, 30)])  # the buffer follows it
+
+    def test_a_window_fire_raised_to_the_time_shown_is_tried_once(self):
+        # Raised before the dedupe: once tried, the window is handled, not fired
+        # again at once on every pass at the (past) raised time.
+        reset, shown = utc(2026, 6, 14, 16), utc(2026, 6, 14, 18)
+        late = shown + timedelta(seconds=90)
+        plan = watch._next_plan(cfg(reset_offset=3600), utc(2026, 6, 14, 18, 5),
+                                lambda t: block(1, reset), mock.Mock(),
+                                fired={"b1": {late}}, not_before=shown)
+        self.assertEqual(plan.kind, "poll")
+        # a window that already fires after the time shown is left as it is
+        plan = watch._next_plan(cfg(reset_offset=3600), utc(2026, 6, 14, 15),
+                                lambda t: block(1, utc(2026, 6, 14, 19)), mock.Mock(),
+                                not_before=shown)
+        self.assertEqual(plan.target, utc(2026, 6, 14, 20, 1, 30))
+
     def test_the_session_floor_is_the_typed_time_else_the_time_shown(self):
         typed, shown = utc(2026, 6, 14, 8), utc(2026, 6, 14, 9)
         self.assertEqual(watch.session_floor((8, 0), typed, shown), typed)

@@ -131,6 +131,10 @@ way; an empty label takes no space (`grid_remove`).
   reset plus the buffer, so it moves on by the buffer at that point. Until then it
   is still the reset (with the correction), or where a typed time still pending
   settles on a window that appeared since.
+  The time the button showed at Start is a floor for the watch: a continue the
+  sessions start with no window waits for it, and a window whose estimate, read
+  again by the watch, would fire earlier waits for it plus the buffer
+  (`watch._next_plan`'s `not_before`).
   When a time in force has passed, the main button reads "Continue in a moment" and
   the note "The time shown has passed.": pressing it starts the watch, which
   continues once the buffer after that time has run, at once if it already has. A typed time not yet in force that passes is judged

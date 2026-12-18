@@ -108,7 +108,8 @@ def _use_typed_time(fire_clock, cfg: Config, logger):
 
 def _next_plan(cfg: Config, now: datetime, get_block: BlockGetter, logger,
                fired: Optional[dict] = None, fire_clock=None,
-               fire_at: Optional[datetime] = None) -> _Plan:
+               fire_at: Optional[datetime] = None,
+               not_before: Optional[datetime] = None) -> _Plan:
     # A configured fixed schedule is treated as the primary trigger.
     if cfg.at or cfg.every_hours:
         target = schedule.fixed_target(
@@ -151,6 +152,15 @@ def _next_plan(cfg: Config, now: datetime, get_block: BlockGetter, logger,
             _fmt(block.reset_at), _fmt(corrected), round(cfg.reset_offset / 60))
     else:
         reason = "reset %s" % _fmt(block.reset_at)
+    shown = not_before + timedelta(seconds=cfg.buffer) if not_before is not None else None
+    if shown is not None and target < shown:
+        # The main button promised not to continue before the time it showed (the
+        # estimate it read, corrected, plus the buffer); an estimate read again here
+        # may be earlier. Raised before the dedupe below, so a fire at it is one
+        # tried time of this window, not one more on every pass.
+        target = shown
+        reason = "%s; not before %s, the time shown" % (
+            reason, shown.astimezone().strftime("%H:%M"))
     # (a negative buffer would continue before this typed time: never earlier than it.
     # A typed time that settles on a window follows the buffer as configured.)
     late = fire_at + timedelta(seconds=max(cfg.buffer, 0)) if fire_at is not None else None
@@ -417,8 +427,9 @@ def run(
     ``fire_at`` is the instant that time named when it was typed; without it, the
     next HH:MM after the start (a start a moment after it would read tomorrow's).
     ``not_before`` is the time the window's main button showed at the start ("Wait
-    until 18:00"): a fire the sessions start with no window isn't made before it
-    (the window's own estimate, with its correction, already is that time)."""
+    until 18:00"): a fire the sessions start with no window isn't made before it,
+    nor one for a window before that time plus the buffer (its estimate, read again
+    here, may differ from the one the window showed)."""
     logger = logger or get_logger()
     clock = clock or _utc_now
     get_block = get_block or ccusage_mod.get_active_block
@@ -539,7 +550,8 @@ def run(
                 pending = pending_block = None
             else:
                 plan = _next_plan(cfg, clock(), get_block, logger, fired_targets,
-                                  fire_clock=fire_clock, fire_at=typed_floor)
+                                  fire_clock=fire_clock, fire_at=typed_floor,
+                                  not_before=not_before)
                 if plan.settled_offset is not None:
                     cfg = replace(cfg, reset_offset=plan.settled_offset)
                     # cc_settled_offset lets a GUI show, and keep, what the loop runs on
