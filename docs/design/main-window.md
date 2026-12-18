@@ -103,6 +103,17 @@ counts as made by the old run, which was watching through the download. Like any
 start, the resumed watch waits for its time; in quota mode with no usage window open
 it opens one at once, as the quota button does.
 
+## Open questions for the owner
+
+- **A typed time while usage can't be read.** The loop measures a typed time against
+  a usage window, so with ccusage unavailable it waits and sends nothing; the window
+  shows the time without a countdown and says it can't read usage. The alternative is
+  to fire at the typed time like `--at`, gated as usual. Not built: it changes when
+  the tool sends.
+- **`at` / `every_hours` in the config.** The loop follows the fixed schedule and the
+  field's time is not used (as in 0.15.2). Showing the schedule instead of the field
+  is not built.
+
 ## What the tests prove and don't
 
 The pure helpers (`fire_view`, `primary_label`, `status_text`, `reset_controls_state`,
