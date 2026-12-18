@@ -169,7 +169,8 @@ stops and has to be started again.
 
 While Remove runs, the main button and the quota button are off and the line
 under them says it is removing, until Remove's outcome is shown
-(`can_start_watch`, `idle_note_kind`), even over an old watch's error: Remove
+(`can_start_watch`, `idle_note_kind`, `stopped_note`), over a watch's error
+(told once it is the line shown) and while the watch Remove stopped winds down: Remove
 deletes what a watch would use. A Remove that fails says so in its dialog.
 
 ## Open questions for the owner
