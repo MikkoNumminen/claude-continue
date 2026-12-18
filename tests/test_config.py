@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import _support  # noqa: F401
@@ -159,6 +160,42 @@ class TestTimingClamp(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestResolveRefusesUnusableValues(unittest.TestCase):
+    """A hand-edited value of the wrong type used to reach the watch loop as is and
+    stop it at the first plan; a bad environment value crashed the GUI at launch."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.path = Path(self._tmp.name) / "config.json"
+
+    def _resolve(self, data):
+        self.path.write_text(json.dumps(data), encoding="utf-8")
+        return config.resolve(config_path=self.path)
+
+    def test_a_number_written_as_text_is_read_as_a_number(self):
+        self.assertEqual(self._resolve({"buffer": "90"}).buffer, 90)
+
+    def test_text_that_is_not_a_number_keeps_the_default(self):
+        self.assertEqual(self._resolve({"buffer": "soon"}).buffer, Config().buffer)
+
+    def test_true_is_not_a_number(self):
+        self.assertEqual(self._resolve({"retry_cap": True}).retry_cap, Config().retry_cap)
+
+    def test_an_impossible_clock_time_is_dropped(self):
+        self.assertIsNone(self._resolve({"at": "25:00"}).at)
+        self.assertEqual(self._resolve({"at": "06:30"}).at, "06:30")
+
+    def test_a_switch_must_be_true_or_false(self):
+        self.assertFalse(self._resolve({"keystroke": "false"}).keystroke)  # the default
+        self.assertTrue(self._resolve({"keystroke": True}).keystroke)
+
+    def test_a_bad_environment_number_does_not_raise(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_BUFFER": "ninety"}):
+            cfg = config.resolve(config_path=self.path)
+        self.assertEqual(cfg.buffer, Config().buffer)
 
 
 class TestSaveSetting(unittest.TestCase):

@@ -154,6 +154,47 @@ def _coerce_file_list(value):
     return None
 
 
+_CLOCK_FIELDS = {"at", "anchor"}
+
+
+def _coerce_file_value(name: str, value):
+    """``(ok, value)`` for one config-file entry. File values arrive as raw JSON,
+    and a hand-edit like ``"buffer": "90"`` or ``"at": "25:00"`` used to reach the
+    watch loop as is and kill it with a TypeError or ValueError at the first plan
+    (a crash loop under launchd, "watch stopped" in the GUI). A value that cannot
+    mean what the field needs is refused, so the default stays."""
+    if name in _LIST_FIELDS:
+        coerced = _coerce_file_list(value)
+        return (coerced is not None, coerced)
+    if name in _BOOL_FIELDS:
+        return (isinstance(value, bool), value)
+    if name in _INT_FIELDS or name in _FLOAT_FIELDS:
+        if isinstance(value, bool):
+            return (False, None)
+        try:
+            number = float(value) if isinstance(value, str) else value
+            if not isinstance(number, (int, float)):
+                return (False, None)
+            return (True, int(number) if name in _INT_FIELDS else float(number))
+        except (TypeError, ValueError):
+            return (False, None)
+    if name in _CLOCK_FIELDS:
+        if value is None:
+            return (True, None)
+        from .schedule import parse_hhmm
+        try:
+            parse_hhmm(str(value))
+        except ValueError:
+            return (False, None)
+        return (True, str(value))
+    return (True, value)
+
+
+def _warn(message: str, *args) -> None:
+    from .log import get_logger
+    get_logger().warning(message, *args)
+
+
 def resolve(overrides: dict | None = None, *, config_path: Path = CONFIG_PATH) -> Config:
     """Build a Config from defaults, then file, then env, then explicit overrides.
 
@@ -167,16 +208,22 @@ def resolve(overrides: dict | None = None, *, config_path: Path = CONFIG_PATH) -
     for key, value in _load_file(config_path).items():
         if key not in valid:
             continue
-        if key in _LIST_FIELDS:
-            value = _coerce_file_list(value)
-            if value is None:
-                continue  # unusable shape (e.g. `true`) — keep the default
-        setattr(cfg, key, value)
+        ok, coerced = _coerce_file_value(key, value)
+        if not ok:
+            _warn("config: ignoring %s=%r (not a usable value); keeping the default", key, value)
+            continue  # unusable shape (e.g. `true` for a list) — keep the default
+        setattr(cfg, key, coerced)
 
     for name in valid:
         env_key = "CLAUDE_CONTINUE_" + name.upper()
         if env_key in os.environ:
-            setattr(cfg, name, _coerce_env(name, os.environ[env_key]))
+            try:
+                setattr(cfg, name, _coerce_env(name, os.environ[env_key]))
+            except ValueError:
+                # Raised here, before the GUI has a window to report it in, this
+                # was a crash at launch with nothing on screen.
+                _warn("config: ignoring %s=%r (not a number); keeping the setting below it",
+                      env_key, os.environ[env_key])
 
     if overrides:
         for key, value in overrides.items():
