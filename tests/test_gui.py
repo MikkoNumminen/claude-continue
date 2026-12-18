@@ -1559,6 +1559,12 @@ class TestResetCommitState(unittest.TestCase):
         self.assertEqual(reset_commit_state(_local_raw(17, 0), "", 1234), (1234, None, None))
         self.assertEqual(reset_commit_state(None, " ", 0, (9, 5)), (0, (9, 5), None))
 
+    def test_a_far_correction_already_in_force_is_not_refused_again(self):
+        # reset_offset over 5 h from the config: the shown time is re-committed at
+        # every Start, and refusing it blocked every start.
+        raw = _local_raw(10, 0)
+        self.assertEqual(reset_commit_state(raw, "16:00", 6 * 3600), (6 * 3600, None, None))
+
     def test_a_time_far_from_the_estimate_is_refused(self):
         # DECISION T12: 07:00 typed for 17:00 is a typo; kept, it would apply to every
         # later window too.
