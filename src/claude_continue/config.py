@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import math
 import os
+import tempfile
 from dataclasses import dataclass, field, fields
 from pathlib import Path
 
@@ -124,18 +125,31 @@ def _load_file(path: Path = CONFIG_PATH) -> dict:
     return data if isinstance(data, dict) else {}
 
 
+# The largest number a field may hold. Finite but huge values ("buffer": 1e100)
+# passed the finiteness check and overflowed timedelta at the first plan, which
+# killed the loop. Seconds up to about 31 years, hours to the same span.
+_MAX_SECONDS = 10**9
+_MAX_HOURS = _MAX_SECONDS / 3600
+
+
+def _in_range(name: str, number) -> bool:
+    limit = _MAX_HOURS if name in _FLOAT_FIELDS else _MAX_SECONDS
+    return math.isfinite(number) and abs(number) <= limit
+
+
 def _coerce_env(name: str, raw: str):
     if name in _BOOL_FIELDS:
         return raw.strip().lower() in ("1", "true", "yes", "on")
-    if name in _INT_FIELDS:
-        return int(raw)
-    if name in _FLOAT_FIELDS:
-        number = float(raw)
-        if not math.isfinite(number):
-            raise ValueError("not a finite number: %r" % raw)
+    if name in _INT_FIELDS or name in _FLOAT_FIELDS:
+        number = int(raw) if name in _INT_FIELDS else float(raw)
+        if not _in_range(name, number):
+            raise ValueError("out of range: %r" % raw)
         return number
     if name in _LIST_FIELDS:
         return [p for p in (x.strip() for x in raw.split(",")) if p]
+    if name in _CLOCK_FIELDS:
+        from .schedule import parse_hhmm
+        parse_hhmm(raw)  # ValueError for 25:00: the setting below it stays
     return raw
 
 
@@ -177,8 +191,8 @@ def _coerce_file_value(name: str, value):
             return (False, None)
         try:
             number = float(value) if isinstance(value, str) else value
-            if not isinstance(number, (int, float)) or not math.isfinite(number):
-                return (False, None)  # JSON's Infinity/NaN, or "1e999"
+            if not isinstance(number, (int, float)) or not _in_range(name, number):
+                return (False, None)  # JSON's Infinity/NaN, "1e999", or 1e100
             return (True, int(number) if name in _INT_FIELDS else float(number))
         except (TypeError, ValueError, OverflowError):
             return (False, None)
@@ -226,7 +240,7 @@ def resolve(overrides: dict | None = None, *, config_path: Path = CONFIG_PATH) -
             except ValueError:
                 # Raised here, before the GUI has a window to report it in, this
                 # was a crash at launch with nothing on screen.
-                _warn("config: ignoring %s=%r (not a number); keeping the setting below it",
+                _warn("config: ignoring %s=%r (not a usable value); keeping the setting below it",
                       env_key, os.environ[env_key])
 
     if overrides:
@@ -291,19 +305,25 @@ def save_setting(name: str, value, *, config_path: Path = CONFIG_PATH) -> bool:
     if data is None:
         return False
     data[name] = value
-    tmp = config_path.with_name(config_path.name + ".tmp")
+    tmp = None
     try:
         config_path.parent.mkdir(parents=True, exist_ok=True)
-        with open(tmp, "w", encoding="utf-8") as f:
+        # A name of its own: two windows saving at once shared "config.json.tmp",
+        # and one could replace the config with the other's half-written file.
+        fd, name_ = tempfile.mkstemp(prefix=config_path.name + ".", suffix=".tmp",
+                                     dir=str(config_path.parent))
+        tmp = Path(name_)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
             json.dump(data, f, indent=2, sort_keys=True)
             f.write("\n")
         os.replace(tmp, config_path)  # atomic on POSIX and on Windows
         return True
     except (OSError, TypeError, ValueError):
-        try:
-            tmp.unlink()
-        except OSError:
-            pass
+        if tmp is not None:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
         return False
 
 

@@ -205,6 +205,26 @@ class TestResolveRefusesUnusableValues(unittest.TestCase):
         self.assertFalse(self._resolve({"keystroke": "false"}).keystroke)  # the default
         self.assertTrue(self._resolve({"keystroke": True}).keystroke)
 
+    def test_a_huge_but_finite_number_keeps_the_default(self):
+        # 1e100 passed the finiteness check and overflowed timedelta at the first plan.
+        for text in ('{"buffer": 1e100}', '{"every_hours": 1e300}'):
+            self.path.write_text(text, encoding="utf-8")
+            cfg = config.resolve(config_path=self.path)
+            self.assertEqual((cfg.buffer, cfg.every_hours), (Config().buffer, Config().every_hours))
+        self.assertEqual(self._resolve({"buffer": 3600}).buffer, 3600)
+
+    def test_a_huge_environment_number_keeps_the_setting_below_it(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_BUFFER": "9" * 30,
+                                          "CLAUDE_CONTINUE_EVERY_HOURS": "1e300"}):
+            cfg = config.resolve(config_path=self.path)
+        self.assertEqual((cfg.buffer, cfg.every_hours), (Config().buffer, Config().every_hours))
+
+    def test_an_impossible_environment_clock_time_is_dropped(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_AT": "25:00"}):
+            self.assertIsNone(config.resolve(config_path=self.path).at)
+        with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_AT": "06:30"}):
+            self.assertEqual(config.resolve(config_path=self.path).at, "06:30")
+
     def test_a_bad_environment_number_does_not_raise(self):
         with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_BUFFER": "ninety"}):
             cfg = config.resolve(config_path=self.path)
@@ -225,6 +245,23 @@ class TestSaveSetting(unittest.TestCase):
     def test_round_trips_through_resolve(self):
         self.assertTrue(config.save_setting("require_limit", False, config_path=self.path))
         self.assertFalse(config.resolve(config_path=self.path).require_limit)
+
+    def test_each_save_writes_through_a_file_of_its_own(self):
+        # A fixed "config.json.tmp" was shared by two windows saving at once.
+        seen = []
+        real = tempfile.mkstemp
+
+        def spy(*a, **kw):
+            fd, name = real(*a, **kw)
+            seen.append(name)
+            return fd, name
+
+        with mock.patch("claude_continue.config.tempfile.mkstemp", spy):
+            config.save_setting("require_limit", False, config_path=self.path)
+            config.save_setting("require_limit", True, config_path=self.path)
+        self.assertEqual(len(set(seen)), 2)
+        self.assertTrue(all(os.path.dirname(n) == str(self.path.parent) for n in seen))
+        self.assertEqual(os.listdir(self.path.parent), ["config.json"])
 
     def test_creates_a_missing_config_dir(self):
         self.assertFalse(self.path.parent.exists())
