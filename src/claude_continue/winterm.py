@@ -93,7 +93,8 @@ def build_script(text: str, window_title: str) -> str:
         "if (-not $w.AppActivate($want)) { [Console]::Error.WriteLine('window not found: ' + $want); exit 3 }; "
         "Start-Sleep -Milliseconds 250; "
         "$fg = [CC.Fg]::GetForegroundWindow(); "
-        "if ($fg -ne $hits[0] -or [CC.Fg]::Title($fg) -cne $seen) "
+        "if ($fg -ne $hits[0] -or [CC.Fg]::Title($fg) -cne $seen "
+        "-or -not [CC.Fg]::Match($seen, $want)) "
         "{ [Console]::Error.WriteLine('the target window is not in front; typed nothing'); exit 4 }; "
         "$w.SendKeys('%s')"
         % (_FG_HELPER, title, _ps_quote(keys))
@@ -644,8 +645,8 @@ def count_matching_windows(target: str, titles) -> int:
     """How many of ``titles`` the SendKeys script's ``Match`` takes for ``target``:
     equal, starting with or ending with it, ignoring case, nothing trimmed. The
     script types only when this is exactly one."""
-    if not target:
-        return 0
+    # As the script's Match: an empty target starts every title, so it matches them
+    # all (and the script then refuses to choose).
     want = _ordinal_upper(target)
     return sum(1 for title in titles if title and (
         _ordinal_upper(title).startswith(want) or _ordinal_upper(title).endswith(want)))
@@ -656,18 +657,6 @@ def _ordinal_upper(text: str) -> str:
     a character whose upper case is longer ("ß" -> "SS") stays as it is, so
     "Straße" does not match "STRASSE" here, nor in the SendKeys script."""
     return "".join(c.upper() if len(c.upper()) == 1 else c for c in text)
-
-
-def window_match(target: str, titles) -> bool:
-    """True if ``AppActivate(target)`` would plausibly find one of ``titles``.
-    AppActivate matches a title that equals ``target``, begins with it, or ends with
-    it (case-insensitive in practice); mirror that so the doctor's keystroke check is
-    a faithful probe, not a guess, and agrees with ``Match`` in the SendKeys script. ``startswith`` covers the equality case too."""
-    t = (target or "").strip().lower()
-    if not t:
-        return False
-    return any((title or "").strip().lower().startswith(t)
-               or (title or "").strip().lower().endswith(t) for title in titles)
 
 
 def list_window_titles(*, timeout: float = 30.0, run=None) -> list:

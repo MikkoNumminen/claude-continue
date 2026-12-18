@@ -425,7 +425,6 @@ class TestWindowTitles(unittest.TestCase):
         self.assertEqual(winterm.count_matching_windows("Windows Terminal", titles), 2)
         self.assertEqual(winterm.count_matching_windows("Chrome", titles), 1)
         self.assertEqual(winterm.count_matching_windows("Claude", ["Claude", " Claude "]), 1)
-        self.assertEqual(winterm.count_matching_windows("", titles), 0)
         # OrdinalIgnoreCase: per character, no "ß" -> "SS"
         self.assertEqual(winterm.count_matching_windows("STRASSE", ["Straße"]), 0)
         self.assertEqual(winterm.count_matching_windows("straße", ["STRAßE - x"]), 1)
@@ -446,24 +445,25 @@ class TestWindowTitles(unittest.TestCase):
         out = winterm.list_window_titles(run=lambda t: "Term A\nChrome\n")
         self.assertEqual(out, ["Term A", "Chrome"])
 
-    def test_match_is_prefix_and_case_insensitive(self):
-        self.assertTrue(winterm.window_match("windows terminal", ["Windows Terminal - claude"]))
-        self.assertTrue(winterm.window_match("WT", ["wt: a job"]))
-
-    def test_match_is_prefix_or_suffix_not_substring(self):
+    def test_match_is_prefix_or_suffix_and_case_insensitive(self):
         # AppActivate tries an exact title, then one that starts with the text, then
         # one that ends with it (WScript.Shell docs) — never a mid-string occurrence.
-        self.assertTrue(winterm.window_match("Terminal", ["Windows Terminal"]))
-        self.assertFalse(winterm.window_match("Term", ["Windows Terminal"]))
+        count = winterm.count_matching_windows
+        self.assertEqual(count("windows terminal", ["Windows Terminal - claude"]), 1)
+        self.assertEqual(count("WT", ["wt: a job"]), 1)
+        self.assertEqual(count("Terminal", ["Windows Terminal"]), 1)
+        self.assertEqual(count("Term", ["Windows Terminal"]), 0)
 
-    def test_match_empty_target_is_false(self):
-        self.assertFalse(winterm.window_match("", ["anything"]))
-        self.assertFalse(winterm.window_match("  ", ["anything"]))
+    def test_an_empty_target_matches_every_window(self):
+        # as C#'s StartsWith(""): the script then finds several and types nothing,
+        # so the doctor must say several, not none
+        self.assertEqual(winterm.count_matching_windows("", ["a", "b"]), 2)
 
     def test_match_real_wt_tab_title_fails(self):
         # the exact bug: Windows Terminal's window title is the active TAB's name,
         # never the literal "Windows Terminal", so the default target finds nothing.
-        self.assertFalse(winterm.window_match("Windows Terminal", ["⠂ Debug GUI app", "Chrome"]))
+        self.assertEqual(winterm.count_matching_windows(
+            "Windows Terminal", ["⠂ Debug GUI app", "Chrome"]), 0)
 
     def test_run_window_titles_nonzero_raises(self):
         fail = subprocess.CompletedProcess([], 1, "", "boom")
@@ -604,7 +604,7 @@ class TestSendKeysTypesOnlyIntoTheTarget(unittest.TestCase):
         steps = ["$hits = @([CC.Fg]::Find($want))", "if ($hits.Count -eq 0)",
                  "if ($hits.Count -gt 1)", "$w.AppActivate($want)",
                  "$fg = [CC.Fg]::GetForegroundWindow()",
-                 "if ($fg -ne $hits[0] -or [CC.Fg]::Title($fg) -cne $seen)",
+                 "if ($fg -ne $hits[0] -or [CC.Fg]::Title($fg) -cne $seen -or -not [CC.Fg]::Match($seen, $want))",
                  "$w.SendKeys("]
         at = [script.index(step) for step in steps]
         self.assertEqual(at, sorted(at))
@@ -623,8 +623,13 @@ class TestSendKeysTypesOnlyIntoTheTarget(unittest.TestCase):
         self.assertIn("$want = 'it''s mine'", script)
 
     def test_doctor_probe_matches_a_title_ending_with_the_target(self):
-        self.assertTrue(winterm.window_match("Windows Terminal", ["proj - Windows Terminal"]))
-        self.assertFalse(winterm.window_match("Windows Terminal", ["Notepad"]))
+        self.assertEqual(winterm.count_matching_windows(
+            "Windows Terminal", ["proj - Windows Terminal", "Notepad"]), 1)
+
+    def test_the_title_seen_must_still_match_the_target(self):
+        script = winterm.build_script("continue", "Claude")
+        self.assertLess(script.index("-not [CC.Fg]::Match($seen, $want)"),
+                        script.index("$w.SendKeys("))
 
 
 class TestRecycledPidIsNotTypedInto(unittest.TestCase):
