@@ -11,7 +11,7 @@ from datetime import datetime, timedelta, timezone
 import _support  # noqa: F401
 from _support import utc
 
-from claude_continue import gui, limits, osenv
+from claude_continue import gui, limits, osenv, schedule
 from claude_continue.action import ActionError
 from claude_continue.config import Config
 from claude_continue.gui import (
@@ -1376,8 +1376,13 @@ class TestFireView(unittest.TestCase):
         os.environ["TZ"] = "America/New_York"
         time.tzset()
         try:
+            # (a countdown is shown to an armed watch: a typed time with no window
+            # has none, test_no_countdown_to_a_typed_time_with_no_window_to_measure_it)
             now = datetime(2026, 3, 8, 1, 30).astimezone()
-            self.assertEqual(fire_view(None, 0, clock=(3, 30), now=now)[1], "in 1h 00m")
+            armed = schedule.next_clock(now, 3, 30)  # 03:30 is skipped: 04:30 EDT
+            left = fire_view(None, 0, watching=True, armed=armed, clock=(3, 30),
+                             now=now)[1]
+            self.assertEqual(left, "in 1h 00m")
         finally:
             if old_tz is None:
                 os.environ.pop("TZ", None)
@@ -2387,6 +2392,15 @@ class TestStartOnAUsedUpTime(unittest.TestCase):
         self.assertTrue(recommit_on_estimate(True, True, False, pending=False))
         self.assertFalse(recommit_on_estimate(False, True, False, pending=False))
         self.assertFalse(recommit_on_estimate(True, True, True, pending=False))
+
+
+class TestFieldStateIsAppliedWithFocus(unittest.TestCase):
+    def test_a_focused_field_locked_by_a_watch_is_opened_after_it(self):
+        # the state was set only to a field without the keyboard: one that kept
+        # focus through a watch stayed disabled after Stop
+        self.assertEqual(gui.entry_state_change("disabled", True), "normal")
+        self.assertEqual(gui.entry_state_change("normal", False), "disabled")
+        self.assertIsNone(gui.entry_state_change("normal", True))
 
 
 class TestNoStartDuringRemove(unittest.TestCase):

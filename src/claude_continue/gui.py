@@ -1296,6 +1296,14 @@ def reset_controls_state(*, watching: bool, offset: int, pending: bool = False,
     return (entry_enabled, btn_enabled)
 
 
+def entry_state_change(current: str, enabled: bool):
+    """The state to give the "Fire at" field, or None when it has it: applied
+    whether or not the field has the keyboard (Tk lets a disabled field keep
+    focus, so one clicked during a watch stayed locked after it). Pure."""
+    want = "normal" if enabled else "disabled"
+    return None if str(current) == want else want
+
+
 def stop_before_remove(controller, timeout: float = 30) -> str | None:
     """Stop the window's watch and let go of its log before Remove deletes the
     folder it is in. The reason Remove must not go on, or None: a watch still
@@ -2315,7 +2323,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # Locked only while a watch runs (settings apply at start) — see
         # reset_controls_state. The lock applies with the cursor in the field too,
         # because clicking a button doesn't reliably move focus off a ttk.Entry.
-        paint_field_controls(watching, focused)
+        paint_field_controls(watching)
         if not watching and not override["bad"]:
             # A time typed against the estimate, not yet in force, has come: Start
             # would refuse it ("That time has passed"), so say so now, not on the
@@ -2354,12 +2362,13 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             show_field_error(HINT_PAST_TIME)
         return fate
 
-    def paint_field_controls(watching, focused):
+    def paint_field_controls(watching):
         entry_enabled, btn_enabled = reset_controls_state(
             watching=watching, offset=override["offset"], pending=override["clock"] is not None,
             bad=override["bad"], estimate=poll["reset_at"] is not None)
-        if watching or not focused:
-            reset_entry.config(state="normal" if entry_enabled else "disabled")
+        change = entry_state_change(reset_entry.cget("state"), entry_enabled)
+        if change:
+            reset_entry.config(state=change)
         reset_estimate_btn.config(state="normal" if btn_enabled else "disabled")
         # Shown only when there is something to go back from.
         if btn_enabled and not reset_estimate_btn.winfo_manager():
@@ -2372,8 +2381,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     def show_field_error(error):
         hide_tip()  # it sits where the error goes
         # The way back appears with the error, not a tick later.
-        paint_field_controls(controller.is_watching() or controller.is_stopping(),
-                             str(root.tk.call("focus")) == str(reset_entry))
+        paint_field_controls(controller.is_watching() or controller.is_stopping())
         reset_hint.configure(text=error, foreground=_NOTE_WARN)
         time_left.configure(text="")
         render_action(False, False, "")
