@@ -29,14 +29,15 @@ class TestPidLock(unittest.TestCase):
         self.assertFalse(self.path.exists())
 
     def test_refuses_when_other_process_alive(self):
-        # the parent process is alive and (almost certainly) != us
-        self.path.write_text(str(os.getppid()))
+        # liveness injected: a real pid's fate (the parent's, 999999's) is the
+        # machine's business, and Windows maps 999999 onto 999996 anyway
+        self.path.write_text("4242")
         with self.assertRaises(AlreadyRunning):
-            PidLock(self.path).acquire()
+            PidLock(self.path, alive=lambda pid: pid == 4242, started=lambda pid: None).acquire()
 
     def test_reclaims_stale_pidfile(self):
-        self.path.write_text("999999")  # not a live pid
-        lock = PidLock(self.path)
+        self.path.write_text("4242")  # not a live pid
+        lock = PidLock(self.path, alive=lambda pid: False)
         lock.acquire()  # should not raise
         self.assertEqual(self.path.read_text().split()[0], str(os.getpid()))
 

@@ -1270,6 +1270,20 @@ class TestFormatResetField(unittest.TestCase):
         self.assertNotIn("due now", hint)
 
 
+class TestOffsetFromClockInTheLocalZone(unittest.TestCase):
+    """The tzset DST tests below are skipped on Windows; this one uses the machine's
+    own zone, so the Fire at arithmetic is covered across a clock change there too."""
+
+    def test_offset_is_real_elapsed_time_across_the_local_change(self):
+        from test_schedule import _local_dst_change
+        seam = _local_dst_change()
+        if seam is None:
+            self.skipTest("the local zone has no clock change")
+        raw = seam - timedelta(hours=2)
+        target = (seam + timedelta(hours=3)).astimezone()
+        self.assertEqual(offset_from_clock(raw, target.hour, target.minute), 5 * 3600)
+
+
 class TestOffsetFromClockDST(unittest.TestCase):
     @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset to pin the timezone")
     def test_offset_is_real_elapsed_across_spring_forward(self):
