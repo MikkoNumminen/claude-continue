@@ -665,7 +665,7 @@ def windows_dir_swap_script(install_dir: str, new_tree: str, relaunch: bool, *,
         # updating) would clear the backup the first had just made. mkdir is atomic;
         # the folder is removed at :ccend by the helper that made it. The owner note
         # inside lets a later Update click (assert_no_unresolved_backup) tell one a
-        # killed helper left from a stranger's.
+        # killed helper left from a stranger's folder.
         'mkdir "%s" >NUL 2>&1 || goto ccend' % lock,
         "set _cclock=1",
         'echo %s> "%s\\owner"' % (_SWAP_LOCK_OWNER, lock),
@@ -781,90 +781,25 @@ _OLD_TOLD_SUFFIX = ".told"  # the "kept the backup" warning was shown
 # <install>.swap: a folder a swap helper holds while it works (see the script).
 _SWAP_LOCK_SUFFIX = ".swap"
 _SWAP_LOCK_STALE_S = 3600
-_EMPTY_LOCK_STALE_S = 60
 _SWAP_LOCK_OWNER = "claude-continue update"
 
 
-def _ours_and_stale(lock: str) -> bool:
-    """Whether ``lock`` is a swap lock a killed helper left: a real folder over an
-    hour old holding nothing, or only our owner note. Raises OSError if unreadable."""
-    if _is_link(lock) or not os.path.isdir(lock):
-        return False
-    age = time.time() - os.path.getmtime(lock)
-    held = os.listdir(lock)
-    if held == []:
-        # A helper writes its note right after taking the lock and deletes it right
-        # before letting go, so one empty for a minute was left by a killed helper,
-        # whatever its time says (a failed removal can leave it looking new).
-        return age > _EMPTY_LOCK_STALE_S
-    if age < _SWAP_LOCK_STALE_S:
-        return False
-    owner = os.path.join(lock, "owner")
-    if held != ["owner"] or _is_link(owner):
-        return False
-    with open(owner, encoding="utf-8", errors="replace") as f:
-        return f.read().strip() == _SWAP_LOCK_OWNER
-
-
-def reclaim_stale_swap_lock(install: str) -> bool:
-    """True when no swap lock stands in the way of ``install``'s next update. A lock
-    over an hour old that holds nothing but our owner note, or nothing at all, was
-    left by a helper that was killed (a swap takes seconds): it is removed. A fresh
-    lock, a link, or a folder of that name with anything else in it is left alone,
-    and False, as is one where something of someone else's appeared while it was
-    being removed. Raises OSError when it is ours to remove but can't be removed.
-
-    It is first renamed to a name only this call knows (atomic), and checked and
-    removed there: nothing another process does to ``<install>.swap`` meanwhile, a
-    new helper taking it included, can be touched by the removal."""
-    lock = install + _SWAP_LOCK_SUFFIX
+def swap_lock_left_by_us(lock: str) -> bool:
+    """Whether ``lock`` looks like a swap helper's: a real folder holding nothing, or
+    only our owner note. Read-only; False when it can't be read."""
     try:
-        if not os.path.lexists(lock):
-            return True
-        if not _ours_and_stale(lock):
+        if _is_link(lock) or not os.path.isdir(lock):
             return False
+        held = os.listdir(lock)
+        if held == []:
+            return True
+        owner = os.path.join(lock, "owner")
+        if held != ["owner"] or _is_link(owner):
+            return False
+        with open(owner, encoding="utf-8", errors="replace") as f:
+            return f.read().strip() == _SWAP_LOCK_OWNER
     except OSError:
-        return False  # can't tell whose it is: leave it
-    claimed = "%s.reclaim-%d-%s" % (lock, os.getpid(), os.urandom(4).hex())
-    os.rename(lock, claimed)  # OSError: it is ours but can't be moved, say so
-    try:
-        ours = _ours_and_stale(claimed)
-    except OSError:
-        ours = False
-    if not ours:
-        # Not the one checked (taken again meanwhile): put it back untouched.
-        try:
-            os.rename(claimed, lock)
-        except OSError:
-            pass
         return False
-    stamp = os.path.getmtime(claimed)
-    owner = os.path.join(claimed, "owner")
-    try:
-        if os.path.lexists(owner):
-            os.remove(owner)
-        os.rmdir(claimed)
-    except OSError:
-        # Put it back as it was found, still stale, so the next click tries again
-        # (and if the time can't be set, it is empty now: stale after a minute).
-        back = claimed
-        try:
-            os.utime(claimed, (stamp, stamp))
-        except OSError:
-            pass
-        try:
-            os.rename(claimed, lock)
-            back = lock
-        except OSError:
-            pass  # stays under its claimed name, out of the next update's way
-        try:
-            theirs = os.listdir(back) not in ([], ["owner"])
-        except OSError:
-            theirs = False
-        if theirs:
-            return False  # something of someone else's appeared in it: not ours now
-        raise
-    return True
 
 
 def assert_no_unresolved_backup(install: str) -> None:
@@ -872,23 +807,24 @@ def assert_no_unresolved_backup(install: str) -> None:
     swap clears ``<install>.old`` to make room for the new backup, and one without
     a completion marker may be the only intact copy of the app."""
     lock = install + _SWAP_LOCK_SUFFIX
-    try:
-        reclaimed = reclaim_stale_swap_lock(install)
-    except OSError as e:
-        raise UpdateError("couldn't remove the lock a stopped update left at %s (%s); "
-                          "try again in a moment" % (lock, e)) from e
-    if not reclaimed:
-        # The helper would find it taken and quietly do nothing.
+    if os.path.lexists(lock):
+        # The helper would find it taken and quietly do nothing. Never removed here:
+        # every way of removing it that was tried could race a helper taking it, and
+        # two swaps at once can clear the backup. Saying so is safe.
         try:
-            fresh = time.time() - os.path.getmtime(lock) < _SWAP_LOCK_STALE_S
+            age = time.time() - os.path.getmtime(lock)
         except OSError:
-            fresh = False
-        if fresh:
+            age = 0.0
+        if not swap_lock_left_by_us(lock):
+            raise UpdateError("%s is in the way of the update, and it isn't one this "
+                              "app left. Look at what it holds and move it elsewhere, "
+                              "then try again" % lock)
+        if age < _SWAP_LOCK_STALE_S:
             raise UpdateError("another update of this app is in progress; try again "
-                              "in a minute")
-        raise UpdateError("%s is in the way of the update, and it isn't one this app "
-                          "left. Look at what it holds and move it elsewhere, then try "
-                          "again" % lock)
+                              "in a few minutes")
+        raise UpdateError("an update that didn't finish left %s. If no other "
+                          "claude-continue window is updating, delete that folder "
+                          "and try again" % lock)
     old = install + ".old"
     if os.path.isdir(old) and not os.path.isfile(old + _OLD_DONE_SUFFIX):
         raise UpdateError(
@@ -992,9 +928,8 @@ def cleanup_stale_update() -> str | None:
         for note in (done, told):
             if os.path.isfile(note) and not os.path.isdir(old):
                 os.remove(note)
-        # A lock a killed helper left is reclaimed only when Update is clicked
-        # (assert_no_unresolved_backup), not at every launch: the fewer moments
-        # something removes it, the fewer can race a helper taking it.
+        # A lock a killed helper left is never removed by the app: Update says
+        # whose it is and what to do (assert_no_unresolved_backup).
     except OSError:
         pass  # still locked, or vanished — next launch tries again
     # pending stamp: a surviving stamp whose target version is newer than the one

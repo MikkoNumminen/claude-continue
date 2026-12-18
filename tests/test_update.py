@@ -843,26 +843,37 @@ class TestUpdateMovesOnlyTheAppsOwnFolder(unittest.TestCase):
         os.utime(lock, (old, old))
         return lock
 
-    def test_a_stale_lock_of_ours_is_reclaimed(self):
+    def _refusal(self, install):
+        with self.assertRaises(update.UpdateError) as caught:
+            update.assert_no_unresolved_backup(install)
+        return str(caught.exception)
+
+    def test_a_lock_is_never_removed_only_explained(self):
+        # Every automatic removal tried could race a helper taking the lock, and two
+        # swaps at once can clear the backup: Update says whose it is instead.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        cases = (("ours-old", update._SWAP_LOCK_OWNER, 7200, "didn't finish"),
+                 ("empty-old", None, 7200, "didn't finish"),
+                 ("ours-new", update._SWAP_LOCK_OWNER, 10, "in progress"),
+                 ("empty-new", None, 10, "in progress"),
+                 ("theirs", "someone's notes", 7200, "isn't one this app left"))
+        for name, owner, age, says in cases:
+            install = os.path.join(d, name)
+            lock = self._lock_with(install, owner, age)
+            self.assertIn(says, self._refusal(install), name)
+            self.assertTrue(os.path.isdir(lock), name)
+            self.assertEqual(os.path.exists(os.path.join(lock, "owner")), owner is not None, name)
+
+    def test_a_file_in_the_way_is_not_ours(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
         install = os.path.join(d, "app")
-        lock = self._lock_with(install, update._SWAP_LOCK_OWNER, 2 * update._SWAP_LOCK_STALE_S)
-        self.assertTrue(update.reclaim_stale_swap_lock(install))
-        self.assertFalse(os.path.exists(lock))
+        with open(install + update._SWAP_LOCK_SUFFIX, "w") as f:
+            f.write("x")
+        self.assertIn("isn't one this app left", self._refusal(install))
 
-    def test_a_strangers_folder_and_a_fresh_lock_are_left_alone(self):
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d, True)
-        for name, owner, age in (("b", "notes", 7200), ("c", update._SWAP_LOCK_OWNER, 10)):
-            install = os.path.join(d, name)
-            lock = self._lock_with(install, owner, age)
-            self.assertFalse(update.reclaim_stale_swap_lock(install), name)
-            self.assertTrue(os.path.isdir(lock), name)
-
-    def test_a_launch_leaves_a_stale_lock_to_the_next_update_click(self):
-        # The fewer moments something removes the lock, the fewer can race a helper
-        # taking it: only Update reclaims it.
+    def test_a_launch_leaves_a_stale_lock_alone(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
         install = os.path.join(d, "app")
@@ -875,95 +886,7 @@ class TestUpdateMovesOnlyTheAppsOwnFolder(unittest.TestCase):
              mock.patch("claude_continue.update.sys.executable", exe), \
              mock.patch("claude_continue.update.osenv.detect", return_value="windows"):
             update.cleanup_stale_update()
-        self.assertTrue(os.path.isdir(lock))
-
-    def test_a_lock_of_ours_that_cant_be_removed_is_said_so(self):
-        # not "isn't one this app left": it is, and it is held (an antivirus scan)
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d, True)
-        install = os.path.join(d, "app")
-        self._lock_with(install, update._SWAP_LOCK_OWNER, 7200)
-        with mock.patch("claude_continue.update.os.remove", side_effect=PermissionError("held")):
-            with self.assertRaises(update.UpdateError) as caught:
-                update.assert_no_unresolved_backup(install)
-        self.assertIn("couldn't remove the lock a stopped update left", str(caught.exception))
-
-    def test_a_lock_taken_again_after_the_check_is_put_back_untouched(self):
-        # Between the check and the removal another update reclaims it and its
-        # helper takes the lock: the removal must not touch the new one.
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d, True)
-        install = os.path.join(d, "app")
-        lock = self._lock_with(install, update._SWAP_LOCK_OWNER, 7200)
-        real = update._ours_and_stale
-        calls = {"n": 0}
-
-        def check_then_replace(path):
-            calls["n"] += 1
-            ok = real(path)
-            if calls["n"] == 1:
-                # the other reclaim, and a new helper taking the lock
-                os.remove(os.path.join(lock, "owner"))
-                os.rmdir(lock)
-                os.mkdir(lock)
-                with open(os.path.join(lock, "owner"), "w") as f:
-                    f.write(update._SWAP_LOCK_OWNER + "\n")
-            return ok
-
-        with mock.patch("claude_continue.update._ours_and_stale", check_then_replace):
-            self.assertFalse(update.reclaim_stale_swap_lock(install))
         self.assertTrue(os.path.isfile(os.path.join(lock, "owner")))
-        self.assertGreater(os.path.getmtime(lock), time.time() - 600)  # still fresh
-        self.assertEqual([n for n in os.listdir(d) if ".reclaim-" in n], [])
-
-    def test_an_empty_lock_is_stale_after_a_minute(self):
-        # its time may say new after a failed removal; a helper never leaves its
-        # lock empty for longer than it takes to write the note
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d, True)
-        install = os.path.join(d, "app")
-        self._lock_with(install, None, 120)
-        self.assertTrue(update.reclaim_stale_swap_lock(install))
-        install2 = os.path.join(d, "app2")
-        lock2 = self._lock_with(install2, None, 5)
-        self.assertFalse(update.reclaim_stale_swap_lock(install2))
-        self.assertTrue(os.path.isdir(lock2))
-
-    def test_a_file_appearing_during_removal_is_not_ours(self):
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d, True)
-        install = os.path.join(d, "app")
-        self._lock_with(install, None, 7200)
-        real_rmdir = os.rmdir
-
-        def write_then_fail(path):
-            with open(os.path.join(path, "theirs.txt"), "w") as f:
-                f.write("x")
-            return real_rmdir(path)
-
-        with mock.patch("claude_continue.update.os.rmdir", write_then_fail):
-            self.assertFalse(update.reclaim_stale_swap_lock(install))
-        lock = install + update._SWAP_LOCK_SUFFIX
-        self.assertTrue(os.path.isfile(os.path.join(lock, "theirs.txt")))
-
-    def test_an_empty_stale_lock_is_reclaimed(self):
-        # a helper killed between mkdir and writing its note: rmdir loses nothing
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d, True)
-        install = os.path.join(d, "app")
-        lock = self._lock_with(install, None, 7200)
-        self.assertTrue(update.reclaim_stale_swap_lock(install))
-        self.assertFalse(os.path.exists(lock))
-
-    def test_apply_refuses_when_a_folder_is_in_the_way_of_the_lock(self):
-        # The helper would find the lock taken and quietly do nothing.
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d, True)
-        install = os.path.join(d, "app")
-        self._lock_with(install, "someone's notes", 7200)
-        with self.assertRaises(update.UpdateError) as caught:
-            update.assert_no_unresolved_backup(install)
-        self.assertIn("in the way", str(caught.exception))
 
     def test_apply_refuses_while_an_earlier_backup_is_kept(self):
         # The swap clears <install>.old to make room; one with no completion marker
