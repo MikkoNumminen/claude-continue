@@ -59,6 +59,7 @@ from claude_continue.gui import (
     focus_after_swap,
     estimate_moved_under,
     field_follows,
+    field_edited,
     due_in_force,
     refusal_on_tick,
     settle_clock as _settle_clock,
@@ -2262,6 +2263,12 @@ class TestStartAndStopSafety(unittest.TestCase):
         self.assertFalse(field_follows(True, "17:05", "17:00"))   # edited
         self.assertTrue(field_follows(False, "17:05", "17:00"))
         self.assertFalse(field_follows(True, "17:00", None))      # never painted
+
+    def test_a_field_with_an_error_is_read_as_typed(self):
+        # nothing is painted over an error, so the guard would refuse every press
+        self.assertTrue(field_edited(False, "17:3", "17:00", bad=True))
+        self.assertFalse(field_edited(False, "17:00", "17:00", bad=False))
+        self.assertTrue(field_edited(True, "17:05", "17:00", bad=False))
 
     def test_the_time_shown_read_back_keeps_its_offset(self):
         # Re-reading the field's own text moved it to the HH:MM nearest the

@@ -931,6 +931,14 @@ def field_follows(focused: bool, text: str, painted_text) -> bool:
     return not focused or text == painted_text
 
 
+def field_edited(focused: bool, text: str, painted_text, *, bad: bool) -> bool:
+    """Whether Start reads the field as typed rather than as painted: it is being
+    edited, or shows an error (its text is the user's, and the error path says
+    why it can't start; a "time changed" dialog there repeated on every press,
+    since nothing is painted over an error). Pure."""
+    return bad or not field_follows(focused, text, painted_text)
+
+
 def estimate_moved_under(edited: bool, painted, current) -> bool:
     """Whether the estimate a Start would use is not the one the field (and the
     main button's time) was last painted from: it changed in the second before the
@@ -2320,8 +2328,9 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         if not can_start_watch(upd["phase"]):
             return  # DECISION U3: the app restarts when this update lands
         def moved_under(raw):
-            edited = not field_follows(str(root.tk.call("focus")) == str(reset_entry),
-                                       reset_entry.get(), override.get("painted_text"))
+            edited = field_edited(str(root.tk.call("focus")) == str(reset_entry),
+                                  reset_entry.get(), override.get("painted_text"),
+                                  bad=override["bad"])
             if not estimate_moved_under(edited, override.get("painted_raw", raw), raw):
                 return False
             render_reset_field()
