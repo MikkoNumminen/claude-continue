@@ -1,6 +1,7 @@
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import tempfile
 import unittest
@@ -166,6 +167,14 @@ class TestInstall(unittest.TestCase):
             self.assertIn(token, argv)
         self.assertIn("--buffer", self._read())
         self.assertEqual(self._files(), ["run.cmd"])  # nothing staged left
+
+    @unittest.skipUnless(os.name == "posix", "file modes are POSIX")
+    def test_on_wsl_the_wrapper_put_in_place_runs(self):
+        with mock.patch("claude_continue.osenv.is_wsl", return_value=True), \
+             mock.patch("claude_continue.tasksched._run", return_value=_cp(0)):
+            tasksched.install(["cc"], [], None)
+        self.assertEqual(stat.S_IMODE(os.stat(self.path).st_mode), 0o755)
+        self.assertEqual(self._files(), ["run.cmd"])
 
     def test_a_failed_install_leaves_no_wrapper(self):
         # a wrapper left marks a task that may be there: every uninstall refused
