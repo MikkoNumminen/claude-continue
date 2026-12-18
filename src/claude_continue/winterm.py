@@ -36,7 +36,9 @@ def _ps_quote(s: str) -> str:
 
 # Compiled by Add-Type in build_script and in the doctor's window lister: lists the
 # visible top-level windows, finds those whose title AppActivate would take for the
-# target (equal, starts with, ends with), and reads the foreground window. One line of C#, inside a PowerShell single-quoted string.
+# target (equal, starts with, ends with) together with the titles they had at that
+# moment (Seen), and reads the foreground window. One line of C#, inside a PowerShell
+# single-quoted string.
 _FG_HELPER = (
     "public delegate bool P(IntPtr h, IntPtr l); "
     "[DllImport(\"user32.dll\")] static extern bool EnumWindows(P f, IntPtr l); "
@@ -54,10 +56,13 @@ _FG_HELPER = (
     "var r = new System.Collections.Generic.List<string>(); "
     "EnumWindows((h, l) => { if (IsWindowVisible(h)) { var t = Title(h); "
     "if (t.Length > 0) r.Add(t); } return true; }, IntPtr.Zero); return r.ToArray(); } "
+    "public static string[] Seen = new string[0]; "
     "public static IntPtr[] Find(string w) { "
     "var r = new System.Collections.Generic.List<IntPtr>(); "
-    "EnumWindows((h, l) => { if (IsWindowVisible(h) && Match(Title(h), w)) r.Add(h); "
-    "return true; }, IntPtr.Zero); return r.ToArray(); }"
+    "var s = new System.Collections.Generic.List<string>(); "
+    "EnumWindows((h, l) => { if (IsWindowVisible(h)) { var t = Title(h); "
+    "if (Match(t, w)) { r.Add(h); s.Add(t); } } return true; }, IntPtr.Zero); "
+    "Seen = s.ToArray(); return r.ToArray(); }"
 )
 
 
@@ -83,7 +88,7 @@ def build_script(text: str, window_title: str) -> str:
         "if ($hits.Count -eq 0) { [Console]::Error.WriteLine('window not found: ' + $want); exit 3 }; "
         "if ($hits.Count -gt 1) { [Console]::Error.WriteLine([string]$hits.Count + "
         "' windows match ' + $want + '; typed nothing'); exit 3 }; "
-        "$seen = [CC.Fg]::Title($hits[0]); "
+        "$seen = [CC.Fg]::Seen[0]; "
         "$w = New-Object -ComObject WScript.Shell; "
         "if (-not $w.AppActivate($want)) { [Console]::Error.WriteLine('window not found: ' + $want); exit 3 }; "
         "Start-Sleep -Milliseconds 250; "
@@ -641,9 +646,16 @@ def count_matching_windows(target: str, titles) -> int:
     script types only when this is exactly one."""
     if not target:
         return 0
-    want = target.casefold()
+    want = _ordinal_upper(target)
     return sum(1 for title in titles if title and (
-        title.casefold().startswith(want) or title.casefold().endswith(want)))
+        _ordinal_upper(title).startswith(want) or _ordinal_upper(title).endswith(want)))
+
+
+def _ordinal_upper(text: str) -> str:
+    """Upper-case one character at a time, as .NET's OrdinalIgnoreCase compares:
+    a character whose upper case is longer ("ß" -> "SS") stays as it is, so
+    "Straße" does not match "STRASSE" here, nor in the SendKeys script."""
+    return "".join(c.upper() if len(c.upper()) == 1 else c for c in text)
 
 
 def window_match(target: str, titles) -> bool:

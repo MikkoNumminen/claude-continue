@@ -426,14 +426,20 @@ class TestWindowTitles(unittest.TestCase):
         self.assertEqual(winterm.count_matching_windows("Chrome", titles), 1)
         self.assertEqual(winterm.count_matching_windows("Claude", ["Claude", " Claude "]), 1)
         self.assertEqual(winterm.count_matching_windows("", titles), 0)
+        # OrdinalIgnoreCase: per character, no "ß" -> "SS"
+        self.assertEqual(winterm.count_matching_windows("STRASSE", ["Straße"]), 0)
+        self.assertEqual(winterm.count_matching_windows("straße", ["STRAßE - x"]), 1)
 
     def test_the_title_seen_at_the_search_must_still_be_there(self):
         # Two tabs of one window share its handle, and "Claude - Windows Terminal"
         # and "PowerShell - Windows Terminal" both end with the target: only the
         # exact title noted when the one window was found lets the keys through.
         script = winterm.build_script("continue", "Windows Terminal")
-        self.assertLess(script.index("$seen = [CC.Fg]::Title($hits[0])"),
+        # the title read in the SAME pass that matched the window, not a second
+        # read after it, when the tab may already have changed
+        self.assertLess(script.index("$seen = [CC.Fg]::Seen[0]"),
                         script.index("$w.AppActivate($want)"))
+        self.assertIn("if (Match(t, w)) { r.Add(h); s.Add(t); }", winterm._FG_HELPER)
         self.assertIn("[CC.Fg]::Title($fg) -cne $seen", script)
 
     def test_list_with_injected_runner(self):
