@@ -4,6 +4,51 @@ All notable changes to `claude-continue`. Format follows
 [Keep a Changelog](https://keepachangelog.com/); this project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+A whole-tool audit (`docs/audits/audit-2026-12-18.md`). Items marked *(decision)* are
+built as separate commits the owner may leave out.
+
+### Fixed
+- **The test suite no longer touches the machine it runs on.** Six tests deleted the
+  installed app's Start Menu shortcut and App Paths key on a Windows developer machine,
+  and others wrote into the shared temp folder, reaped real update leftovers and read
+  real transcripts. Tests now run against throwaway folders, and a real registry write
+  or console injection fails the test.
+- **A failed update no longer loses the previous version.** The next launch deleted
+  `<install>.old` whenever an exe was present, though a swap that failed partway leaves
+  an incomplete exe there. The backup is now dropped only after the swap marked the
+  install complete; otherwise the app says where it is kept.
+- **The watch lock can't be stolen or stuck.** Two watches could both start in a
+  create/write race, and a killed watch's reused pid blocked Start until the pidfile was
+  deleted by hand. An elevated agent's lock read as free.
+- **The log no longer records the exec command's arguments**, which can hold a prompt
+  or a token.
+- **Helper scripts get private temp folders**, so two instances can't overwrite each
+  other's update or removal script mid-run.
+- **The download's final host is checked after redirects**, as SECURITY.md promises.
+- **The countdown while watching shows the time the loop is armed for**, including the
+  buffer and any re-arm, not the estimate plus the offset.
+- **`--at` fires on the right hour on the day the clocks change.**
+- **A bad config value is ignored with a warning** instead of stopping the watch, and a
+  bad `CLAUDE_CONTINUE_*` number no longer crashes the GUI at launch.
+- **An Update click during a background check says it is checking.**
+- *(decision)* **Resume mode reads the transcripts when ccusage sees no window**, so a
+  watch started after the floored estimate expired still resumes parked sessions.
+- *(decision)* **The Claude desktop app is no longer listed as a session** (the
+  "claude · system32" row).
+- *(decision)* **SendKeys types only if the target window is still in front.**
+- *(decision)* **No `continue` into a pid that now belongs to another process.**
+- *(decision)* **Remove and Update leave an app folder alone if it holds other files.**
+- *(decision)* **A config file that doesn't parse is no longer replaced** by the
+  checkbox's one key.
+- *(decision)* **Only the frozen app removes its own Start Menu shortcut.**
+
+### Documentation
+- README, AGENTS, CONTRIBUTING, ARCHITECTURE, llms.txt and TODO brought back in line with
+  the code (per-platform defaults, verification, the GUI's two buttons and checkbox,
+  module list, test sandbox).
+
 ## [0.15.2] — 2026-12-17
 
 ### Fixed
@@ -20,6 +65,11 @@ All notable changes to `claude-continue`. Format follows
   controls. Long error messages are shortened in the window. An error, or the outcome of
   a click, that doesn't fully fit there opens in a dialog instead, and an unexpected
   watch error is also written to `gui.log`.
+
+  Also in this release: clicking Update while a background check is running now gets
+  that check's answer; a failed update's message stays until you act on it instead of
+  being wiped by the next background check; and the window fits itself again after it
+  moves off a screen too small to show everything.
 
 ## [0.15.1] — 2026-08-20
 
