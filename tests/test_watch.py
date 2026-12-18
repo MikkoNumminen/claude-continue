@@ -1292,9 +1292,9 @@ class TestATypedTimeWithSessionsParked(unittest.TestCase):
         # no window and a parked session was continued at once, before the time the
         # main button promised.
         fc = FakeClock(utc(2026, 6, 14, 17, 5))
-        fired = []
+        fired, logger = [], mock.Mock()
         with mock.patch("claude_continue.osenv.detect", return_value="windows"):
-            watch.run(cfg(keystroke_all=True, require_limit=True), clock=fc.now,
+            watch.run(cfg(keystroke_all=True, require_limit=True), logger=logger, clock=fc.now,
                       sleep=fc.sleep, get_block=lambda t: None,
                       perform=lambda c, dry_run=False: fired.append(fc.now()) or ["s"],
                       snapshot=lambda: action_mod.Snapshot(known=True, ready=0 if fired else 1),
@@ -1302,6 +1302,10 @@ class TestATypedTimeWithSessionsParked(unittest.TestCase):
                       not_before=utc(2026, 6, 14, 18))
         self.assertTrue(fired)
         self.assertGreaterEqual(fired[0], utc(2026, 6, 14, 18))
+        # raised to the time shown, not a typed one: not marked as the user's
+        armed = [c.kwargs["extra"] for c in logger.info.call_args_list
+                 if "cc_fire_at" in (c.kwargs.get("extra") or {})]
+        self.assertEqual(armed[0], {"cc_fire_at": utc(2026, 6, 14, 18), "cc_typed_fire": False})
 
     def test_the_session_floor_is_the_typed_time_else_the_time_shown(self):
         typed, shown = utc(2026, 6, 14, 8), utc(2026, 6, 14, 9)
