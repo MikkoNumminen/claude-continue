@@ -45,16 +45,20 @@ def fixed_target(
         # does): local_now carries a FIXED offset, so a replace() on it kept the
         # pre-seam offset and fired an hour off on the day the clocks change.
         # On the night the clocks go back the hour repeats, and the wall-clock time
-        # names two instants: take the first one still ahead (fold 0 is the earlier).
-        # Compared as instants, so in the second pass through the hour a time that
-        # the naive clock calls "later" but whose first occurrence is gone isn't
-        # answered with a moment that has already passed.
+        # names two instants. Compared as instants, so in the second pass through the
+        # hour a time the naive clock calls "later", whose first occurrence is gone,
+        # isn't answered with a moment that has already passed. The second instant is
+        # taken only once the clocks HAVE gone back (``now`` is on its offset): during
+        # the first pass, just after firing at the first one, it would be the same
+        # day's time a second time.
         day = local_now.replace(tzinfo=None, hour=hh, minute=mm, second=0, microsecond=0)
         while True:
-            for fold in (0, 1):
-                target = day.replace(fold=fold).astimezone()
-                if target > local_now:
-                    return target
+            first = day.replace(fold=0).astimezone()
+            if first > local_now:
+                return first
+            second = day.replace(fold=1).astimezone()
+            if second > local_now and second.utcoffset() == local_now.utcoffset():
+                return second
             day += timedelta(days=1)
 
     if every_hours is not None:

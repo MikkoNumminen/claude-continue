@@ -166,6 +166,18 @@ class TestFixedAtAcrossTheLocalClockChange(unittest.TestCase):
         at = want.astimezone().strftime("%H:%M")
         self.assertEqual(schedule.fixed_target(now, at=at), want)
 
+    def test_a_daily_time_fires_once_on_the_night_the_clocks_go_back(self):
+        # Just after firing at the first pass's time, the next plan must be tomorrow,
+        # not the same wall-clock time an hour later.
+        seam = _local_dst_change(back=True)
+        if seam is None:
+            self.skipTest("the local zone has no clock change")
+        first = seam - timedelta(minutes=30)
+        at = first.astimezone().strftime("%H:%M")
+        nxt = schedule.fixed_target(first + timedelta(seconds=1), at=at)
+        self.assertGreater(nxt, seam + timedelta(hours=12))
+        self.assertEqual(nxt.astimezone().strftime("%H:%M"), at)
+
     def test_the_first_pass_through_the_repeated_hour_comes_first(self):
         seam = _local_dst_change(back=True)
         if seam is None:
