@@ -2407,12 +2407,21 @@ class TestNoStartDuringRemove(unittest.TestCase):
         self.assertEqual(gui.stopped_note(error=True, removing=False), "error")
         self.assertEqual(gui.stopped_note(error=False, removing=False), "")
 
+    def test_painting_idle_says_remove_over_an_error_and_leaves_it_otherwise(self):
+        # an early return on any error left it over Remove's line until a refresh
+        self.assertEqual(gui.idle_line("removing", error=True), "removing")
+        self.assertIsNone(gui.idle_line("idle", error=True))
+        self.assertIsNone(gui.idle_line("updating", error=True))
+        self.assertEqual(gui.idle_line("idle", error=False), "idle")
+
     def test_an_error_is_told_once_and_only_when_it_is_the_line_shown(self):
         # it was marked told while "Removing" stood in its place: a cut error
         # was then never shown in a dialog
         self.assertFalse(gui.tell_error_now("removing", None, "watch stopped: x"))
         self.assertTrue(gui.tell_error_now("error", None, "watch stopped: x"))
         self.assertFalse(gui.tell_error_now("error", "watch stopped: x", "watch stopped: x"))
+        self.assertTrue(gui.tell_error_now("error", "watch stopped: old", "watch stopped: new"))
+        self.assertFalse(gui.tell_error_now("removing", "watch stopped: x", "watch stopped: x"))
 
     def test_start_is_off_while_remove_runs(self):
         # Start was refused silently while the buttons looked ready

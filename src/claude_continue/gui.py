@@ -1446,6 +1446,15 @@ def idle_note_kind(update_phase: str, remove_phase: str) -> str:
     return "idle"
 
 
+def idle_line(kind: str, *, error: bool):
+    """What paint_idle_note paints for idle_note_kind's ``kind``: None to leave a
+    watch's error as it is (refresh paints it), else the kind. Remove running says
+    so over an error; an update's line or the idle note doesn't. Pure."""
+    if error and kind != "removing":
+        return None
+    return kind
+
+
 def stopped_note(*, error: bool, removing: bool) -> str:
     """The line under the buttons when a watch has failed or is stopping: "removing"
     while Remove runs (over the error, and while the watch it stopped winds down),
@@ -2169,13 +2178,15 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     action_place = {"swapped": float("-inf"), "due": False}
 
     def paint_idle_note():
-        # The line under the main button while idle (a watch's error, when there is
-        # one, is painted by refresh and kept).
-        kind = idle_note_kind(upd["phase"], rem["phase"])
+        # The line under the main button while idle. A watch's error, when there is
+        # one, is painted by refresh and kept, except that Remove running says so
+        # over it (idle_line).
         if controller.is_watching() or controller.is_stopping():
             return  # (painted by refresh)
-        if controller.error and kind != "removing":
-            return  # the error stays (refresh paints it); Remove running says so over it
+        kind = idle_line(idle_note_kind(upd["phase"], rem["phase"]),
+                         error=bool(controller.error))
+        if kind is None:
+            return
         if kind == "removing":
             note.configure(text=NOTE_REMOVING, foreground=_NOTE_WARN)
         elif kind == "updating":
