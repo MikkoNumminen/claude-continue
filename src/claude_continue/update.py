@@ -664,7 +664,8 @@ def windows_dir_swap_script(install_dir: str, new_tree: str, relaunch: bool, *,
         # One swap of this install at a time: a second helper (two app windows both
         # updating) would clear the backup the first had just made. mkdir is atomic;
         # the folder is removed at :ccend by the helper that made it. The owner note
-        # inside lets a later launch tell one a killed helper left from a stranger's.
+        # inside lets a later Update click (assert_no_unresolved_backup) tell one a
+        # killed helper left from a stranger's.
         'mkdir "%s" >NUL 2>&1 || goto ccend' % lock,
         "set _cclock=1",
         'echo %s> "%s\\owner"' % (_SWAP_LOCK_OWNER, lock),
@@ -809,9 +810,19 @@ def reclaim_stale_swap_lock(install: str) -> bool:
                     return False
     except OSError:
         return False  # can't tell whose it is: leave it
+    stamp = os.path.getmtime(lock)
     if held:
         os.remove(owner)  # the note read above, and only that
-    os.rmdir(lock)  # refuses, and keeps it, if anything appeared in it since
+    try:
+        os.rmdir(lock)  # refuses, and keeps it, if anything appeared in it since
+    except OSError:
+        # Deleting the note made the folder look fresh: keep it stale, or the next
+        # click would say an update is in progress for the next hour.
+        try:
+            os.utime(lock, (stamp, stamp))
+        except OSError:
+            pass
+        raise
     return True
 
 

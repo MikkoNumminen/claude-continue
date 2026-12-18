@@ -909,6 +909,19 @@ class TestUpdateMovesOnlyTheAppsOwnFolder(unittest.TestCase):
         with open(os.path.join(lock, "owner")) as f:
             self.assertEqual(f.read(), "theirs\n")
 
+    def test_a_failed_removal_still_leaves_the_lock_stale(self):
+        # rmdir refused (Explorer holding the folder): the next click must not say
+        # an update is in progress for the next hour.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "app")
+        self._lock_with(install, update._SWAP_LOCK_OWNER, 7200)
+        with mock.patch("claude_continue.update.os.rmdir", side_effect=PermissionError("held")):
+            with self.assertRaises(update.UpdateError):
+                update.assert_no_unresolved_backup(install)
+        update.assert_no_unresolved_backup(install)  # reclaimed now, no refusal
+        self.assertFalse(os.path.exists(install + update._SWAP_LOCK_SUFFIX))
+
     def test_an_empty_stale_lock_is_reclaimed(self):
         # a helper killed between mkdir and writing its note: rmdir loses nothing
         d = tempfile.mkdtemp()
