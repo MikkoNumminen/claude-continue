@@ -243,9 +243,19 @@ class TestSaveSetting(unittest.TestCase):
         with self.assertRaises(KeyError):
             config.save_setting("not_a_real_field", 1, config_path=self.path)
 
-    def test_a_corrupt_existing_file_is_replaced_not_appended_to(self):
+    def test_a_file_that_does_not_parse_is_left_alone(self):
+        # Merging into the {} that _load_file answers for a broken file replaced a
+        # hand-edited config holding one typo with this single key — exec_cmd,
+        # skip_dirs and the rest gone for good. The GUI says the setting wasn't saved.
         self.path.parent.mkdir(parents=True)
-        self.path.write_text("{ this is not json", encoding="utf-8")
+        broken = '{"exec_cmd": "claude -p go", "skip_dirs": ["HRManager"],}'
+        self.path.write_text(broken, encoding="utf-8")
+        self.assertFalse(config.save_setting("require_limit", False, config_path=self.path))
+        self.assertEqual(self.path.read_text(encoding="utf-8"), broken)
+
+    def test_an_empty_file_is_written_over(self):
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text("  \n", encoding="utf-8")
         self.assertTrue(config.save_setting("require_limit", False, config_path=self.path))
         self.assertFalse(config.resolve(config_path=self.path).require_limit)
 

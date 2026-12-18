@@ -243,6 +243,16 @@ def resolve(overrides: dict | None = None, *, config_path: Path = CONFIG_PATH) -
     return cfg
 
 
+def _has_content(path: Path) -> bool:
+    """Whether the file holds anything besides whitespace and an empty object, so
+    an empty or ``{}`` file may still be written over."""
+    try:
+        text = path.read_text(encoding="utf-8-sig", errors="replace")
+    except OSError:
+        return True  # can't read it: don't risk writing over it either
+    return text.strip() not in ("", "{}")
+
+
 def save_setting(name: str, value, *, config_path: Path = CONFIG_PATH) -> bool:
     """Persist one setting into the JSON config file. Returns True on success.
 
@@ -259,6 +269,11 @@ def save_setting(name: str, value, *, config_path: Path = CONFIG_PATH) -> bool:
     """
     if name not in {f.name for f in fields(Config)}:
         raise KeyError("unknown setting %r" % name)
+    # _load_file answers {} for a file it can't parse, which is right for reading
+    # settings and wrong here: merging into {} would replace a hand-edited file that
+    # has one typo with this single key, losing everything else in it for good.
+    if config_path.exists() and not _load_file(config_path) and _has_content(config_path):
+        return False
     data = _load_file(config_path)
     data[name] = value
     tmp = config_path.with_name(config_path.name + ".tmp")
