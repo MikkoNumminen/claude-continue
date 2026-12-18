@@ -404,6 +404,10 @@ def cmd_uninstall(args) -> int:
         elif summary.get("kept"):  # DECISION U28
             print("kept the app (%s): run this again once the failure above is fixed."
                   % summary["bundle"])
+        elif summary["frozen"] and summary.get("agent_failed"):  # DECISION U28
+            # not "remove it manually": an agent that may still be there runs it
+            where = " (%s)" % summary["bundle"] if summary["bundle"] else ""
+            print("couldn't delete the app bundle%s." % where)
         elif summary["frozen"]:
             where = " (%s)" % summary["bundle"] if summary["bundle"] else ""
             print("couldn't delete the app bundle%s — please remove it manually." % where)
