@@ -245,7 +245,7 @@ def _cut_off_note(wrapper, staged, aside, moving, placing, asked, rc) -> str:
             # putting back moves the old one over the new: whether the name aside
             # is still there tells which one is at wrapper
             return ("the previous wrapper is at %s, or at %s if that is gone; the new "
-                    "one at %s, or at %s while %s is there"
+                    "one, if it is still anywhere, at %s, or at %s while %s is there"
                     % (aside, wrapper, staged, wrapper, aside))
         return "the new wrapper is at %s or %s%s" % (staged, wrapper, _task_note(asked, rc))
     if moving:  # the new one never left its staged name, so what is at wrapper is old
@@ -277,9 +277,10 @@ def _undo(wrapper, staged, aside, reserved, moving, placing, *, asked, rc) -> st
     else:
         moved = _gone(wrapper)
     if moved is None:
+        # placing never began (else moved is True): the new one is at its staged name
         return ("what the failed install left couldn't be read; nothing more was "
-                "changed: the previous wrapper is at %s or %s, the new one at %s or %s"
-                % (aside, wrapper, staged, wrapper))
+                "changed: the previous wrapper is at %s or %s, the new one at %s"
+                % (wrapper, aside, staged))
     if placed is None:
         # the old one surely moved (placing began after its move): put it back,
         # whatever the new one did; the new one is left where it may be
@@ -327,9 +328,7 @@ def _undo(wrapper, staged, aside, reserved, moving, placing, *, asked, rc) -> st
                     "delete it" % wrapper)
         if dropped == "kept" and asked:
             _unlink_quietly(staged)
-            return ("the new wrapper is kept at %s: a %s task may have been made, and "
-                    "would run it at logon; run uninstall to remove it"
-                    % (wrapper, TASK_NAME))
+            return "the new wrapper is kept at %s%s" % (wrapper, _task_note(asked, rc))
     _unlink_quietly(staged)
     return ""
 
