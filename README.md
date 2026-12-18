@@ -176,10 +176,11 @@ instead.
   (unless your settings, the config file or a `CLAUDE_CONTINUE_` environment
   variable, give a negative `buffer` or a fixed schedule with `at` or `every_hours`,
   which the loop follows instead). On
-  macOS that broadcasts `continue` to iTerm2; on **Windows/WSL** the GUI works
-  zero-config too — it defaults to keystroke mode and types `continue` into your
-  terminal window (`--window-title`, default "Windows Terminal"). The CLI keeps
-  keystroke opt-in. While watching, the same place shows **Watching · continues at
+  macOS that broadcasts `continue` to iTerm2; on **Windows** the GUI works
+  zero-config too — it writes `continue` into each running Claude session's
+  console (only those that hit the limit while the gate is on); on **WSL** it
+  defaults to keystroke mode and types `continue` into your terminal window
+  (`--window-title`, default "Windows Terminal"). The CLI keeps keystroke opt-in. While watching, the same place shows **Watching · continues at
   19:42** and **Stop watching**.
 - **Only continue sessions that hit the limit** — the limit gate (`require_limit`).
   It's the one setting the GUI saves: toggling it writes `require_limit` to
