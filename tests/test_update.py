@@ -854,19 +854,27 @@ class TestUpdateMovesOnlyTheAppsOwnFolder(unittest.TestCase):
     def test_a_strangers_folder_and_a_fresh_lock_are_left_alone(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
-        for name, owner, age in (("a", None, 7200), ("b", "notes", 7200),
-                                 ("c", update._SWAP_LOCK_OWNER, 10)):
+        for name, owner, age in (("b", "notes", 7200), ("c", update._SWAP_LOCK_OWNER, 10)):
             install = os.path.join(d, name)
             lock = self._lock_with(install, owner, age)
             self.assertFalse(update.reclaim_stale_swap_lock(install), name)
             self.assertTrue(os.path.isdir(lock), name)
+
+    def test_an_empty_stale_lock_is_reclaimed(self):
+        # a helper killed between mkdir and writing its note: rmdir loses nothing
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "app")
+        lock = self._lock_with(install, None, 7200)
+        self.assertTrue(update.reclaim_stale_swap_lock(install))
+        self.assertFalse(os.path.exists(lock))
 
     def test_apply_refuses_when_a_folder_is_in_the_way_of_the_lock(self):
         # The helper would find the lock taken and quietly do nothing.
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
         install = os.path.join(d, "app")
-        self._lock_with(install, None, 7200)
+        self._lock_with(install, "someone's notes", 7200)
         with self.assertRaises(update.UpdateError) as caught:
             update.assert_no_unresolved_backup(install)
         self.assertIn("in the way", str(caught.exception))

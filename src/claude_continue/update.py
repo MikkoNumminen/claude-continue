@@ -785,8 +785,8 @@ _SWAP_LOCK_OWNER = "claude-continue update"
 
 def reclaim_stale_swap_lock(install: str) -> bool:
     """True when no swap lock stands in the way of ``install``'s next update. A lock
-    over an hour old that holds nothing but our owner note was left by a helper that
-    was killed (a swap takes seconds): it is removed. A fresh lock, a link, or a
+    over an hour old that holds nothing but our owner note, or nothing at all, was
+    left by a helper that was killed (a swap takes seconds): it is removed. A fresh lock, a link, or a
     folder of that name with anything else in it is left alone, and False."""
     lock = install + _SWAP_LOCK_SUFFIX
     try:
@@ -797,12 +797,16 @@ def reclaim_stale_swap_lock(install: str) -> bool:
         if time.time() - os.path.getmtime(lock) < _SWAP_LOCK_STALE_S:
             return False
         owner = os.path.join(lock, "owner")
-        if os.listdir(lock) != ["owner"] or _is_link(owner):
+        # Empty: a helper killed between taking the lock and writing its note, or
+        # between deleting the note and the lock. rmdir of an empty folder loses nothing.
+        if os.listdir(lock) not in ([], ["owner"]) or (os.path.lexists(owner)
+                                                         and _is_link(owner)):
             return False
-        with open(owner, encoding="utf-8", errors="replace") as f:
-            if f.read().strip() != _SWAP_LOCK_OWNER:
-                return False
-        os.remove(owner)
+        if os.path.exists(owner):
+            with open(owner, encoding="utf-8", errors="replace") as f:
+                if f.read().strip() != _SWAP_LOCK_OWNER:
+                    return False
+            os.remove(owner)
         os.rmdir(lock)
         return True
     except OSError:

@@ -95,6 +95,8 @@ def build_script(text: str, window_title: str) -> str:
         "if (-not $w.AppActivate($want)) { [Console]::Error.WriteLine('window not found: ' + $want); exit 3 }; "
         "Start-Sleep -Milliseconds 250; "
         "$fg = [CC.Fg]::GetForegroundWindow(); "
+        # (Seen holds only titles that matched, so the Match term is a redundant
+        # second line, not the check: that is the exact title.)
         "if ($fg -ne $hits[0] -or [CC.Fg]::Title($fg) -cne $seen "
         "-or -not [CC.Fg]::Match($seen, $want)) "
         "{ [Console]::Error.WriteLine('the target window is not in front; typed nothing'); exit 4 }; "
