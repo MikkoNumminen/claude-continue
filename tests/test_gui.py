@@ -7,7 +7,7 @@ from datetime import datetime, timedelta, timezone
 import _support  # noqa: F401
 from _support import utc
 
-from claude_continue import limits, osenv
+from claude_continue import gui, limits, osenv
 from claude_continue.action import ActionError
 from claude_continue.config import Config
 from claude_continue.gui import (
@@ -1622,6 +1622,37 @@ class TestShortMessage(unittest.TestCase):
             with self.subTest(length=len(text)):
                 self.assertEqual(is_shortened(text), expected)
                 self.assertEqual(short_message(text).endswith("…"), expected)
+
+
+class TestBeginUpdateCheck(unittest.TestCase):
+    def _upd(self, **kw):
+        upd = {"phase": "idle", "info": None, "msg": "", "error": None, "auto": False,
+               "failed": False}
+        upd.update(kw)
+        return upd
+
+    def test_a_click_starts_a_manual_check_that_says_so(self):
+        upd = self._upd()
+        self.assertTrue(gui.begin_update_check(upd, auto=False, now=1000.0))
+        self.assertEqual(upd["phase"], "checking")
+        self.assertIn("checking", upd["msg"])
+
+    def test_a_click_during_a_background_check_takes_it_over_visibly(self):
+        upd = self._upd(phase="checking", auto=True, msg="")
+        self.assertFalse(gui.begin_update_check(upd, auto=False, now=1000.0))
+        self.assertFalse(upd["auto"])          # its answer will be shown
+        self.assertIn("checking", upd["msg"])  # and the click is acknowledged now
+
+    def test_a_background_check_never_wipes_a_failure(self):
+        upd = self._upd(failed=True, msg="update failed: x")
+        self.assertFalse(gui.begin_update_check(upd, auto=True, now=1e9))
+        self.assertEqual(upd["msg"], "update failed: x")
+
+    def test_background_checks_are_debounced(self):
+        upd = self._upd()
+        self.assertTrue(gui.begin_update_check(upd, auto=True, now=1000.0))
+        upd["phase"] = "idle"
+        self.assertFalse(gui.begin_update_check(upd, auto=True, now=1001.0))
 
 
 if __name__ == "__main__":

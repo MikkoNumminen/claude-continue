@@ -844,6 +844,39 @@ def reset_controls_state(*, watching: bool, has_estimate: bool, offset: int):
     return (entry_enabled, btn_enabled)
 
 
+def begin_update_check(upd, *, auto: bool, now: float) -> bool:
+    """Decide what a click on Update (``auto`` False) or a background re-check
+    (``auto`` True) does to the update state ``upd``. Returns True when a new
+    check should start; mutates ``upd`` either way. Pure apart from ``upd``.
+
+    A click while a background check is running takes it over: it becomes a manual
+    check, so its answer is shown — and the status line says so at once. It used to
+    stay blank (background checks say nothing) while the button went grey, so the
+    click looked ignored."""
+    if upd["phase"] != "idle":
+        # Busy, or a result is waiting to be handled: don't drop it. But a click
+        # during a background check asks for its answer, so it becomes a manual one.
+        if not auto and upd["phase"] in ("checking", "checked"):
+            upd["auto"] = False
+            if upd["phase"] == "checking":
+                upd["msg"] = "checking for updates…"
+        return False
+    if auto and upd["failed"]:
+        return False  # it would wipe the failure, whose text may be the way to recover
+    if auto:
+        # debounce periodic/focus re-checks; a manual click is never debounced
+        if not should_auto_recheck(upd.get("last_auto"), now):
+            return False
+        upd["last_auto"] = now
+    upd["phase"] = "checking"
+    upd["failed"] = False
+    upd["info"] = None
+    upd["error"] = None
+    upd["auto"] = auto
+    upd["msg"] = "" if auto else "checking for updates…"
+    return True
+
+
 def update_button_color(info, *, frozen):
     """Tint for the Update button: green when an installable update is available,
     gray when up-to-date (or not installable), None when unknown (no check yet /
@@ -1680,25 +1713,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     quota_button.config(command=toggle_quota)
 
     def check_for_update(auto=False):
-        if upd["phase"] != "idle":
-            # Busy, or a result is waiting to be handled: don't drop it. But a click
-            # during a background check asks for its answer, so it becomes a manual one.
-            if not auto and upd["phase"] in ("checking", "checked"):
-                upd["auto"] = False
+        if not begin_update_check(upd, auto=auto, now=time.monotonic()):
             return
-        if auto and upd["failed"]:
-            return  # it would wipe the failure, whose text may be the way to recover
-        if auto:
-            # debounce periodic/focus re-checks; a manual click is never debounced
-            if not should_auto_recheck(upd.get("last_auto"), time.monotonic()):
-                return
-            upd["last_auto"] = time.monotonic()
-        upd["phase"] = "checking"
-        upd["failed"] = False
-        upd["info"] = None
-        upd["error"] = None
-        upd["auto"] = auto
-        upd["msg"] = "" if auto else "checking for updates…"
 
         def work():
             try:
