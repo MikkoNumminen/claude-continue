@@ -643,6 +643,12 @@ class TestSendKeysTypesOnlyIntoTheTarget(unittest.TestCase):
         script = winterm.build_script("continue", "it's mine")
         self.assertIn("$want = ('it''s mine')", script)
 
+    def test_a_typographic_apostrophe_does_not_end_the_string(self):
+        # PowerShell reads ’ as a single quote: undoubled, "user’s" ended the string.
+        script = winterm.build_script("don’t stop", "Fix user’s login")
+        self.assertIn("$want = ('Fix user’’s login')", script)
+        self.assertEqual(winterm._ps_quote("a‘b‚c‛d'e"), "a‘‘b‚‚c‛‛d''e")
+
     def test_double_quotes_in_a_title_or_the_text_stay_off_the_command_line(self):
         script = winterm.build_script('say "go"', 'the "main" tab')
         self.assertNotIn('"', script)

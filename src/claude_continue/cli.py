@@ -14,7 +14,7 @@ from pathlib import Path
 
 from . import __version__, action, doctor, osenv, schedule, scheduler, watch
 from .ccusage import CcusageUnavailable, get_active_block
-from .config import Config, resolve
+from .config import Config, every_hours_arg, resolve
 from .lock import AlreadyRunning
 from .log import get_logger
 
@@ -98,7 +98,7 @@ def add_action_args(p: argparse.ArgumentParser, *, dry_run: bool = False) -> Non
                    help="ccusage subprocess timeout (default: 30)")
     t.add_argument("--at", default=None, metavar="HH:MM",
                    help="fixed fire time (fixed-schedule mode, no ccusage)")
-    t.add_argument("--every", dest="every_hours", type=float, default=None, metavar="H",
+    t.add_argument("--every", dest="every_hours", type=every_hours_arg, default=None, metavar="H",
                    help="fire every H hours (fixed-schedule mode)")
     t.add_argument("--anchor", default=None, metavar="HH:MM", help="anchor time for --every")
 

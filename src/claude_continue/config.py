@@ -136,6 +136,15 @@ _MAX_HOURS = _MAX_SECONDS / 3600
 _MIN_HOURS = 1 / 60
 
 
+def every_hours_arg(raw: str) -> float:
+    """argparse type for ``--every``: 0 (off) or one minute to the largest interval;
+    anything else is refused at the command line rather than at the first plan."""
+    number = float(raw)
+    if number != 0 and not _in_range("every_hours", number):
+        raise ValueError(raw)
+    return number
+
+
 def _in_range(name: str, number) -> bool:
     try:
         if name in _FLOAT_FIELDS:
@@ -148,6 +157,8 @@ def _in_range(name: str, number) -> bool:
 def _coerce_env(name: str, raw: str):
     if name in _BOOL_FIELDS:
         return raw.strip().lower() in ("1", "true", "yes", "on")
+    if name in _FLOAT_FIELDS and (not raw.strip() or float(raw) == 0):
+        return None  # empty or 0: off, as --every 0 is
     if name in _INT_FIELDS or name in _FLOAT_FIELDS:
         number = int(raw) if name in _INT_FIELDS else float(raw)
         if not _in_range(name, number):

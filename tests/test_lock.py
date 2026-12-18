@@ -1,6 +1,7 @@
 import os
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import _support  # noqa: F401
@@ -126,6 +127,21 @@ class TestPidLock(unittest.TestCase):
         self.path.write_text("4242")
         with self.assertRaises(AlreadyRunning):
             PidLock(self.path, alive=lambda pid: True, started=lambda pid: 2000).acquire()
+
+    def test_release_drops_the_start_file_before_the_pidfile(self):
+        # The other way round, a watch claiming in between had its start file deleted.
+        lock = PidLock(self.path, started=lambda pid: 1234)
+        lock.acquire()
+        order = []
+        real = Path.unlink
+
+        def spy(p, *a, **kw):
+            order.append(p.name)
+            return real(p, *a, **kw)
+
+        with mock.patch.object(Path, "unlink", spy):
+            lock.release()
+        self.assertEqual(order, ["watch.pid.start", "watch.pid"])
 
     def test_release_takes_its_start_file_along(self):
         lock = PidLock(self.path, started=lambda pid: 1234)

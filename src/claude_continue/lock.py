@@ -227,10 +227,15 @@ class PidLock:
         if not self._acquired:
             return
         try:
+            # The start file first: while our pidfile exists no one else can claim
+            # and write theirs, which we would otherwise delete.
+            try:
+                if _parse(self.start_path.read_text())[0] == os.getpid():
+                    self._drop_start_file()
+            except OSError:
+                pass
             if self.path.exists() and _parse(self.path.read_text())[0] == os.getpid():
                 self.path.unlink()
-            if _parse(self.start_path.read_text())[0] == os.getpid():
-                self._drop_start_file()
         except OSError:
             pass
         self._acquired = False

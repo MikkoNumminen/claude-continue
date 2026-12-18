@@ -312,6 +312,10 @@ class TestParser(unittest.TestCase):
 
 
 class TestOverridesRoundTrip(unittest.TestCase):
+    def test_every_refuses_an_interval_under_a_minute(self):
+        with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+            cli.build_parser().parse_args(["watch", "--every", "0.001"])
+
     def test_install_flags_reconstruct_to_watch(self):
         p = cli.build_parser()
         install_args = p.parse_args([

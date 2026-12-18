@@ -213,6 +213,19 @@ class TestResolveRefusesUnusableValues(unittest.TestCase):
             self.assertEqual((cfg.buffer, cfg.every_hours), (Config().buffer, Config().every_hours))
         self.assertEqual(self._resolve({"buffer": 3600}).buffer, 3600)
 
+    def test_an_empty_or_zero_environment_interval_turns_the_file_one_off(self):
+        self.path.write_text('{"every_hours": 5}', encoding="utf-8")
+        for raw in ("0", ""):
+            with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_EVERY_HOURS": raw}):
+                self.assertIsNone(config.resolve(config_path=self.path).every_hours)
+
+    def test_the_command_line_interval_has_the_same_bounds(self):
+        self.assertEqual(config.every_hours_arg("0"), 0)     # off
+        self.assertEqual(config.every_hours_arg("0.5"), 0.5)
+        for raw in ("0.001", "-1", "1e-310", "1e300"):
+            with self.assertRaises(ValueError):
+                config.every_hours_arg(raw)
+
     def test_a_repeat_interval_must_be_a_minute_or_more(self):
         # 0 or less raised at the first plan; 1e-310 overflowed it.
         for text in ('{"every_hours": 0}', '{"every_hours": -2}', '{"every_hours": 1e-310}'):

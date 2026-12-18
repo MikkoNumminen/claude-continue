@@ -51,6 +51,8 @@ built as separate commits the owner may leave out.
 - *(decision)* **SendKeys types only if the target window is still in front**, and
   compares whole window titles. Its script holds no double quote, which WSL's
   command line may not keep.
+- **A window title or text with a typographic apostrophe (’) no longer breaks the
+  SendKeys script.**
 - *(decision)* **No `continue` into a pid that now belongs to another process.**
 - *(decision)* **Remove and Update leave an app folder alone if it holds other files.**
 - *(decision)* **A config file that doesn't parse is no longer replaced** by the

@@ -29,9 +29,16 @@ def _escape_sendkeys(text: str) -> str:
     return "".join("{%s}" % c if c in _SENDKEYS_META else c for c in text)
 
 
+# PowerShell takes the typographic single quotes for ' too: a tab title like
+# "Fix user’s login" ended the string, and the fire failed (or, with crafted
+# text, ran the rest as code).
+_PS_SINGLE_QUOTES = "'\u2018\u2019\u201a\u201b"
+
+
 def _ps_quote(s: str) -> str:
-    # single-quoted PowerShell string: double any embedded single quotes
-    return s.replace("'", "''")
+    # single-quoted PowerShell string: double every character PowerShell reads as a
+    # single quote
+    return "".join(c * 2 if c in _PS_SINGLE_QUOTES else c for c in s)
 
 
 def _ps_string(s: str) -> str:
