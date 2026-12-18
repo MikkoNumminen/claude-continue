@@ -134,7 +134,10 @@ _MAX_HOURS = _MAX_SECONDS / 3600
 
 def _in_range(name: str, number) -> bool:
     limit = _MAX_HOURS if name in _FLOAT_FIELDS else _MAX_SECONDS
-    return math.isfinite(number) and abs(number) <= limit
+    try:
+        return math.isfinite(number) and abs(number) <= limit
+    except OverflowError:  # an int of hundreds of digits is past any float
+        return False
 
 
 def _coerce_env(name: str, raw: str):

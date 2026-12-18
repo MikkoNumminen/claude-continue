@@ -116,7 +116,7 @@ def windows_self_delete_script(target: str, *, pid: int, wait_s: int = 30) -> st
         'rmdir /S /Q "%s" >NUL 2>&1' % target,
         # one more attempt after a short delay if the bootstrap still held the tree.
         'if exist "%s" (waitfor /t 2 ClaudeContinueRemove2 >NUL 2>&1 & rmdir /S /Q "%s" >NUL 2>&1)' % (target, target),
-        'del "%~f0"',
+        update._DELETE_SELF_AND_FOLDER,
     ]) + "\r\n"
 
 

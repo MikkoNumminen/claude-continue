@@ -563,6 +563,21 @@ class TestWindowsDirSwapScriptLive(unittest.TestCase):
         self._run_script(d, install, new)
         self.assertEqual(self._read(install, "claude-continue.exe"), "OLD")  # untouched
         self.assertFalse(os.path.exists(os.path.join(old, "app")))           # not moved in
+        # the remnant keeps its marker: the next launch finishes removing it rather
+        # than offering it as "the previous version"
+        self.assertTrue(os.path.exists(old + update._OLD_DONE_SUFFIX))
+
+    def test_a_helper_removes_its_private_folder_with_itself(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        folder = os.path.join(d, "cc-helper-x")
+        os.makedirs(folder)
+        sp = os.path.join(folder, "h.cmd")
+        with open(sp, "w", newline="") as f:
+            f.write("@echo off\r\n" + update._DELETE_SELF_AND_FOLDER + "\r\n")
+        subprocess.run(["cmd", "/c", sp], cwd=d, timeout=60, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.assertFalse(os.path.exists(folder))
 
     def test_a_swap_removes_its_own_lock(self):
         d = tempfile.mkdtemp()
@@ -864,7 +879,12 @@ class TestPrivateHelperScripts(unittest.TestCase):
         self.assertEqual(lines[clear + 1], 'if exist "%s" goto ccrelaunch' % done)
         # a new swap's failure gets its own warning
         self.assertEqual(lines[clear + 2], 'del "C:\\app.old%s" >NUL 2>&1' % update._OLD_TOLD_SUFFIX)
-        self.assertLess(clear, lines.index('rmdir /S /Q "C:\\app.old" >NUL 2>&1'))
+        # cleared before the move makes the new backup, after the old one is gone (a
+        # remnant keeps its marker, so the next launch finishes removing it)
+        drop = lines.index('rmdir /S /Q "C:\\app.old" >NUL 2>&1')
+        self.assertEqual(lines[drop + 1], 'if exist "C:\\app.old" goto ccrelaunch')
+        self.assertLess(drop, clear)
+        self.assertLess(clear, lines.index('move /Y "C:\\app" "C:\\app.old" >NUL 2>&1'))
         # and a rollback never falls through into the backup removal
         restore = lines.index('move /Y "C:\\app.old" "C:\\app" >NUL 2>&1')
         self.assertEqual(lines[restore + 1], "goto ccrelaunch")

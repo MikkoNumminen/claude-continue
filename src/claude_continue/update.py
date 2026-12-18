@@ -680,18 +680,19 @@ def windows_dir_swap_script(install_dir: str, new_tree: str, relaunch: bool, *,
         # intact copy: never clear it to make room (assert_no_unresolved_backup
         # refuses before this script is written; this covers a race with it).
         'if exist "%s" if not exist "%s" goto ccrelaunch' % (old, done),
+        # Clear a marked earlier backup. One that won't go (a file in it held open)
+        # stops the swap: `move` onto a folder that exists puts the install INSIDE
+        # it, where a later cleanup of the backup would delete it. Its marker stays
+        # with it, so the next launch finishes the removal instead of offering the
+        # remnant as "the previous version".
+        'rmdir /S /Q "%s" >NUL 2>&1' % old,
+        'if exist "%s" goto ccrelaunch' % old,
         # A marker left by an earlier update would vouch for THIS swap's backup: the
-        # next launch would drop <dir>.old even if this swap fails. Clear it first, and
-        # don't swap at all if it won't go.
+        # next launch would drop <dir>.old even if this swap fails. Clear it before the
+        # move, and don't swap at all if it won't go.
         'del "%s" >NUL 2>&1' % done,
         'if exist "%s" goto ccrelaunch' % done,
         'del "%s" >NUL 2>&1' % (old + _OLD_TOLD_SUFFIX),
-        # clear any stale backup, then move the live install dir aside.
-        'rmdir /S /Q "%s" >NUL 2>&1' % old,
-        # A backup that wouldn't go (a file in it held open) must stop the swap:
-        # `move` onto a folder that exists puts the install INSIDE it, where a later
-        # cleanup of the backup would delete it.
-        'if exist "%s" goto ccrelaunch' % old,
         'move /Y "%s" "%s" >NUL 2>&1' % (install_dir, old),
         # move-aside didn't free the path (the dir is held open) -> in-place fallback
         # instead of bailing un-updated.
@@ -769,7 +770,7 @@ def windows_dir_swap_script(install_dir: str, new_tree: str, relaunch: bool, *,
         ":ccend",
         'if defined _cclock del "%s\\owner" >NUL 2>&1' % lock,
         'if defined _cclock rmdir "%s" >NUL 2>&1' % lock,
-        'del "%~f0"',
+        _DELETE_SELF_AND_FOLDER,
     ]
     return "\r\n".join(lines) + "\r\n"
 
@@ -787,6 +788,10 @@ def _allow_foreground_handoff() -> None:
 _PENDING_SUFFIX = ".cc-update-pending"
 # Written by the swap script beside <install>.old once the install is complete again, so
 # a later launch knows the backup is no longer the only intact copy.
+# The last line of a helper script: delete the script, then its private folder (empty
+# by then; a plain rmdir leaves it otherwise). One line, as cmd stops reading a file
+# that is gone.
+_DELETE_SELF_AND_FOLDER = 'del "%~f0" & rmdir "%~dp0" >NUL 2>&1'
 _OLD_DONE_SUFFIX = ".done"
 _OLD_TOLD_SUFFIX = ".told"  # the "kept the backup" warning was shown
 # <install>.swap: a folder a swap helper holds while it works (see the script).

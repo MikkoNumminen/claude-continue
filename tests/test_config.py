@@ -214,7 +214,7 @@ class TestResolveRefusesUnusableValues(unittest.TestCase):
         self.assertEqual(self._resolve({"buffer": 3600}).buffer, 3600)
 
     def test_a_huge_environment_number_keeps_the_setting_below_it(self):
-        with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_BUFFER": "9" * 30,
+        with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_BUFFER": "1" + "0" * 400,
                                           "CLAUDE_CONTINUE_EVERY_HOURS": "1e300"}):
             cfg = config.resolve(config_path=self.path)
         self.assertEqual((cfg.buffer, cfg.every_hours), (Config().buffer, Config().every_hours))

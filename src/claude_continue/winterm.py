@@ -71,6 +71,14 @@ _FG_HELPER = (
 )
 
 
+def _helper_member() -> str:
+    """``_FG_HELPER`` as a PowerShell expression with no double quote in it: the
+    script goes on a command line, and under WSL that line is rebuilt by interop,
+    which may not keep embedded quotes. PowerShell puts them back (``[char]34``)."""
+    assert "~" not in _FG_HELPER
+    return "('%s'.Replace('~', [string][char]34))" % _FG_HELPER.replace('"', "~")
+
+
 def build_script(text: str, window_title: str) -> str:
     """The PowerShell one-liner that focuses the window and types ``text``+Enter."""
     keys = _escape_sendkeys(text) + "{ENTER}"
@@ -87,7 +95,7 @@ def build_script(text: str, window_title: str) -> str:
     # apart.) Otherwise exit 3 (none or several) or 4 (not in front) and type nothing.
     return (
         "$ErrorActionPreference='Stop'; "
-        "Add-Type -Namespace CC -Name Fg -MemberDefinition '%s'; "
+        "Add-Type -Namespace CC -Name Fg -MemberDefinition %s; "
         "$want = '%s'; "
         # an empty title "starts" every title: never let it pick one
         "if ($want.Length -eq 0) { [Console]::Error.WriteLine('no window title; typed nothing'); exit 3 }; "
@@ -106,7 +114,7 @@ def build_script(text: str, window_title: str) -> str:
         "-or -not [CC.Fg]::Match($seen, $want)) "
         "{ [Console]::Error.WriteLine('the target window is not in front; typed nothing'); exit 4 }; "
         "$w.SendKeys('%s')"
-        % (_FG_HELPER, title, _ps_quote(keys))
+        % (_helper_member(), title, _ps_quote(keys))
     )
 
 
@@ -639,8 +647,8 @@ def build_window_titles_script() -> str:
     # UTF-8 out, read as UTF-8 below: the console code page can't carry every title,
     # and one undecodable title used to make the doctor skip the check silently.
     return ("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
-            "Add-Type -Namespace CC -Name Fg -MemberDefinition '%s'; "
-            "[CC.Fg]::Titles() | ForEach-Object { $_ }" % _FG_HELPER)
+            "Add-Type -Namespace CC -Name Fg -MemberDefinition %s; "
+            "[CC.Fg]::Titles() | ForEach-Object { $_ }" % _helper_member())
 
 
 def parse_window_titles(stdout: str) -> list:

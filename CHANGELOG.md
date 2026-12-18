@@ -19,9 +19,11 @@ built as separate commits the owner may leave out.
   `<install>.old` whenever an exe was present, though a swap that failed partway leaves
   an incomplete exe there. The backup is now dropped only after the swap marked the
   install complete; otherwise the app says where it is kept.
-- **The watch lock can't be stolen or stuck.** Two watches could both start in a
-  create/write race, and a killed watch's reused pid blocked Start until the pidfile was
-  deleted by hand. An elevated agent's lock read as free.
+- **The watch lock can't be stolen, and a reused pid no longer holds it.** Two
+  watches could both start in a create/write race, and a killed watch's reused pid
+  blocked Start until the pidfile was deleted by hand (still so when the pid now
+  belongs to a process this account may not read). An elevated agent's lock read as
+  free.
 - **The log no longer records the exec command's arguments**, which can hold a prompt
   or a token.
 - **Helper scripts get private temp folders**, so two instances can't overwrite each
@@ -47,7 +49,8 @@ built as separate commits the owner may leave out.
 - *(decision)* **The Claude desktop app is no longer listed as a session** (the
   "claude · system32" row).
 - *(decision)* **SendKeys types only if the target window is still in front**, and
-  compares whole window titles.
+  compares whole window titles. Its script holds no double quote, which WSL's
+  command line may not keep.
 - *(decision)* **No `continue` into a pid that now belongs to another process.**
 - *(decision)* **Remove and Update leave an app folder alone if it holds other files.**
 - *(decision)* **A config file that doesn't parse is no longer replaced** by the
@@ -57,6 +60,7 @@ built as separate commits the owner may leave out.
   stale lock and started a second watch.
 - **An update stops, untouched, when the old backup won't go**, instead of moving the
   app into it; the startup cleanup deletes a backup only under the update's lock.
+  Update and Remove helpers delete their private temp folder with themselves.
 - **Huge numbers in the config and impossible clock times in the environment are
   refused**, and two windows saving the checkbox at once no longer share a temp file.
 

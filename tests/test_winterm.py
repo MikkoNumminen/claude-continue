@@ -416,7 +416,7 @@ class TestWindowTitles(unittest.TestCase):
         # Every visible top-level window via the same helper as the SendKeys script,
         # not each process's main window (which shows two terminal windows as one).
         s = winterm.build_window_titles_script()
-        self.assertIn(winterm._FG_HELPER, s)
+        self.assertIn(winterm._helper_member(), s)
         self.assertIn("[CC.Fg]::Titles()", s)
         self.assertNotIn("MainWindowTitle", s)
 
@@ -620,6 +620,14 @@ class TestSendKeysTypesOnlyIntoTheTarget(unittest.TestCase):
         helper = winterm._FG_HELPER
         for rule in ("t.Equals(w,", "t.StartsWith(w,", "t.EndsWith(w,", "IsWindowVisible(h)"):
             self.assertIn(rule, helper)
+
+    def test_no_double_quote_goes_on_the_command_line(self):
+        # WSL interop rebuilds the Windows command line and may not keep embedded
+        # quotes; then Add-Type fails and every SendKeys fire fails.
+        for script in (winterm.build_script("continue", "Windows Terminal"),
+                       winterm.build_window_titles_script()):
+            self.assertNotIn('"', script)
+        self.assertIn('"user32.dll"', winterm._FG_HELPER)
 
     def test_titles_are_read_whole_not_cut_at_a_fixed_length(self):
         # Two tabs whose titles shared their first 511 characters passed the exact
