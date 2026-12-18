@@ -1000,13 +1000,14 @@ def reset_commit_state(raw_reset, text: str, current_offset: int, current_clock=
     return (offset, None, None)
 
 
-def typed_instant(clock, old_clock, old_at, now: datetime):
+def typed_instant(clock, old_clock, old_at, now: datetime, *, edited: bool = False):
     """The instant a pending typed time names: fixed when it is typed (the next
-    HH:MM after then), and kept while the same time is committed again (each Start
-    re-reads the field), so it isn't moved to tomorrow once passed. Pure."""
+    HH:MM after then), and kept while the same time is read again (Start and
+    leaving the field re-read it), so it isn't moved to tomorrow once passed. Typed
+    again (``edited``) after that instant has passed, it names the next one. Pure."""
     if clock is None:
         return None
-    if clock == old_clock and old_at is not None:
+    if clock == old_clock and old_at is not None and not (edited and old_at <= now):
         return old_at
     return schedule.next_clock(now, clock[0], clock[1])
 
@@ -1953,7 +1954,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             reset_entry.delete(0, "end")
             reset_entry.insert(0, fire_view(poll["reset_at"], 0, source=poll["source"])[0])
 
-    def commit_reset_time(*_):
+    def commit_reset_time(*_, edited=False):
         # Resolve the typed time via the pure reset_commit_state. Invalid input flags
         # "bad" (the red error survives the next refresh); a valid value OR an emptied
         # field clears it, so clearing after a typo un-blocks the start button.
@@ -1964,7 +1965,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                                                   now=datetime.now(timezone.utc),
                                                   in_force=override["entered"])
         override["clock_at"] = typed_instant(clock, override["clock"], override["clock_at"],
-                                             datetime.now(timezone.utc))
+                                             datetime.now(timezone.utc), edited=edited)
         override["offset"], override["clock"] = offset, clock
         override["bad"] = error is not None
         if error is not None:
@@ -2001,7 +2002,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     reset_entry.bind("<FocusOut>", commit_reset_time)
     # Checked as it is typed: the error, the countdown and the button's time follow
     # the field, not the last time it was left.
-    reset_entry.bind("<KeyRelease>", commit_reset_time)
+    reset_entry.bind("<KeyRelease>", lambda _e: commit_reset_time(edited=True))
     reset_estimate_btn.config(command=use_estimate)
 
     def work_area(pos, width):

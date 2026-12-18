@@ -1694,6 +1694,13 @@ class TestResetCommitState(unittest.TestCase):
         self.assertEqual(typed_instant((8, 0), (8, 0), at, now + timedelta(hours=2, minutes=10)), at)
         self.assertTrue(typed_time_expired((8, 0), at, at + timedelta(minutes=10)))
         self.assertFalse(typed_time_expired((8, 0), at, at - timedelta(minutes=1)))
+        # typed again after it passed (meaning tomorrow): the next one, not the old
+        later = at + timedelta(minutes=5)
+        self.assertEqual(typed_instant((8, 0), (8, 0), at, later, edited=True),
+                         at + timedelta(days=1))
+        # typed again before it: still today's
+        self.assertEqual(typed_instant((8, 0), (8, 0), at, at - timedelta(minutes=5),
+                                       edited=True), at)
         # another time typed names its own next instant; none pending, none
         self.assertNotEqual(typed_instant((9, 0), (8, 0), at, now), at)
         self.assertIsNone(typed_instant(None, (8, 0), at, now))
