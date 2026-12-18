@@ -163,8 +163,8 @@ instead.
   error shows under the field. **Use estimate** (shown while not watching, when you
   have a correction or a typed time waiting for an estimate, or an entry with an
   error while there is an estimate) goes back to it. An edit here is not saved: it
-  lasts until the app closes. Set `reset_offset` in the config file, or `--reset-offset SECONDS` on the
-  CLI, for an unattended `watch`/`install`.
+  lasts until the app closes. Set `reset_offset` in the config file, or
+  `--reset-offset SECONDS` on the CLI, for an unattended `watch`/`install`.
 - **Wait until 19:42, then continue** — the one main button. It starts waiting and
   sends nothing now. At the time shown, it resumes your paused Claude sessions. On
   macOS that broadcasts `continue` to iTerm2; on **Windows/WSL** the GUI works
