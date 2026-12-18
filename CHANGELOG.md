@@ -4,7 +4,7 @@ All notable changes to `claude-continue`. Format follows
 [Keep a Changelog](https://keepachangelog.com/); this project uses
 [Semantic Versioning](https://semver.org/).
 
-## [Unreleased]
+## [0.16.0] — 2026-12-18
 
 A whole-tool audit (`docs/audits/audit-2026-12-18.md`). Items marked *(decision)* are
 built as separate commits the owner may leave out.
