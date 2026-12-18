@@ -181,8 +181,12 @@ def install(launch_argv, watch_flags, cfg) -> str:
                                          dir=str(path.parent))
             try:
                 reserved = os.fstat(fd)
-            finally:
+            except OSError:
                 os.close(fd)
+                _unlink_quietly(aside)  # just made, empty: nothing was changed
+                aside = None
+                raise
+            os.close(fd)
             moving = True  # set before: an interrupt as the move returns is seen
             os.replace(wrapper, aside)
         step = "putting the new wrapper in place"
@@ -204,13 +208,13 @@ def install(launch_argv, watch_flags, cfg) -> str:
                          asked=step == "creating the task", rc=rc)
         except BaseException:
             # cut off while putting back: say where each wrapper may be
-            sys.stderr.write("claude-continue: install stopped while putting the "
-                             "previous wrapper back: it is at %s or %s, the new one "
-                             "at %s or %s\n" % (aside or wrapper, wrapper, staged, wrapper))
+            _say("install stopped while putting the previous wrapper back: it is at "
+                 "%s or %s, the new one at %s or %s" % (aside or wrapper, wrapper, staged,
+                                                       wrapper))
             raise
         if not isinstance(e, Exception):  # an interrupt stays one: what is left is said
             if left:
-                sys.stderr.write("claude-continue: install stopped; %s\n" % left)
+                _say("install stopped; %s" % left)
             raise
         if isinstance(e, RuntimeError) and not left:
             raise
@@ -232,8 +236,17 @@ def _undo(wrapper, staged, aside, reserved, moving, placing, *, asked, rc) -> st
     that fails changes nothing: every file is kept and named. Empty when all is as
     it was, else what is left where."""
     placed = _gone(staged) if placing else False
-    moved = (not _same_file(aside, reserved)) if moving and _readable(aside) else (
-        None if moving else False)
+    # The new one is placed only after the move aside returned, so a placing begun
+    # means the old one moved. Before that, the move is read from the wrapper's own
+    # name: gone (moved), there (not moved), or can't tell. (Not from the name aside
+    # being another file than the one reserved: file ids aren't sure on every file
+    # system, and a miss there would put the empty reservation over the old one.)
+    if not moving:
+        moved = False
+    elif placing:
+        moved = True
+    else:
+        moved = _gone(wrapper)
     if placed is None or moved is None:
         return ("what the failed install left couldn't be read; nothing more was "
                 "changed: the previous wrapper is at %s or %s, the new one at %s or %s"
@@ -249,18 +262,31 @@ def _undo(wrapper, staged, aside, reserved, moving, placing, *, asked, rc) -> st
             return ("neither wrapper could be put in place (%s): the previous one is "
                     "at %s and the new one at %s; move one of them to %s"
                     % (e, aside, staged, wrapper))
-    elif moving:
-        _unlink_quietly(aside)  # the empty name reserved, never used (checked above)
+    elif moving and reserved and _same_file(aside, reserved):
+        _unlink_quietly(aside)  # the empty name reserved, never used (a miss keeps it)
     if placed and not moving:
         # a first install: none was there. Dropped unless a task may have been made:
         # kept after a /create that timed out (124) or was cut off (no exit), and
         # after one that failed for certain while a listing shows the task
         if not asked:
             _unlink_quietly(wrapper)
-        elif rc is not None and rc != 124:
-            _drop_if_no_task(wrapper)
+        elif rc is None or rc == 124 or not _drop_if_no_task(wrapper):
+            _unlink_quietly(staged)
+            return ("the new wrapper is kept at %s: a %s task may have been made, and "
+                    "would run it at logon; run uninstall to remove it"
+                    % (wrapper, TASK_NAME))
     _unlink_quietly(staged)
     return ""
+
+
+def _say(text) -> None:
+    """A line on stderr, when there is one (the windowed build has none)."""
+    if sys.stderr is None:
+        return
+    try:
+        sys.stderr.write("claude-continue: %s\n" % text)
+    except (OSError, ValueError):
+        pass
 
 
 def _gone(name):
@@ -273,14 +299,6 @@ def _gone(name):
     except OSError:
         return None
     return False
-
-
-def _readable(name) -> bool:
-    try:
-        os.lstat(name)
-    except OSError:
-        return False
-    return True
 
 
 def _same_file(name, st) -> bool:
@@ -298,12 +316,14 @@ def _unlink_quietly(name) -> None:
             pass
 
 
-def _drop_if_no_task(wrapper) -> None:
+def _drop_if_no_task(wrapper) -> bool:
     """A first install whose /create failed for certain: its wrapper goes only when
-    a listing that ran shows no task."""
+    a listing that ran shows no task. Whether it went."""
     listing = _run([_schtasks(), "/query", "/fo", "csv", "/nh"])
     if listing.returncode == 0 and not _listed(listing.stdout):
         _unlink_quietly(wrapper)
+        return not os.path.lexists(wrapper)
+    return False
 
 
 def _listed(csv_text: str) -> bool:

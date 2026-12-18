@@ -92,7 +92,7 @@ built as separate commits the owner may leave out.
   can't be moved back is kept beside it and named in the error, and nothing that
   may hold the previous wrapper is deleted on a failure, even an interrupted one. A
   first install whose /create timed out or was cut off keeps its wrapper (the task
-  may have been made). The window stops its watch and lets go of its own
+  may have been made), and says so. The window stops its watch and lets go of its own
   log before Remove deletes the folder it is in, and removes nothing if the watch
   won't stop. A settings folder left behind is
   reported, not called deleted, and `uninstall --app` exits 1 when any step failed

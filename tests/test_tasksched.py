@@ -323,10 +323,51 @@ class TestInstall(unittest.TestCase):
 
     def test_a_first_install_cut_off_in_create_keeps_its_wrapper(self):
         # the task may have been made: no listing proves otherwise this soon
-        with mock.patch("claude_continue.tasksched._run", side_effect=KeyboardInterrupt):
+        with mock.patch("claude_continue.tasksched._run",
+                        side_effect=[KeyboardInterrupt, _cp(0, "")]) as run:
             with self.assertRaises(KeyboardInterrupt):  # an interrupt stays one
                 tasksched.install(["cc"], [], None)
         self.assertEqual(self._files(), ["run.cmd"])
+        self.assertEqual(run.call_count, 1)  # no listing this soon decides it
+
+    def test_a_first_install_cut_off_as_its_wrapper_lands_leaves_none(self):
+        # the move returned, then ^C before any task was asked for: the wrapper
+        # was left with no task, and every uninstall refused
+        real = os.replace
+
+        def replace(src, dst):
+            real(src, dst)
+            raise KeyboardInterrupt
+
+        with mock.patch("claude_continue.tasksched.os.replace", side_effect=replace), \
+             mock.patch("claude_continue.tasksched._run") as run:
+            with self.assertRaises(KeyboardInterrupt):
+                tasksched.install(["cc"], [], None)
+        run.assert_not_called()
+        self.assertEqual(self._files(), [])
+
+    def test_a_kept_wrapper_is_said(self):
+        # "install failed" alone, while a task made by a /create that timed out
+        # would run the wrapper kept at logon
+        err, _run = self._install(_cp(124, err="timed out"))
+        self.assertIn("kept at", str(err))
+        self.assertIn("uninstall", str(err))
+
+    def test_an_interrupt_with_no_stderr_stays_an_interrupt(self):
+        # the windowed build has no stderr: writing to it replaced the interrupt
+        self._old_wrapper()
+        real = os.replace
+
+        def replace(src, dst):
+            if str(src).endswith(".old"):
+                raise KeyboardInterrupt
+            return real(src, dst)
+
+        with mock.patch("claude_continue.tasksched.os.replace", side_effect=replace), \
+             mock.patch("claude_continue.tasksched._run", return_value=_cp(1, err="x")), \
+             mock.patch("sys.stderr", None):
+            with self.assertRaises(KeyboardInterrupt):
+                tasksched.install(["cc"], [], None)
 
     def test_an_interrupt_while_putting_back_never_loses_the_previous_wrapper(self):
         # the clean-up deleted the copy aside whatever had happened to it
