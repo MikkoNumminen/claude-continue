@@ -621,6 +621,13 @@ class TestSendKeysTypesOnlyIntoTheTarget(unittest.TestCase):
         for rule in ("t.Equals(w,", "t.StartsWith(w,", "t.EndsWith(w,", "IsWindowVisible(h)"):
             self.assertIn(rule, helper)
 
+    def test_titles_are_read_whole_not_cut_at_a_fixed_length(self):
+        # Two tabs whose titles shared their first 511 characters passed the exact
+        # check for each other when every read stopped there.
+        helper = winterm._FG_HELPER
+        self.assertIn("GetWindowTextLength(h) + 2", helper)
+        self.assertNotIn("StringBuilder(512)", helper)
+
     def test_the_title_in_the_check_is_quoted_like_the_activation(self):
         script = winterm.build_script("continue", "it's mine")
         self.assertIn("$want = 'it''s mine'", script)
@@ -653,6 +660,21 @@ class TestRecycledPidIsNotTypedInto(unittest.TestCase):
     def test_unknown_on_either_side_keeps_the_session(self):
         self.assertTrue(winterm._same_start(5, None))
         self.assertTrue(winterm._same_start(None, 1))
+
+    def test_the_real_check_skips_a_pid_now_held_by_a_later_process(self):
+        # Through the production comparator and the OS lookup it asks, not a stand-in:
+        # 4100 was listed created at 11, and now belongs to a process created at 99.
+        injected = []
+        starts = {4100: 99 * 10**7, 4200: 22}
+        with mock.patch.object(winterm, "still_the_listed_process",
+                               _support.REAL_STILL_THE_LISTED_PROCESS), \
+             mock.patch("claude_continue.winterm.osenv.process_start_time",
+                        side_effect=lambda pid: starts[pid]):
+            winterm.continue_instances(
+                "continue", instances=[winterm.Instance("claude", "4100", "", 11),
+                                       winterm.Instance("claude", "4200", "", 22)],
+                inject=lambda pid, keys: injected.append(pid), is_alive=lambda pid: True)
+        self.assertEqual(injected, ["4200"])
 
     def test_continue_instances_checks_each_target_against_its_own_listing(self):
         # Not against whatever another thread listed last: the GUI polls concurrently.

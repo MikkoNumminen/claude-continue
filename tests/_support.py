@@ -73,7 +73,10 @@ def _no_real_console_writes():
     winterm._inject_one = refuse
     # Whether a pid still belongs to the listed process is asked of the real OS by
     # default; test pids are made up and may name a real process here. Tests of that
-    # check inject their own start times.
+    # check inject their own start times, or put back the real one (kept here) with
+    # the OS lookup mocked.
+    global REAL_STILL_THE_LISTED_PROCESS
+    REAL_STILL_THE_LISTED_PROCESS = winterm.still_the_listed_process
     winterm.still_the_listed_process = lambda pid, listed, **_k: True
 
 

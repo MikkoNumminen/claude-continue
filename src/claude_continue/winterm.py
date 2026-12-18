@@ -46,8 +46,13 @@ _FG_HELPER = (
     "[DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); "
     "[DllImport(\"user32.dll\", CharSet=CharSet.Unicode)] static extern int "
     "GetWindowText(IntPtr h, System.Text.StringBuilder s, int n); "
-    "public static string Title(IntPtr h) { var s = new System.Text.StringBuilder(512); "
-    "GetWindowText(h, s, 512); return s.ToString(); } "
+    "[DllImport(\"user32.dll\", CharSet=CharSet.Unicode)] static extern int "
+    "GetWindowTextLength(IntPtr h); "
+    # the whole title: a fixed buffer cut long ones, and two tabs sharing their first
+    # 511 characters passed the exact-title check for each other
+    "public static string Title(IntPtr h) { int n = GetWindowTextLength(h) + 2; "
+    "var s = new System.Text.StringBuilder(n); GetWindowText(h, s, n); "
+    "return s.ToString(); } "
     "public static bool Match(string t, string w) { return t.Length > 0 && "
     "(t.Equals(w, StringComparison.OrdinalIgnoreCase) || "
     "t.StartsWith(w, StringComparison.OrdinalIgnoreCase) || "
