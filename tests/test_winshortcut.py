@@ -28,6 +28,9 @@ class TestPsScript(unittest.TestCase):
     def test_escapes_single_quotes(self):
         # a path with a single quote must be doubled so it can't break the PS literal
         s = ws.powershell_create_shortcut_script(r"C:\a'b\cc.lnk", r"D:\o'k\claude-continue.exe", r"D:\o'k")
+        # a profile folder with a typographic apostrophe is quoted too
+        t = ws.powershell_create_shortcut_script("C:\\Users\\O’Brien\\cc.lnk", "D:\\a.exe", "D:\\")
+        self.assertIn("CreateShortcut('C:\\Users\\O’’Brien\\cc.lnk')", t)
         self.assertIn("'C:\\a''b\\cc.lnk'", s)
         self.assertIn("'D:\\o''k\\claude-continue.exe'", s)
 

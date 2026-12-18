@@ -220,15 +220,24 @@ class TestResolveRefusesUnusableValues(unittest.TestCase):
                 self.assertIsNone(config.resolve(config_path=self.path).every_hours)
 
     def test_the_command_line_interval_has_the_same_bounds(self):
+        import argparse
         self.assertEqual(config.every_hours_arg("0"), 0)     # off
         self.assertEqual(config.every_hours_arg("0.5"), 0.5)
-        for raw in ("0.001", "-1", "1e-310", "1e300"):
-            with self.assertRaises(ValueError):
+        for raw in ("0.001", "-1", "1e-310", "1e300", "soon"):
+            with self.assertRaises(argparse.ArgumentTypeError) as e:
                 config.every_hours_arg(raw)
+            self.assertIn("1 minute", str(e.exception))  # says why, not a function name
+
+    def test_a_zero_interval_in_the_file_is_off_without_a_warning(self):
+        self.path.write_text('{"every_hours": 0}', encoding="utf-8")
+        with mock.patch("claude_continue.config._warn") as warn:
+            self.assertIsNone(config.resolve(config_path=self.path).every_hours)
+        warn.assert_not_called()
 
     def test_a_repeat_interval_must_be_a_minute_or_more(self):
         # 0 or less raised at the first plan; 1e-310 overflowed it.
         for text in ('{"every_hours": 0}', '{"every_hours": -2}', '{"every_hours": 1e-310}'):
+            # (0 is off, without a warning; the others are refused)
             self.path.write_text(text, encoding="utf-8")
             self.assertIsNone(config.resolve(config_path=self.path).every_hours)
         with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_EVERY_HOURS": "1e-310"}):

@@ -139,9 +139,15 @@ _MIN_HOURS = 1 / 60
 def every_hours_arg(raw: str) -> float:
     """argparse type for ``--every``: 0 (off) or one minute to the largest interval;
     anything else is refused at the command line rather than at the first plan."""
-    number = float(raw)
-    if number != 0 and not _in_range("every_hours", number):
-        raise ValueError(raw)
+    import argparse
+    try:
+        number = float(raw)
+        ok = number == 0 or _in_range("every_hours", number)
+    except ValueError:
+        ok = False
+    if not ok:
+        raise argparse.ArgumentTypeError(
+            "%r: give hours, 0 (off) or from 1 minute (0.0167) to %d" % (raw, _MAX_HOURS))
     return number
 
 
@@ -212,6 +218,8 @@ def _coerce_file_value(name: str, value):
             return (False, None)
         try:
             number = float(value) if isinstance(value, str) else value
+            if name in _FLOAT_FIELDS and isinstance(number, (int, float)) and number == 0:
+                return (True, None)  # 0: off, as in the environment and --every 0
             if not isinstance(number, (int, float)) or not _in_range(name, number):
                 return (False, None)  # JSON's Infinity/NaN, "1e999", or 1e100
             return (True, int(number) if name in _INT_FIELDS else float(number))

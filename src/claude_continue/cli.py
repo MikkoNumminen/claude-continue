@@ -99,7 +99,7 @@ def add_action_args(p: argparse.ArgumentParser, *, dry_run: bool = False) -> Non
     t.add_argument("--at", default=None, metavar="HH:MM",
                    help="fixed fire time (fixed-schedule mode, no ccusage)")
     t.add_argument("--every", dest="every_hours", type=every_hours_arg, default=None, metavar="H",
-                   help="fire every H hours (fixed-schedule mode)")
+                   help="fire every H hours (fixed-schedule mode; at least 1 minute, 0 = off)")
     t.add_argument("--anchor", default=None, metavar="HH:MM", help="anchor time for --every")
 
     if dry_run:
