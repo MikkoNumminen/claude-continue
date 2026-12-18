@@ -198,6 +198,16 @@ deletes what a watch would use. A Remove that fails says so in its dialog.
   field's time is not used (as in 0.15.2). Showing the schedule instead of the field
   is not built.
 
+## Not reviewed by Codex
+
+Codex's usage limit closed before its last rounds and the run was finished without
+them: Codex never ran a final round on the whole diff of this branch, and it last
+reviewed the branch at `f087153`. These commits were reviewed by Claude only:
+`1a9a254` (the help scrolls; exec and model-cap wording), `a7152fa` (help lines
+counted as Tk wraps them; the help kept on screen; exec re-runs), `d16054e` (a wide
+word never counted a line short), this note, and the merges of `fix/audit-2026-12`
+into this branch (that branch lists its own in the audit, section 6).
+
 ## What the tests prove and don't
 
 The pure helpers (`fire_view`, `primary_label`, `status_text`, `reset_controls_state`,
