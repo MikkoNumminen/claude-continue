@@ -1595,6 +1595,15 @@ class TestResetCommitState(unittest.TestCase):
         self.assertEqual(reset_commit_state(raw, "00:10", 0, now=raw - timedelta(hours=1))[0],
                          20 * 60)
 
+    def test_a_kept_correction_whose_time_has_come_still_starts(self):
+        # -1 h in force, estimate 14:00, field 13:00, Start at 13:30: re-committing
+        # the shown time must not refuse it as past (it fires now, as it always did).
+        raw = _local_raw(14, 0)
+        now = raw - timedelta(minutes=30)
+        self.assertEqual(reset_commit_state(raw, "13:00", -3600, now=now), (-3600, None, None))
+        # but the same time typed anew, over another correction, is refused
+        self.assertEqual(reset_commit_state(raw, "13:00", 0, now=now)[2], HINT_PAST_TIME)
+
     def test_a_far_correction_already_in_force_is_not_refused_again(self):
         # reset_offset over 5 h from the config: the shown time is re-committed at
         # every Start, and refusing it blocked every start.

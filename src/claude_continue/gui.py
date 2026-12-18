@@ -929,7 +929,7 @@ def parse_reset_input(raw_reset, text: str):
 
 
 def reset_commit_state(raw_reset, text: str, current_offset: int, current_clock=None,
-                       now: datetime | None = None):
+                       now: datetime | None = None, in_force: int | None = None):
     """Pure decision for committing the "Fire at" field: ``(offset, clock, error)``.
 
     ``clock`` is an ``(hour, minute)`` typed while there is no estimate to measure
@@ -956,7 +956,12 @@ def reset_commit_state(raw_reset, text: str, current_offset: int, current_clock=
     if raw_reset is None:
         return (current_offset, (hh, mm), None)
     offset = offset_from_clock(raw_reset, hh, mm)
-    if now is not None and raw_reset + timedelta(seconds=offset) <= now:
+    if in_force is None:
+        in_force = current_offset
+    # (Not for the correction in force when the field was entered: the shown time is
+    # re-committed at every Start, and a kept correction whose time has come is the
+    # user's — it fires now, as it always did.)
+    if now is not None and offset != in_force and raw_reset + timedelta(seconds=offset) <= now:
         # The nearest HH:MM to the estimate has gone: a target in the past fires at
         # once, whatever the button said. The next one, if it is still a correction
         # of this window; otherwise say so.
@@ -1322,7 +1327,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     except (TypeError, ValueError):
         _seed_offset = 0
     # "clock": an (hour, minute) typed while there was no estimate (reset_commit_state)
-    override: dict[str, Any] = {"offset": _seed_offset, "bad": False, "clock": None}
+    override: dict[str, Any] = {"offset": _seed_offset, "bad": False, "clock": None,
+                                "entered": _seed_offset}
     # "seen": largest content size the window has been fitted to, None until the first
     # fit; "capped": see capped_in; "told"/"warned": the watch error, and whether the current run of warnings,
     # was already taken care of (see tell_if_hidden)
@@ -1828,7 +1834,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             return  # settings are locked while watching; ignore a stray late commit
         offset, clock, error = reset_commit_state(poll["reset_at"], reset_entry.get(),
                                                   override["offset"], override["clock"],
-                                                  now=datetime.now(timezone.utc))
+                                                  now=datetime.now(timezone.utc),
+                                                  in_force=override["entered"])
         override["offset"], override["clock"] = offset, clock
         override["bad"] = error is not None
         if error is not None:
@@ -1860,6 +1867,13 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
 
     reset_entry.bind("<Return>", commit_on_return)
     reset_entry.bind("<FocusOut>", commit_reset_time)
+
+    def remember_in_force(_e=None):
+        # The correction in force as the field is entered: a commit on every key
+        # mustn't make a half-typed value the one later keys are measured from.
+        override["entered"] = override["offset"]
+
+    reset_entry.bind("<FocusIn>", remember_in_force, add="+")
     # Checked as it is typed: the error, the countdown and the button's time follow
     # the field, not the last time it was left.
     reset_entry.bind("<KeyRelease>", commit_reset_time)

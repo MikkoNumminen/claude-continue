@@ -831,6 +831,29 @@ class TestNoWindowButSessionsParked(unittest.TestCase):
         self.assertEqual(len(fired), 2)
         self.assertLess(fired[1] - fired[0], timedelta(hours=1))
 
+    def test_a_typed_time_used_by_the_sessions_is_not_warned_about_later(self):
+        # 08:00 typed at 06:00, parked sessions continued at 08:00, then a window: the
+        # typed time did its job, and isn't measured against that window.
+        at = (utc(2026, 6, 14, 8)).astimezone()
+        T0 = utc(2026, 6, 14, 6)
+        fc = FakeClock(T0)
+        logger = mock.Mock()
+        fired = []
+
+        def get_block(t):
+            return block(1, utc(2026, 6, 14, 12)) if fired else None
+
+        with mock.patch("claude_continue.osenv.detect", return_value="windows"):
+            watch.run(cfg(keystroke_all=True, require_limit=True), logger=logger,
+                      clock=fc.now, sleep=fc.sleep, get_block=get_block,
+                      perform=lambda c, dry_run=False: fired.append(fc.now()) or ["s"],
+                      snapshot=lambda: action_mod.Snapshot(known=True, ready=0 if fired else 1),
+                      stop=lambda: fc.now() > utc(2026, 6, 14, 9), use_lock=False,
+                      fire_clock=(at.hour, at.minute))
+        self.assertEqual(fired[:1], [utc(2026, 6, 14, 8)])
+        warned = " ".join(str(c.args[0]) for c in logger.warning.call_args_list)
+        self.assertNotIn("more than 5 h", warned)
+
     def test_a_parked_session_is_resumed_without_a_window(self):
         T0, fired = self._run(lambda now: action_mod.Snapshot(known=True, ready=1),
                               max_fires=1, stops_after=200)
