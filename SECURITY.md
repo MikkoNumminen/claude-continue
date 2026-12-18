@@ -53,7 +53,7 @@ one-dir install **folder** (the exe's parent). On Windows that folder is deleted
 other files is refused, and so is a `%`-bearing (cmd-unsafe) path. A failed
 self-delete is surfaced, not hidden. When a step before it fails (the agent, the
 settings), the app is kept, so an agent that is still there doesn't point at a
-missing app; when the agent stays, so do the settings it runs with.
+missing app; when the agent can't be shown removed, the settings it runs with stay too.
 
 ## Supported versions
 

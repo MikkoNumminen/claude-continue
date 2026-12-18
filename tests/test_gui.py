@@ -1698,7 +1698,14 @@ class TestRemoveOutcome(unittest.TestCase):
         self.assertNotIn("manually", text)
         phase, text = remove_outcome({"frozen": False, "bundle_scheduled": False,
                                       "kept_settings": True}, ["agent removal failed: x"])
+        self.assertTrue(text.startswith("Removed what it could. Your settings are kept: "))
+        self.assertIn("runs with them. These steps failed:", text)
+        # frozen with no app to schedule: the settings are said, and no "manually"
+        phase, text = remove_outcome({"frozen": True, "bundle_scheduled": False,
+                                      "bundle": None, "agent_failed": True,
+                                      "kept_settings": True}, ["agent removal failed: x"])
         self.assertIn("settings are kept", text)
+        self.assertNotIn("manually", text)
 
     def test_done_when_the_app_goes_or_isnt_frozen(self):
         # the delete helper waits for the window: it closes at once

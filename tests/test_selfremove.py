@@ -184,12 +184,13 @@ class TestOnlyTheAppsOwnFolderIsDeleted(unittest.TestCase):
         with mock.patch("claude_continue.winshortcut.unregister"), \
              mock.patch.object(selfremove.scheduler, "uninstall",
                                side_effect=RuntimeError("denied")), \
-             mock.patch.object(selfremove, "leftover_paths", return_value=["/cfg"]) as paths, \
-             mock.patch.object(selfremove, "leftover_files", return_value=["/lock"]) as files, \
+             mock.patch.object(selfremove, "leftover_paths",
+                               side_effect=AssertionError("settings were to be deleted")), \
+             mock.patch.object(selfremove, "leftover_files",
+                               side_effect=AssertionError("locks were to be deleted")), \
              mock.patch.object(selfremove, "removal_target", return_value=None):
+            # (no paths are handed out: were the guard gone, nothing real is deleted)
             summary = selfremove.remove(purge_config=True)
-        paths.assert_not_called()
-        files.assert_not_called()
         self.assertTrue(summary["kept_settings"])
         self.assertEqual(summary["deleted"], [])
 

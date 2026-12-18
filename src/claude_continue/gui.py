@@ -855,24 +855,27 @@ def remove_outcome(summary, errs):
     - "done": done, or the delete helper waits for the window, which then closes
       at once (the helper's wait is capped; a dialog could outlast it)."""
     from .selfremove import BUNDLE_NOT_SCHEDULED
+    # DECISION U28: said in every outcome where the agent couldn't be shown removed
+    settings = (" Your settings are kept: the agent couldn't be shown removed, and it "
+                "runs with them." if summary.get("kept_settings") else "")
     if not (summary["frozen"] and not summary["bundle_scheduled"]):
         if errs and not summary["bundle_scheduled"]:
-            kept = (" Your settings are kept: the agent that is still there runs "
-                    "with them." if summary.get("kept_settings") else "")  # DECISION U28
-            return ("done_warn", "Removed what it could;%s these steps failed:\n\n"
-                    % kept + "\n".join(errs))
+            return ("done_warn", "Removed what it could.%s These steps failed:\n\n"
+                    % settings + "\n".join(errs))
         return ("done", None)
     if summary.get("kept"):  # DECISION U28
         text = ("Removed what it could, and kept the app so Remove can run again "
                 "once this is fixed.")
-        if summary.get("kept_settings"):
-            text += " Your settings are kept too: the agent that is still there runs with them."
+    elif summary.get("agent_failed"):
+        # not "delete it manually": an agent that may still be there runs it
+        text = "Removed what it could, but couldn't delete the app itself."
     elif [e for e in errs if not e.startswith(BUNDLE_NOT_SCHEDULED)]:
         text = ("Removed what it could, but couldn't delete the app itself — "
                 "please delete it manually.")
     else:
         text = ("Removed your settings and the background agent, but couldn't "
                 "delete the app itself — please delete it manually.")
+    text += settings
     if summary.get("bundle"):
         text += "\n%s" % summary["bundle"]
     if errs:

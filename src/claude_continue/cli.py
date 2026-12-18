@@ -398,7 +398,7 @@ def cmd_uninstall(args) -> int:
         for p in summary["deleted"]:
             print("deleted %s" % p)
         if summary.get("kept_settings"):  # DECISION U28
-            print("kept your settings: the agent that is still there runs with them.")
+            print("kept your settings: the agent couldn't be shown removed, and it runs with them.")
         if summary["bundle"] and summary["bundle_scheduled"]:
             print("the app will delete itself (%s) once this process exits." % summary["bundle"])
         elif summary.get("kept"):  # DECISION U28
