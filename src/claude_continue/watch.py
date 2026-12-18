@@ -104,7 +104,8 @@ def _use_typed_time(fire_clock, cfg: Config, logger):
 
 
 def _next_plan(cfg: Config, now: datetime, get_block: BlockGetter, logger,
-               fired: Optional[dict] = None, fire_clock=None) -> _Plan:
+               fired: Optional[dict] = None, fire_clock=None,
+               fire_at: Optional[datetime] = None) -> _Plan:
     # A configured fixed schedule is treated as the primary trigger.
     if cfg.at or cfg.every_hours:
         target = schedule.fixed_target(
@@ -127,7 +128,15 @@ def _next_plan(cfg: Config, now: datetime, get_block: BlockGetter, logger,
 
     settled = None
     if fire_clock is not None:
-        settled = schedule.settle_typed_time(block.reset_at, fire_clock[0], fire_clock[1], now)
+        # The instant the window handed over (``fire_at``) when it is a correction of
+        # this window: re-deriving it from HH:MM picked the other of the two 02:30s on
+        # the night the clocks go back, an hour off what the window showed.
+        if fire_at is not None and fire_at > now and abs(
+                (fire_at - block.reset_at).total_seconds()) <= schedule.MAX_CORRECTION_S:
+            settled = int(round((fire_at - block.reset_at).total_seconds()))
+        else:
+            settled = schedule.settle_typed_time(block.reset_at, fire_clock[0],
+                                                 fire_clock[1], now)
         if settled is None:
             logger.warning("the typed time %02d:%02d is more than 5 h from this window's "
                            "reset (%s); using the estimate", fire_clock[0], fire_clock[1],
@@ -503,7 +512,7 @@ def run(
                 pending = pending_block = None
             else:
                 plan = _next_plan(cfg, clock(), get_block, logger, fired_targets,
-                                  fire_clock=fire_clock)
+                                  fire_clock=fire_clock, fire_at=typed_floor)
                 if plan.settled_offset is not None:
                     cfg = replace(cfg, reset_offset=plan.settled_offset)
                     # cc_settled_offset lets a GUI show, and keep, what the loop runs on

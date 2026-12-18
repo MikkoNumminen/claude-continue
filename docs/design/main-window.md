@@ -20,12 +20,12 @@ Top to bottom, left-aligned, one column:
 | --- | --- | --- |
 | header | status dot + status | yes (last) |
 | caption | "CONTINUE AT" | yes |
-| time row | entry · time left · "Use estimate" (only when a time was typed) | no |
+| time row | entry · time left · "Use estimate" (only when the time differs from the estimate) | no |
 | hint | where the time comes from, or the input error | yes (last when it is an error) |
 | limit | "Only continue sessions that hit the limit" checkbox | no |
 | limit hint | only when the setting couldn't be saved | yes |
 | action | the main button, or while watching: "Watching · continues at HH:MM" + "Stop watching" | no |
-| note | "Sends nothing until then." | yes |
+| note | "Sends nothing until then." ("Sends at once." when the time shown has passed, and the button reads "Continue now") | yes |
 | sessions card | the Claude instances list | yes (first) |
 | quota | "Keep a usage window open" | no |
 | update status | version line | yes |
@@ -92,6 +92,16 @@ way; an empty label takes no space (`grid_remove`).
 - **Keyboard**: every control is reachable with Tab and has a visible focus ring
   (text colour, 1 px; the accent foreground on the main button). Escape closes
   "How it works".
+  When the main button and the watch panel swap, the keyboard moves with them
+  (to "Stop watching" after Start, back to the main button after Stop), and a
+  press within half a second of a swap is ignored (`swap_settled`), so the second
+  click of a double-click never lands on the control that just took the place.
+  Stop repaints at once. The field's tooltip is not shown over its error.
+- **What the time means**: before Start it is the reset (estimated, or typed);
+  while watching it is the moment the loop is armed for, the reset plus the buffer,
+  or where a typed time still pending settles on a window that appeared since.
+  When the time shown has passed, the main button reads "Continue now" and the note
+  "Sends at once.": pressing it fires within seconds.
 - **Spacing**: one scale for the gaps between rows and groups (4, 8, 16, 24 px at 100 %;
   4 inside a group, 16 between groups, 24 before the sessions card), multiplied by the display scale
   (`ui_scale` from `winfo_fpixels("1i") / 96`, at least 1). Wrap lengths, the status dot

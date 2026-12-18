@@ -900,6 +900,22 @@ class TestAFireTimeTypedBeforeAnyWindow(unittest.TestCase):
         typed = (T0 - timedelta(hours=1)).astimezone()
         self.assertEqual(self._first_fire(typed, reset, T0), reset)
 
+    def test_the_instant_the_window_handed_over_is_the_one_settled(self):
+        # On the night the clocks go back, 02:30 comes twice; re-deriving it from
+        # HH:MM picked the one nearest the reset, an hour after the instant the
+        # window kept and showed. The handed-over instant wins when it fits.
+        T0, reset = utc(2026, 6, 14, 6), utc(2026, 6, 14, 8)
+        fire_at = reset - timedelta(minutes=40)
+        other = 3600  # what a re-derivation from HH:MM would give on such a night
+        with mock.patch.object(watch.schedule, "settle_typed_time", return_value=other):
+            plan = watch._next_plan(cfg(buffer=0), T0, lambda t: block(1, reset),
+                                    mock.Mock(), fire_clock=(1, 2), fire_at=fire_at)
+            self.assertEqual(plan.settled_offset, -40 * 60)
+            # without it (or when it is no correction of this window), as before
+            plan = watch._next_plan(cfg(buffer=0), T0, lambda t: block(1, reset),
+                                    mock.Mock(), fire_clock=(1, 2))
+            self.assertEqual(plan.settled_offset, other)
+
     def test_the_settled_correction_is_reported_for_the_window(self):
         T0, reset = utc(2026, 6, 14, 6), utc(2026, 6, 14, 8)
         logger = mock.Mock()

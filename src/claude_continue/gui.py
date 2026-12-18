@@ -745,7 +745,7 @@ def format_countdown(seconds: int) -> str:
     Truncates rather than rounds, like any countdown (4h 27m 59s is still 4h 27m).
     Pure and testable."""
     if seconds <= 0:
-        return "due now"
+        return DUE_NOW
     if seconds < 60:
         return "in under a minute"
     hours, mins = divmod(seconds // 60, 60)
@@ -779,6 +779,8 @@ SESSIONS_NOT_LISTED = "not shown here"
 HINT_FAR_TIME = "Over 5 hours from the estimate"
 _MAX_CORRECTION_S = 5 * 3600
 NOTE_IDLE = "Sends nothing until then."
+NOTE_NOW = "Sends at once."  # the time shown has passed: the button continues now
+DUE_NOW = "due now"
 LIMIT_NOT_SAVED = "Not saved"  # under the switch when saving fails
 # Every hint the fire time can show, and the note under the action: one of each is
 # on screen at a time, and the budget test adds the longest of each.
@@ -805,6 +807,12 @@ def fire_view(raw_reset, offset_seconds: int, *, watching: bool = False,
     if watching and armed is not None:
         corrected = armed.astimezone()
     elif raw_reset is not None:
+        if watching and clock is not None:
+            # A typed time still pending: the loop settles it on this window when it
+            # next looks (or, over five hours from it, fires at the estimate), not on
+            # the correction from before. Shown so until the loop is armed.
+            settled = schedule.settle_typed_time(raw_reset, clock[0], clock[1], now)
+            offset_seconds = 0 if settled is None else settled
         # The offset goes on the UTC instant and is localised after (see
         # offset_from_clock): a local datetime would keep the pre-DST offset.
         corrected = (raw_reset + timedelta(seconds=offset_seconds)).astimezone()
@@ -836,9 +844,13 @@ def fire_view(raw_reset, offset_seconds: int, *, watching: bool = False,
     return ("", "", HINT_NO_WINDOW + kept)
 
 
-def primary_label(time_text: str) -> str:
+def primary_label(time_text: str, due: bool = False) -> str:
     """The primary button: what pressing it does. It starts a wait and sends
-    nothing now, so it names the time it waits for."""
+    nothing now, so it names the time it waits for; when that time has passed
+    (``due``: a correction kept from before, an estimate running early), pressing
+    it continues at once, and it says so."""
+    if due:
+        return "Continue now"
     if time_text:
         return "Wait until %s, then continue" % time_text
     return "Wait for the reset, then continue"
@@ -868,14 +880,30 @@ def watch_panel_text(*, quota: bool, time_text: str, stopping: bool) -> str:
     return "Watching · continues %s" % when
 
 
-def watch_commands(controller, watch_mode, start_watch):
+# The primary button and the watch panel's Stop share one place: a press this soon
+# after it swapped is the second click of a double-click meant for the other one.
+SWAP_HOLD_S = 0.5
+
+
+def swap_settled(swapped_at: float, now: float) -> bool:
+    """Whether the action place has shown what it shows long enough to take a press
+    (``SWAP_HOLD_S``). Pure."""
+    return now - swapped_at >= SWAP_HOLD_S
+
+
+def watch_commands(controller, watch_mode, start_watch, ready=lambda: True,
+                   repaint=lambda: None):
     """What the primary, quota and "Stop watching" buttons do. Stop stops a watch of
     either kind (the panel replaces the primary button while watching, so a stop that
-    only the start buttons could give left the panel's Stop doing nothing)."""
+    only the start buttons could give left the panel's Stop doing nothing). A press
+    while ``ready()`` is false (the place just swapped) does nothing; a stop repaints
+    at once, so the first click is seen to work."""
     def busy():
         return controller.is_watching() or controller.is_stopping()
 
     def primary():
+        if not ready():
+            return
         if busy():
             if not watch_mode["quota"]:
                 controller.request_stop()  # non-blocking
@@ -883,6 +911,8 @@ def watch_commands(controller, watch_mode, start_watch):
             start_watch(quota=False)
 
     def quota():
+        if not ready():
+            return
         if busy():
             if watch_mode["quota"]:
                 controller.request_stop()
@@ -890,8 +920,11 @@ def watch_commands(controller, watch_mode, start_watch):
             start_watch(quota=True)
 
     def stop():
+        if not ready():
+            return
         if busy():
             controller.request_stop()
+            repaint()
 
     return {"primary": primary, "quota": quota, "stop": stop}
 
@@ -910,8 +943,9 @@ def how_it_works(cfg, require_limit: bool) -> str:
         "Keep a usage window open: opens a fresh usage window at each reset, so your "
         "5-hour windows run back to back, and one at once if none is open. It sends a "
         "short headless request and types into no terminal.",
-        "Nothing is typed into a terminal before the time shown. The time is the reset; "
-        "the app continues a minute or two after it, as set by the buffer.",
+        "Nothing is typed into a terminal before the time shown. Before you start, the "
+        "time is the reset; the app continues a minute or two after it, as set by the "
+        "buffer, and while watching the time shown is that moment.",
     ))
 
 
@@ -1667,6 +1701,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             text = text()
         if not text or not widget.winfo_ismapped():
             return
+        if widget is reset_entry and override["bad"]:
+            return  # it would sit on the error under the field, which says more
         win = tk.Toplevel(root)
         win.wm_overrideredirect(True)
         frame = ttk.Frame(win, style="Card.TFrame", padding=(8, 4))
@@ -1897,10 +1933,17 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
 
         threading.Thread(target=work, daemon=True).start()
 
-    def render_action(watching, stopping, time_text):
+    # When the primary button and the watch panel last swapped (a press that soon
+    # after is ignored, see swap_settled), and whether the time shown is due now.
+    action_place = {"swapped": float("-inf"), "due": False}
+
+    def render_action(watching, stopping, time_text, due=False):
         # Idle: the primary button, named after what it does. Watching: in its place,
         # the state, the fire time and Stop watching.
+        focus = str(root.tk.call("focus"))
         if watching or stopping:
+            if button.winfo_manager():
+                action_place["swapped"] = time.monotonic()
             button.pack_forget()
             panel_text.config(text=watch_panel_text(quota=watch_mode["quota"],
                                                     time_text=time_text, stopping=stopping))
@@ -1908,17 +1951,24 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                                state="disabled" if stopping else "normal")
             if not watch_panel.winfo_manager():
                 watch_panel.pack(fill="x")
+                if focus in ("", ".", str(root), str(button), str(quota_button)):
+                    stop_button.focus_set()  # the keyboard lands on what is there now
             quota_button.config(state="disabled")
         else:
+            if watch_panel.winfo_manager():
+                action_place["swapped"] = time.monotonic()
             watch_panel.pack_forget()
             # Refuses to start on a time that isn't one; the error beside the field
             # says why, and the keyboard goes back there. Nor while an update installs
             # (DECISION U3), which the note under the button says.
             startable = can_start_watch(upd["phase"])
-            button.config(text=primary_label(time_text),
+            action_place["due"] = due
+            button.config(text=primary_label(time_text, due=due),
                           state="normal" if startable and not override["bad"] else "disabled")
             if not button.winfo_manager():
                 button.pack(fill="x")
+                if focus == str(stop_button):
+                    (button if startable and not override["bad"] else root).focus_set()
             quota_button.config(state="normal" if startable else "disabled")
 
     def render_reset_field():
@@ -1981,7 +2031,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                 reset_entry.focus_set()  # don't strand the keyboard on a hidden control
             reset_estimate_btn.pack_forget()
         render_action(watching, controller.is_stopping(),
-                      entry_text if left and not override["bad"] else "")
+                      entry_text if left and not override["bad"] else "",
+                      due=left == DUE_NOW and not override["bad"])
 
     def expire_typed_time():
         # A time typed with no estimate whose moment has passed (a watch stopped
@@ -2123,7 +2174,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         else:
             set_dot(palette["idle"])
             if can_start_watch(upd["phase"]):
-                note.configure(text=NOTE_IDLE, foreground=palette["muted"])
+                note.configure(text=NOTE_NOW if action_place["due"] else NOTE_IDLE,
+                               foreground=palette["muted"])
             else:
                 note.configure(text=NOTE_UPDATING, foreground=_NOTE_WARN)  # DECISION U3
         if win_instances_mode(app_cfg):
@@ -2211,7 +2263,10 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         render_reset_field()  # lock the field NOW, not on the next refresh tick (~1s later)
         poll_ccusage()
 
-    commands = watch_commands(controller, watch_mode, start_watch)
+    commands = watch_commands(
+        controller, watch_mode, start_watch,
+        ready=lambda: swap_settled(action_place["swapped"], time.monotonic()),
+        repaint=lambda: render_reset_field())
     for widget, key in ((button, "primary"), (quota_button, "quota"), (stop_button, "stop")):
         widget.config(command=commands[key])
 

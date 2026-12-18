@@ -55,6 +55,9 @@ from claude_continue.gui import (
     UPDATE_WAITS_FOR_WATCH,
     HINT_PAST_TIME,
     watch_commands,
+    swap_settled,
+    NOTE_NOW,
+    DUE_NOW,
     update_prompt_text,
     status_text,
     watch_panel_text,
@@ -1313,6 +1316,27 @@ class TestWatchCommands(unittest.TestCase):
             watch_commands(c, {"quota": quota}, mock.Mock())["stop"]()
             c.request_stop.assert_called_once_with()
 
+    def test_a_press_just_after_the_place_swapped_does_nothing(self):
+        # Stop and the primary button share one place: the second click of a double
+        # click on Stop landed on the primary button and started a new watch.
+        self.assertFalse(swap_settled(10.0, 10.2))
+        self.assertTrue(swap_settled(10.0, 10.5))
+        start = mock.Mock()
+        c = self._controller(False)
+        cmds = watch_commands(c, {"quota": False}, start, ready=lambda: False)
+        cmds["primary"]()
+        cmds["quota"]()
+        start.assert_not_called()
+        c = self._controller(True)
+        watch_commands(c, {"quota": False}, start, ready=lambda: False)["stop"]()
+        c.request_stop.assert_not_called()
+
+    def test_stop_repaints_at_once(self):
+        c, repaint = self._controller(True), mock.Mock()
+        watch_commands(c, {"quota": False}, mock.Mock(), repaint=repaint)["stop"]()
+        c.request_stop.assert_called_once_with()
+        repaint.assert_called_once_with()
+
     def test_the_start_buttons_start_their_own_kind(self):
         start = mock.Mock()
         cmds = watch_commands(self._controller(False), {"quota": False}, start)
@@ -1377,6 +1401,36 @@ class TestWindowWords(unittest.TestCase):
         self.assertEqual(primary_label("09:21"), "Wait until 09:21, then continue")
         self.assertEqual(primary_label(""), "Wait for the reset, then continue")
 
+    def test_a_time_already_passed_says_it_continues_now(self):
+        # A correction kept from before (-30 min on a 14:00 estimate, at 13:45): the
+        # field shows 13:30, due now. "Wait until 13:30" and "Sends nothing until
+        # then" were false: the loop fires within seconds.
+        now = datetime(2026, 6, 14, 13, 45, tzinfo=timezone.utc)
+        shown, left, _hint = fire_view(now + timedelta(minutes=15), -30 * 60, now=now,
+                                       source="ccusage")
+        self.assertEqual(left, DUE_NOW)
+        self.assertEqual(primary_label(shown, due=left == DUE_NOW), "Continue now")
+        self.assertLessEqual(len(NOTE_NOW.split()), len(NOTE_IDLE.split()))
+        # ahead of now, it still waits
+        later = fire_view(now + timedelta(hours=1), 0, now=now, source="ccusage")
+        self.assertNotEqual(later[1], DUE_NOW)
+
+    def test_while_watching_a_pending_typed_time_shows_where_it_settles(self):
+        # 21:00 typed with no window, Start at 19:00; at 19:05 a window resetting at
+        # 23:00 appears before the loop looks again: the field showed 23:00, the loop
+        # fires at 21:00.
+        now = datetime(2026, 6, 14, 19, 5).astimezone().astimezone(timezone.utc)
+        reset = now + timedelta(hours=3, minutes=55)
+        typed = (now + timedelta(hours=1, minutes=55)).astimezone()
+        shown = fire_view(reset, 0, watching=True, now=now, source="ccusage",
+                          clock=(typed.hour, typed.minute))[0]
+        self.assertEqual(shown, typed.strftime("%H:%M"))
+        # over five hours from the window: the loop fires at the estimate (T12)
+        far = (reset + timedelta(hours=6)).astimezone()
+        self.assertEqual(fire_view(reset, 600, watching=True, now=now, source="ccusage",
+                                   clock=(far.hour, far.minute))[0],
+                         reset.astimezone().strftime("%H:%M"))
+
     def test_the_watch_panel_shows_state_and_time(self):
         self.assertEqual(watch_panel_text(quota=False, time_text="09:21", stopping=False),
                          "Watching · continues at 09:21")
@@ -1414,7 +1468,8 @@ class TestWindowWords(unittest.TestCase):
         update_lines += [UPDATE_LINE_READY % "v0.16.0", UPDATE_LINE_WAITS % "v0.16.0"]
         headings = [instance_rows(i, n)[0][0] for i, n in (
             (None, ""), (None, SESSIONS_NOT_LISTED), ([], ""))] + ["Claude instances (3):"]
-        total = (max(words(h) for h in hints) + words(LIMIT_NOT_SAVED) + words(NOTE_IDLE)
+        total = (max(words(h) for h in hints) + words(LIMIT_NOT_SAVED)
+                 + max(words(NOTE_IDLE), words(NOTE_NOW))
                  + max(words(h) for h in headings) + max(words(u) for u in update_lines))
         self.assertLessEqual(total, 25)
         # and each is one short line, not a paragraph
