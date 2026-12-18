@@ -411,6 +411,8 @@ def cmd_uninstall(args) -> int:
         elif summary["frozen"]:
             where = " (%s)" % summary["bundle"] if summary["bundle"] else ""
             print("couldn't delete the app bundle%s — please remove it manually." % where)
+        elif summary.get("agent_failed"):  # DECISION U28: the agent may still run it
+            print("running from source — nothing to self-delete.")
         else:
             print("running from source — nothing to self-delete (remove the repo, or `pip uninstall claude-continue`).")
         # a step that failed, or an app left in place, is not a full removal

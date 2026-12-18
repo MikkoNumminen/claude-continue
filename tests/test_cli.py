@@ -207,6 +207,12 @@ class TestUninstallApp(unittest.TestCase):
              mock.patch("builtins.print") as out:
             cli.cmd_uninstall(args)
         self.assertNotIn("manually", " ".join(str(c.args[0]) for c in out.call_args_list))
+        # from source: not "remove the repo" either
+        summary = dict(summary, frozen=False)
+        with mock.patch.object(selfremove, "remove", return_value=summary), \
+             mock.patch("builtins.print") as out:
+            cli.cmd_uninstall(args)
+        self.assertNotIn("remove the repo", " ".join(str(c.args[0]) for c in out.call_args_list))
 
     def test_a_partial_removal_exits_1(self):
         from claude_continue import selfremove
