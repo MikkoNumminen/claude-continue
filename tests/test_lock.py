@@ -15,7 +15,8 @@ class TestPidLock(unittest.TestCase):
 
     def tearDown(self):
         try:
-            for leftover in (self.path, Path(str(self.path) + ".lock")):
+            for leftover in (self.path, Path(str(self.path) + ".lock"),
+                             Path(str(self.path) + ".start")):
                 if leftover.exists():
                     leftover.unlink()
             os.rmdir(self.dir)
@@ -96,6 +97,29 @@ class TestPidLock(unittest.TestCase):
         lock = PidLock(self.path, alive=lambda pid: True, started=lambda pid: 1000)
         with self.assertRaises(AlreadyRunning):
             lock.acquire()
+
+    def test_the_pidfile_stays_readable_by_older_builds(self):
+        # They read it with int(): "<pid> <start>" was stale to them, so they deleted
+        # it and ran a second watch beside this one.
+        lock = PidLock(self.path, started=lambda pid: 1234)
+        lock.acquire()
+        self.addCleanup(lock.release)
+        self.assertEqual(int(self.path.read_text().strip()), os.getpid())
+        self.assertEqual(Path(str(self.path) + ".start").read_text(), "%d 1234" % os.getpid())
+
+    def test_a_reused_pid_is_told_apart_by_the_start_file(self):
+        self.path.write_text("4242")
+        Path(str(self.path) + ".start").write_text("4242 1000")
+        lock = PidLock(self.path, alive=lambda pid: True,
+                       started=lambda pid: 2000 if pid == 4242 else None)
+        lock.acquire()  # the start time differs: not the holder
+        self.assertEqual(self.path.read_text().strip(), str(os.getpid()))
+
+    def test_a_start_file_left_by_another_pid_is_ignored(self):
+        self.path.write_text("4242")
+        Path(str(self.path) + ".start").write_text("777 1000")
+        with self.assertRaises(AlreadyRunning):  # the pid alone is trusted
+            PidLock(self.path, alive=lambda pid: True, started=lambda pid: 2000).acquire()
 
     def test_a_pidfile_from_an_older_build_still_holds(self):
         self.path.write_text("4242")

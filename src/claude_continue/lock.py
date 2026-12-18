@@ -99,8 +99,8 @@ class AlreadyRunning(Exception):
 
 
 def _parse(text: str):
-    """``(pid, start)`` from a pidfile: ``"<pid>"`` (older builds) or ``"<pid> <start>"``.
-    ``(None, None)`` when it holds no pid."""
+    """``(pid, start)`` from a pidfile (``"<pid>"``) or its start file
+    (``"<pid> <start>"``). ``(None, None)`` when it holds no pid."""
     parts = text.split()
     try:
         pid = int(parts[0])
@@ -119,6 +119,10 @@ class PidLock:
     def __init__(self, path: Path = DEFAULT_PIDFILE, *, alive=None, started=None,
                  clock=time.time, nap=time.sleep):
         self.path = Path(path)
+        # The holder's start time lives beside the pidfile, not in it: builds before
+        # it read the pidfile with int(), took "<pid> <start>" for stale, deleted it
+        # and ran a second watch. Tied to its pid, so one left by another is ignored.
+        self.start_path = Path(str(path) + ".start")
         self._acquired = False
         self._alive = alive or _alive
         self._started = started or _started
@@ -156,6 +160,8 @@ class PidLock:
                 except FileNotFoundError:
                     continue  # vanished in between: try the create again
                 pid, start = _parse(text)
+                if pid is not None and start is None:
+                    start = self._recorded_start(pid)
                 if pid is None and not text.strip() and 0 <= age < _EMPTY_GRACE_S:
                     self._nap(0.1)  # another process is between create and write
                     continue
@@ -167,11 +173,23 @@ class PidLock:
                 except FileNotFoundError:
                     pass
                 continue
-            start = self._started(os.getpid())
             with os.fdopen(fd, "w") as f:
-                f.write(str(os.getpid()) if start is None else "%d %d" % (os.getpid(), start))
+                f.write(str(os.getpid()))
+            start = self._started(os.getpid())
+            if start is not None:
+                try:
+                    self.start_path.write_text("%d %d" % (os.getpid(), start))
+                except OSError:
+                    pass  # then the pid alone is trusted, as for an older build
             self._acquired = True
             return
+
+    def _recorded_start(self, pid):
+        try:
+            noted_pid, start = _parse(self.start_path.read_text())
+        except OSError:
+            return None
+        return start if noted_pid == pid else None
 
     def release(self) -> None:
         if not self._acquired:

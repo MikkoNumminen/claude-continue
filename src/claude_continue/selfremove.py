@@ -34,7 +34,7 @@ def leftover_files() -> list:
     update leaves about its backup once that backup is gone. A kept backup itself
     is the user's to delete or restore."""
     from .lock import DEFAULT_PIDFILE
-    paths = [str(DEFAULT_PIDFILE) + ".lock"]
+    paths = [str(DEFAULT_PIDFILE) + ".lock", str(DEFAULT_PIDFILE) + ".start"]
     if update.is_frozen() and osenv.is_windows():
         old = os.path.dirname(os.path.realpath(sys.executable)) + ".old"
         if not os.path.isdir(old):
