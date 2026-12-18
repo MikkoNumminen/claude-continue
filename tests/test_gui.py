@@ -2413,6 +2413,8 @@ class TestNoStartDuringRemove(unittest.TestCase):
         self.assertIsNone(gui.idle_line("idle", error=True))
         self.assertIsNone(gui.idle_line("updating", error=True))
         self.assertEqual(gui.idle_line("idle", error=False), "idle")
+        self.assertEqual(gui.idle_line("removing", error=False), "removing")
+        self.assertEqual(gui.idle_line("updating", error=False), "updating")
 
     def test_an_error_is_told_once_and_only_when_it_is_the_line_shown(self):
         # it was marked told while "Removing" stood in its place: a cut error
