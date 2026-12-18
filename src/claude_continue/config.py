@@ -247,14 +247,25 @@ def resolve(overrides: dict | None = None, *, config_path: Path = CONFIG_PATH) -
     return cfg
 
 
-def _has_content(path: Path) -> bool:
-    """Whether the file holds anything besides whitespace and an empty object, so
-    an empty or ``{}`` file may still be written over."""
+def _file_to_merge_into(path: Path):
+    """The settings in ``path`` to merge a new one into, from ONE read: ``{}`` for a
+    missing, empty or ``{}`` file, the parsed object, or None for a file that holds
+    something that isn't a settings object (or can't be read). Reading it twice let
+    an edit landing in between turn a good file into "{}" and be written over."""
     try:
-        text = path.read_text(encoding="utf-8-sig", errors="replace")
-    except OSError:
-        return True  # can't read it: don't risk writing over it either
-    return text.strip() not in ("", "{}")
+        with open(path, encoding="utf-8-sig") as f:
+            text = f.read()
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeDecodeError):
+        return None
+    if text.strip() in ("", "{}"):
+        return {}
+    try:
+        data = json.loads(text)
+    except ValueError:
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def save_setting(name: str, value, *, config_path: Path = CONFIG_PATH) -> bool:
@@ -276,12 +287,9 @@ def save_setting(name: str, value, *, config_path: Path = CONFIG_PATH) -> bool:
     # _load_file answers {} for a file it can't parse, which is right for reading
     # settings and wrong here: merging into {} would replace a hand-edited file that
     # has one typo with this single key, losing everything else in it for good.
-    # _load_file answers {} for a file it can't parse, which is right for reading
-    # settings and wrong here: merging into {} would replace a hand-edited file that
-    # has one typo with this single key, losing everything else in it for good.
-    if config_path.exists() and not _load_file(config_path) and _has_content(config_path):
+    data = _file_to_merge_into(config_path)
+    if data is None:
         return False
-    data = _load_file(config_path)
     data[name] = value
     tmp = config_path.with_name(config_path.name + ".tmp")
     try:

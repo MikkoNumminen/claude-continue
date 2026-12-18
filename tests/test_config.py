@@ -266,6 +266,30 @@ class TestSaveSetting(unittest.TestCase):
         self.assertFalse(config.save_setting("require_limit", False, config_path=self.path))
         self.assertEqual(self.path.read_text(encoding="utf-8"), broken)
 
+    def test_the_file_is_read_once_so_an_edit_in_between_cannot_empty_it(self):
+        # Read twice, a hand-edit landing between the reads (a half-saved file) made
+        # the second read answer {} and the merge wrote one key over the whole file.
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text('{"exec_cmd": "claude -p go"}', encoding="utf-8")
+        real_open, reads = open, []
+
+        def counting_open(file, mode="r", *a, **k):
+            if str(file) == str(self.path) and "r" in mode:
+                reads.append(1)
+            return real_open(file, mode, *a, **k)
+
+        with mock.patch("builtins.open", counting_open):
+            self.assertTrue(config.save_setting("require_limit", False, config_path=self.path))
+        self.assertEqual(len(reads), 1)
+        saved = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(saved, {"exec_cmd": "claude -p go", "require_limit": False})
+
+    def test_a_file_that_is_not_a_settings_object_is_left_alone(self):
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text('["exec_cmd"]', encoding="utf-8")
+        self.assertFalse(config.save_setting("require_limit", False, config_path=self.path))
+        self.assertEqual(self.path.read_text(encoding="utf-8"), '["exec_cmd"]')
+
     def test_an_empty_file_is_written_over(self):
         self.path.parent.mkdir(parents=True)
         self.path.write_text("  \n", encoding="utf-8")
