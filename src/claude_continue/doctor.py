@@ -165,28 +165,38 @@ def _check_action(cfg: Config, *, which, exists, preview, window_titles=None) ->
         elif cfg.keystroke:
             if not (which("powershell.exe") or which("powershell") or which("pwsh")):
                 return Check("action", FAIL, "--keystroke needs PowerShell, not found on PATH")
-            # Honest probe: AppActivate(window_title) only finds a window whose
-            # title equals/begins with it, and the dry-run preview below never
-            # calls AppActivate — so without this the doctor green-lights a target
-            # window that doesn't exist (the #1 keystroke failure: Windows
-            # Terminal's title is the active tab's name, not "Windows Terminal").
+            if not cfg.window_title:
+                return Check("action", FAIL, "--window-title is empty, so SendKeys types "
+                             "nowhere. Set it to the start or end of your terminal's title")
+            # Honest probe: SendKeys types only when exactly one visible window's
+            # title equals, starts with or ends with window_title, and the dry-run
+            # preview below never looks — so without this the doctor green-lights a
+            # target that matches no window, or several (Windows Terminal's title is
+            # the active tab's name, not "Windows Terminal").
             titles = None
             if window_titles is not None:
                 try:
                     titles = window_titles()
                 except Exception:  # noqa: BLE001 - doctor must never raise
                     titles = None
-            if titles is not None and not winterm_mod.window_match(cfg.window_title, titles):
-                sample = ", ".join("%r" % t for t in titles[:6]) if titles else "(none open)"
-                # This enumerates each app's MAIN window title — a subset of what
-                # AppActivate actually searches — so phrase it as "couldn't find"
-                # (not a definitive "none matches") to avoid a false alarm for an
-                # unusual setup. For a real terminal the window IS its main window,
-                # so this reliably catches the common Windows-Terminal-tab miss.
+            matching = (winterm_mod.count_matching_windows(cfg.window_title, titles)
+                        if titles is not None else None)
+            if matching is not None and matching > 1:
+                # The SendKeys script refuses to guess between them, so every fire
+                # would fail with "N windows match; typed nothing".
                 return Check("action", FAIL,
-                             "couldn't find an open window whose title starts with --window-title "
-                             "%r, so SendKeys would have nothing to type into (checks each app's "
-                             "main window). Set --window-title to text at the START of your "
+                             "%d open windows have a title that starts or ends with "
+                             "--window-title %r; SendKeys types only when exactly one does. "
+                             "Make --window-title specific to one window"
+                             % (matching, cfg.window_title))
+            if matching == 0:
+                unique = list(dict.fromkeys(titles or []))
+                sample = ", ".join("%r" % t for t in unique[:6]) if unique else "(none open)"
+                # The same visible top-level windows the SendKeys script searches.
+                return Check("action", FAIL,
+                             "couldn't find an open window whose title starts or ends with "
+                             "--window-title %r, so SendKeys would have nothing to type into. "
+                             "Set --window-title to text at the start or end of your "
                              "terminal's title. Open windows: %s" % (cfg.window_title, sample))
         else:
             return Check("action", WARN, "no resume action on %s — set --exec '<command>', --tmux or --keystroke" % plat)

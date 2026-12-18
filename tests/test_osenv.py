@@ -88,5 +88,29 @@ class TestPidAlive(unittest.TestCase):
         self.assertFalse(osenv.pid_alive(999999))
 
 
+class TestProcessIdentity(unittest.TestCase):
+    def test_access_denied_means_the_process_exists(self):
+        self.assertTrue(osenv._denied(5))
+        self.assertFalse(osenv._denied(87))  # ERROR_INVALID_PARAMETER: no such pid
+
+    @unittest.skipUnless(os.name == "nt", "the Win32 branch of pid_alive")
+    def test_a_process_we_may_not_open_is_alive(self):
+        # OpenProcess refused with ERROR_ACCESS_DENIED: the process exists (an
+        # elevated watch, another account's). Taking it for gone let a second watch
+        # claim the lock beside it.
+        k32 = mock.Mock()
+        k32.OpenProcess.return_value = 0
+        for code, alive in ((5, True), (87, False)):
+            with mock.patch("ctypes.WinDLL", return_value=k32), \
+                 mock.patch("ctypes.get_last_error", return_value=code, create=True):
+                self.assertEqual(osenv.pid_alive(4242), alive)
+
+    def test_own_start_time_is_stable_where_it_is_readable(self):
+        first = osenv.process_start_time(os.getpid())
+        if first is None:
+            self.skipTest("no process start time on this platform")
+        self.assertEqual(osenv.process_start_time(os.getpid()), first)
+
+
 if __name__ == "__main__":
     unittest.main()

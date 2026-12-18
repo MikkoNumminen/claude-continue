@@ -6,7 +6,7 @@ from unittest import mock
 
 import _support  # noqa: F401
 
-from claude_continue import selfremove
+from claude_continue import selfremove, update
 
 
 class TestSelfDeleteScripts(unittest.TestCase):
@@ -16,6 +16,7 @@ class TestSelfDeleteScripts(unittest.TestCase):
         self.assertIn("[ $i -lt 100 ]", s)                     # ...but bounded (no infinite wait)
         self.assertIn("rm -rf /Applications/claude-continue.app", s)
         self.assertIn('rm -f "$0"', s)                         # delete the helper itself
+        self.assertTrue(s.endswith(update._SH_DELETE_SELF_AND_FOLDER))  # and its folder
 
     def test_macos_script_quotes_spacey_path(self):
         s = selfremove.macos_self_delete_script("/Applications/My App.app", 1)
@@ -47,16 +48,151 @@ class TestSelfDeleteScripts(unittest.TestCase):
             with self.assertRaises(selfremove.update.UpdateError):
                 selfremove._spawn_self_delete(r"C:\50%done\cc.exe")
 
+    def test_spawn_self_delete_refuses_a_temp_folder_cmd_would_split(self):
+        # `cmd /c <path>` leaves a path with no space unquoted: '&' in the profile
+        # folder (legal in an account name) ran two other commands, the app stayed,
+        # and Remove said it was going. Refused before any folder is made.
+        with mock.patch.object(selfremove.osenv, "is_macos", return_value=False), \
+             mock.patch.object(selfremove.update, "assert_app_only_folder"), \
+             mock.patch.object(selfremove.tempfile, "gettempdir",
+                               return_value=r"C:\Users\A&B\AppData\Local\Temp"), \
+             mock.patch.object(selfremove.update, "private_script_path") as made, \
+             mock.patch("claude_continue.selfremove.subprocess.Popen") as popen:
+            with self.assertRaises(selfremove.update.UpdateError):
+                selfremove._spawn_self_delete(r"C:\app")
+        made.assert_not_called()
+        popen.assert_not_called()
+
     def test_windows_spawn_runs_from_temp_not_target_dir(self):
         # the helper must NOT inherit the install dir as its CWD, or Windows blocks
         # the rmdir of that very directory -> spawn it with cwd=%TEMP%.
         with mock.patch.object(selfremove.osenv, "is_macos", return_value=False), \
              mock.patch.object(selfremove.osenv, "no_window_kwargs", return_value={}), \
+             mock.patch.object(selfremove.update, "assert_app_only_folder"), \
              mock.patch("claude_continue.selfremove.subprocess.Popen") as popen:
             selfremove._spawn_self_delete(r"C:\app")
         argv, kwargs = popen.call_args
-        self.assertEqual(argv[0][:2], ["cmd", "/c"])
+        prefix = 'cmd /d /v:off /s /c ""'
+        self.assertTrue(argv[0].startswith(prefix) and argv[0].endswith('""'))
+        script = argv[0][len(prefix):-2]
+        self.assertTrue(script.endswith("claude-continue-remove.cmd"))
+        self.assertTrue(os.path.isfile(script))  # the one written, not just a shape
         self.assertEqual(kwargs.get("cwd"), tempfile.gettempdir())
+
+
+class TestAFileGoneInBetween(unittest.TestCase):
+    def test_is_not_a_failure(self):
+        # the window's watch drops its own pidfile as Remove runs: not "couldn't delete"
+        logged = []
+        d = tempfile.mkdtemp()  # (a path of the test's own, whatever is mocked)
+        self.addCleanup(shutil.rmtree, d, True)
+        with mock.patch("claude_continue.winshortcut.unregister"), \
+             mock.patch.object(selfremove.scheduler, "uninstall", return_value=True), \
+             mock.patch.object(selfremove, "leftover_paths", return_value=[]), \
+             mock.patch.object(selfremove, "leftover_files", return_value=[os.path.join(d, "watch.pid")]), \
+             mock.patch.object(selfremove, "_remove_plain_file",
+                               side_effect=FileNotFoundError("gone")), \
+             mock.patch.object(selfremove, "removal_target", return_value=None):
+            selfremove.remove(purge_config=True, logger=lambda *a: logged.append(a))
+        self.assertEqual(logged, [])
+
+
+class TestASettingsFolderThatStays(unittest.TestCase):
+    def test_is_a_failure_not_deleted(self):
+        # rmtree(ignore_errors=True) never raises: a file in use left the folder
+        # in place, and it was reported as deleted.
+        logged = []
+        d = tempfile.mkdtemp()  # (a path of the test's own, whatever is mocked)
+        self.addCleanup(shutil.rmtree, d, True)
+        with mock.patch("claude_continue.winshortcut.unregister"), \
+             mock.patch.object(selfremove.scheduler, "uninstall", return_value=True), \
+             mock.patch.object(selfremove, "leftover_paths",
+                               return_value=[os.path.join(d, "cfg")]), \
+             mock.patch.object(selfremove, "leftover_files", return_value=[]), \
+             mock.patch.object(selfremove.os.path, "isdir", return_value=True), \
+             mock.patch.object(selfremove.shutil, "rmtree"), \
+             mock.patch.object(selfremove.os.path, "exists", return_value=True), \
+             mock.patch.object(selfremove, "removal_target", return_value=None):
+            summary = selfremove.remove(purge_config=True, logger=lambda *a: logged.append(a))
+        self.assertEqual(summary["deleted"], [])
+        self.assertEqual(len(logged), 1)
+
+
+class TestOnlyTheAppsOwnFolderIsDeleted(unittest.TestCase):
+    """The helper runs rmdir /S /Q on the exe's folder. An exe unpacked into
+    Downloads or the Desktop took every other file there with it."""
+
+    def _folder(self, *extra):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        open(os.path.join(d, "claude-continue.exe"), "w").close()
+        os.mkdir(os.path.join(d, "_internal"))
+        for name in extra:
+            open(os.path.join(d, name), "w").close()
+        return d
+
+    def _spawn(self, folder):
+        with mock.patch.object(selfremove.osenv, "is_macos", return_value=False), \
+             mock.patch.object(selfremove.osenv, "no_window_kwargs", return_value={}), \
+             mock.patch("claude_continue.selfremove.subprocess.Popen") as popen:
+            selfremove._spawn_self_delete(folder)
+        return popen
+
+    def test_a_folder_shared_with_other_files_is_refused(self):
+        folder = self._folder("notes.txt")
+        with self.assertRaises(selfremove.update.UpdateError) as caught:
+            self._spawn(folder)
+        self.assertIn("notes.txt", str(caught.exception))
+
+    def test_the_apps_own_folder_is_scheduled(self):
+        self.assertTrue(self._spawn(self._folder()).called)
+
+    def test_remove_reports_the_bundle_as_not_scheduled(self):
+        folder = self._folder("notes.txt")
+        with mock.patch("claude_continue.winshortcut.unregister"), \
+             mock.patch.object(selfremove.scheduler, "uninstall", return_value=True), \
+             mock.patch.object(selfremove, "leftover_paths", return_value=[]), \
+             mock.patch.object(selfremove, "removal_target", return_value=folder), \
+             mock.patch.object(selfremove.osenv, "is_macos", return_value=False), \
+             mock.patch("claude_continue.selfremove.subprocess.Popen") as popen:
+            summary = selfremove.remove(purge_config=False)
+        self.assertFalse(summary["bundle_scheduled"])
+        popen.assert_not_called()
+        self.assertTrue(os.path.exists(os.path.join(folder, "notes.txt")))
+
+
+    def test_the_app_is_kept_when_a_step_before_it_failed(self):
+        # DECISION U28: an agent that couldn't be removed still points at the app.
+        folder = self._folder()
+        logged = []
+        with mock.patch("claude_continue.winshortcut.unregister"), \
+             mock.patch.object(selfremove.scheduler, "uninstall",
+                               side_effect=OSError("access denied")), \
+             mock.patch.object(selfremove, "leftover_paths", return_value=[]), \
+             mock.patch.object(selfremove, "removal_target", return_value=folder), \
+             mock.patch.object(selfremove, "_spawn_self_delete") as spawn:
+            summary = selfremove.remove(purge_config=False,
+                                        logger=lambda *a: logged.append(a[0] % a[1:]))
+        spawn.assert_not_called()
+        self.assertFalse(summary["bundle_scheduled"])
+        self.assertTrue(summary["kept"])
+        # the keep is said by the front ends, not logged as another failure
+        self.assertEqual(logged, ["agent removal failed: access denied"])
+
+    def test_the_settings_are_kept_for_an_agent_that_stays(self):
+        # DECISION U28: the agent runs with them (on WSL its wrapper is among them)
+        with mock.patch("claude_continue.winshortcut.unregister"), \
+             mock.patch.object(selfremove.scheduler, "uninstall",
+                               side_effect=RuntimeError("denied")), \
+             mock.patch.object(selfremove, "leftover_paths",
+                               side_effect=AssertionError("settings were to be deleted")), \
+             mock.patch.object(selfremove, "leftover_files",
+                               side_effect=AssertionError("locks were to be deleted")), \
+             mock.patch.object(selfremove, "removal_target", return_value=None):
+            # (no paths are handed out: were the guard gone, nothing real is deleted)
+            summary = selfremove.remove(purge_config=True)
+        self.assertTrue(summary["kept_settings"])
+        self.assertEqual(summary["deleted"], [])
 
 
 class TestRemovalTarget(unittest.TestCase):
@@ -79,8 +215,66 @@ class TestRemovalTarget(unittest.TestCase):
             self.assertEqual(selfremove.removal_target(), r"C:\app")
 
 
+class TestLeftoverPaths(unittest.TestCase):
+    def test_the_lock_guard_is_removed_with_the_rest(self):
+        from claude_continue.lock import DEFAULT_PIDFILE
+        self.assertIn(str(DEFAULT_PIDFILE) + ".lock", selfremove.leftover_files())
+
+    def test_backup_notes_go_once_the_backup_is_gone_but_a_kept_backup_stays(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        exe = os.path.join(d, "app", "claude-continue.exe")
+        os.makedirs(os.path.dirname(exe))
+        old = os.path.join(d, "app.old")
+        with mock.patch.object(selfremove.update, "is_frozen", return_value=True), \
+             mock.patch.object(selfremove.osenv, "is_windows", return_value=True), \
+             mock.patch.object(selfremove.sys, "executable", exe):
+            gone = selfremove.leftover_files()
+            os.makedirs(old)
+            kept = selfremove.leftover_files()
+        notes = {os.path.realpath(old) + update._OLD_DONE_SUFFIX,
+                 os.path.realpath(old) + update._OLD_TOLD_SUFFIX}
+        self.assertTrue(notes <= set(gone))
+        self.assertFalse(notes & set(kept))
+        self.assertNotIn(os.path.realpath(old), kept)
+
+
+class TestOnlyPlainFilesGoByName(unittest.TestCase):
+    def test_a_folder_named_like_a_note_is_left_alone(self):
+        # C:\\Tools\\app.old.done could be anyone's folder; it was rmtree'd.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        theirs = os.path.join(d, "app.old.done")
+        os.makedirs(os.path.join(theirs, "keep"))
+        note = os.path.join(d, "watch.pid.lock")
+        open(note, "w").close()
+        with mock.patch.object(selfremove.scheduler, "uninstall", return_value=True), \
+             mock.patch.object(selfremove, "leftover_paths", return_value=[]), \
+             mock.patch.object(selfremove, "leftover_files", return_value=[theirs, note]), \
+             mock.patch.object(selfremove.update, "is_frozen", return_value=False), \
+             mock.patch("claude_continue.winshortcut.unregister"):
+            summary = selfremove.remove(purge_config=True)
+        self.assertTrue(os.path.isdir(os.path.join(theirs, "keep")))
+        self.assertFalse(os.path.exists(note))
+        self.assertEqual(summary["deleted"], [note])
+
+
 class TestRemove(unittest.TestCase):
     # All paths are mocked to temp dirs — these never touch the real config/logs.
+    # remove() also drops the Start Menu shortcut and the App Paths registry key, which
+    # on a Windows developer machine are the INSTALLED app's: never let a test reach them.
+    def setUp(self):
+        patcher = mock.patch("claude_continue.winshortcut.unregister")
+        self.unregister = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_drops_the_shortcut_through_the_patched_unregister(self):
+        with mock.patch.object(selfremove.scheduler, "uninstall", return_value=True), \
+             mock.patch.object(selfremove, "leftover_paths", return_value=[]), \
+             mock.patch.object(selfremove.update, "is_frozen", return_value=False):
+            selfremove.remove(purge_config=False)
+        self.unregister.assert_called_once_with()
+
     def test_removes_agent_and_config_no_bundle_from_source(self):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, True)

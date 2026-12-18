@@ -71,6 +71,7 @@ class WatchController:
         self._fires = 0
         self._last_fired = None
         self._last_warning = None  # (datetime, message) of the latest watch warning
+        self._next_fire = None  # tz-aware UTC instant the loop is armed for, or None
         # A per-instance Logger (not via getLogger) so multiple controllers don't
         # share handlers. propagate=False keeps watch logs out of the root logger.
         self._logger = logging.Logger("claude_continue.gui")
@@ -81,6 +82,7 @@ class WatchController:
         # The GUI watch otherwise logs nowhere (unlike the launchd/Task-Scheduler
         # agent, whose stdout is captured). Off by default so tests stay
         # side-effect-free; the real GUI passes _default_gui_log_path().
+        self._log_path = log_path
         if log_path is not None:
             self._add_file_handler(log_path)
 
@@ -127,6 +129,15 @@ class WatchController:
         keystroke can't find its target window) doesn't just sit on 'WATCHING'."""
         return self._last_warning
 
+    @property
+    def next_fire(self):
+        """The instant the running loop is armed to fire at (tz-aware UTC), or None
+        while it is polling, between plans, or not running. Read from the loop's
+        own "armed" record, so it includes the buffer, a retry at the uncorrected
+        reset and a re-arm on the sessions' stated reset — none of which the
+        estimate-plus-offset arithmetic the window used to do could know."""
+        return self._next_fire if self.is_watching() else None
+
     # --- control ---
     def start(self, cfg) -> None:
         with self._lock:
@@ -136,6 +147,7 @@ class WatchController:
             self._stop_requested = False
             self._error = None
             self._last_warning = None  # a previous run's; this one has none yet
+            self._next_fire = None
             thread = threading.Thread(target=self._run, args=(cfg,), daemon=True)
             self._thread = thread
             thread.start()
@@ -154,6 +166,24 @@ class WatchController:
         thread = self._thread
         if thread is not None:
             thread.join(timeout)
+
+    def close_log(self) -> None:
+        """Close the log file and stop writing to it. Remove calls this before it
+        deletes the settings folder the log lives in: on Windows a file held open
+        can't be deleted, and the folder stayed."""
+        for handler in list(self._logger.handlers):
+            if isinstance(handler, logging.FileHandler):
+                self._logger.removeHandler(handler)
+                handler.close()
+
+    def reopen_log(self) -> None:
+        """Write to the log file again after close_log, when Remove failed and the
+        window stays open."""
+        import os
+        # (not into a settings folder Remove deleted: that would make it again)
+        if self._log_path is not None and os.path.isdir(os.path.dirname(str(self._log_path))) and not any(
+                isinstance(h, logging.FileHandler) for h in self._logger.handlers):
+            self._add_file_handler(self._log_path)
 
     def record(self, message: str) -> None:
         """Write ``message`` to the GUI log without it counting as a watch event."""
@@ -181,6 +211,11 @@ class WatchController:
 
     def _on_log(self, record) -> None:
         message = record.getMessage()
+        armed = getattr(record, "cc_fire_at", None)
+        if armed is not None:
+            self._next_fire = armed
+        elif message.startswith(("fired ->", "re-fired ->")) or "polling in" in message:
+            self._next_fire = None  # that target is spent, or there is none right now
         if message.startswith("fired ->"):
             with self._lock:
                 self._fires += 1
@@ -828,6 +863,107 @@ def reset_controls_state(*, watching: bool, has_estimate: bool, offset: int):
     return (entry_enabled, btn_enabled)
 
 
+def stop_before_remove(controller, timeout: float = 30) -> str | None:
+    """Stop the window's watch and let go of its log before Remove deletes the
+    folder it is in. The reason Remove must not go on, or None: a watch still
+    running after ``timeout`` could fire, and holds what Remove would delete.
+    For a worker thread, not the UI thread (it waits)."""
+    controller.stop(timeout=timeout)
+    if controller.is_watching():
+        return ("The watch didn't stop in time, so nothing was removed. "
+                "Try Remove again in a moment.")
+    controller.close_log()
+    return None
+
+
+def remove_outcome(summary, errs):
+    """``(phase, error)`` for the window after Remove, with the reasons Remove
+    logged, which the window used to drop. Pure.
+
+    - "error": the app itself survives (frozen, its deletion not scheduled). "What
+      it could" when a step before the app's own deletion failed too.
+    - "done_warn": done, but steps failed, and nothing waits for the window to
+      close (no delete helper): the window shows them before it closes.
+    - "done": done, or the delete helper waits for the window, which then closes
+      at once (the helper's wait is capped; a dialog could outlast it)."""
+    from .selfremove import BUNDLE_NOT_SCHEDULED
+    # DECISION U28: said in every outcome where the agent couldn't be shown removed
+    settings = (" Your settings are kept: the agent couldn't be shown removed, and it "
+                "runs with them." if summary.get("kept_settings") else "")
+    if not (summary["frozen"] and not summary["bundle_scheduled"]):
+        if errs and not summary["bundle_scheduled"]:
+            return ("done_warn", "Removed what it could.%s These steps failed:\n\n"
+                    % settings + "\n".join(errs))
+        return ("done", None)
+    if summary.get("kept"):  # DECISION U28
+        text = ("Removed what it could, and kept the app so Remove can run again "
+                "once this is fixed.")
+    elif summary.get("agent_failed"):
+        # not "delete it manually": an agent that may still be there runs it
+        text = "Removed what it could, but couldn't delete the app itself."
+    elif [e for e in errs if not e.startswith(BUNDLE_NOT_SCHEDULED)]:
+        text = ("Removed what it could, but couldn't delete the app itself — "
+                "please delete it manually.")
+    else:
+        text = ("Removed your settings and the background agent, but couldn't "
+                "delete the app itself — please delete it manually.")
+    text += settings
+    if summary.get("bundle"):
+        text += "\n%s" % summary["bundle"]
+    if errs:
+        text += "\n\n" + "\n".join(errs)
+    return ("error", text)
+
+
+def begin_apply(upd, info, preflight) -> bool:
+    """Start an update in the window's state ``upd``: ``preflight`` first, so what
+    would stop it after the download is said before "downloading…" (any exception
+    becomes the error shown, not a dead update poll). True when the download may
+    begin."""
+    try:
+        preflight()
+    except Exception as e:  # noqa: BLE001 - surfaced in the UI
+        upd["error"] = str(e)
+        upd["phase"] = "error"
+        return False
+    upd["phase"] = "applying"
+    upd["msg"] = "downloading %s…" % info.latest
+    return True
+
+
+def begin_update_check(upd, *, auto: bool, now: float) -> bool:
+    """Decide what a click on Update (``auto`` False) or a background re-check
+    (``auto`` True) does to the update state ``upd``. Returns True when a new
+    check should start; mutates ``upd`` either way. Pure apart from ``upd``.
+
+    A click while a background check is running takes it over: it becomes a manual
+    check, so its answer is shown — and the status line says so at once. It used to
+    stay blank (background checks say nothing) while the button went grey, so the
+    click looked ignored."""
+    if upd["phase"] != "idle":
+        # Busy, or a result is waiting to be handled: don't drop it. But a click
+        # during a background check asks for its answer, so it becomes a manual one.
+        if not auto and upd["phase"] in ("checking", "checked"):
+            upd["auto"] = False
+            if upd["phase"] == "checking":
+                upd["msg"] = "checking for updates…"
+        return False
+    if auto and upd["failed"]:
+        return False  # it would wipe the failure, whose text may be the way to recover
+    if auto:
+        # debounce periodic/focus re-checks; a manual click is never debounced
+        if not should_auto_recheck(upd.get("last_auto"), now):
+            return False
+        upd["last_auto"] = now
+    upd["phase"] = "checking"
+    upd["failed"] = False
+    upd["info"] = None
+    upd["error"] = None
+    upd["auto"] = auto
+    upd["msg"] = "" if auto else "checking for updates…"
+    return True
+
+
 def update_button_color(info, *, frozen):
     """Tint for the Update button: green when an installable update is available,
     gray when up-to-date (or not installable), None when unknown (no check yet /
@@ -1404,15 +1540,12 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     def countdown_text():
         if not controller.is_watching():
             return "stopped"
-        if poll["note"]:
-            return "watching · " + poll["note"]
-        reset_at = poll["reset_at"]
-        if reset_at is None:
-            return "watching…"
-        # show the CORRECTED reset (estimate + the offset this watch was STARTED with —
-        # watch_mode["offset"], a snapshot, not the live field), so the countdown always
-        # matches when the worker will actually fire even if the field is edited.
-        corrected = reset_at + timedelta(seconds=watch_mode["offset"])
+        # The time the loop itself is armed for (see WatchController.next_fire), not
+        # the estimate plus the offset: that missed the buffer, a retry at the
+        # uncorrected reset, a re-arm on the sessions' own reset, and a fixed --at.
+        corrected = controller.next_fire
+        if corrected is None:
+            return "watching · " + poll["note"] if poll["note"] else "watching…"
         secs = int((corrected - datetime.now(timezone.utc)).total_seconds())
         # Lead with the locked-in fire time — no "(corrected)" tag implying a hidden,
         # different (and likely wrong) estimate; this IS when it fires. The countdown
@@ -1605,8 +1738,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         root.after(1000, refresh)
 
     def start_watch(quota):
-        if controller.is_watching() or controller.is_stopping():
-            return
+        if controller.is_watching() or controller.is_stopping() or rem["phase"] != "idle":
+            return  # (nor while Remove runs: it deletes what a watch would use)
         # Commit whatever is currently typed in the "Fire at" field FIRST. The offset
         # is otherwise only updated on the entry's <Return>/<FocusOut>, and clicking a
         # button doesn't reliably move focus off a ttk.Entry — so a user who edits the
@@ -1667,25 +1800,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     quota_button.config(command=toggle_quota)
 
     def check_for_update(auto=False):
-        if upd["phase"] != "idle":
-            # Busy, or a result is waiting to be handled: don't drop it. But a click
-            # during a background check asks for its answer, so it becomes a manual one.
-            if not auto and upd["phase"] in ("checking", "checked"):
-                upd["auto"] = False
+        if not begin_update_check(upd, auto=auto, now=time.monotonic()):
             return
-        if auto and upd["failed"]:
-            return  # it would wipe the failure, whose text may be the way to recover
-        if auto:
-            # debounce periodic/focus re-checks; a manual click is never debounced
-            if not should_auto_recheck(upd.get("last_auto"), time.monotonic()):
-                return
-            upd["last_auto"] = time.monotonic()
-        upd["phase"] = "checking"
-        upd["failed"] = False
-        upd["info"] = None
-        upd["error"] = None
-        upd["auto"] = auto
-        upd["msg"] = "" if auto else "checking for updates…"
 
         def work():
             try:
@@ -1697,8 +1813,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         threading.Thread(target=work, daemon=True).start()
 
     def _start_apply(info):
-        upd["phase"] = "applying"
-        upd["msg"] = "downloading %s…" % info.latest
+        if not begin_apply(upd, info, update.preflight):
+            return
 
         def work():
             try:
@@ -1728,6 +1844,13 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         def work():
             try:
                 from . import selfremove
+                # Off the UI thread: let the watch end (it logs to the settings
+                # folder), then let go of the log file, or Windows keeps the folder.
+                refused = stop_before_remove(controller)
+                if refused:
+                    rem["error"] = refused
+                    rem["phase"] = "error"
+                    return
                 errs = []
                 summary = selfremove.remove(
                     purge_config=True,
@@ -1737,14 +1860,13 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                 # (couldn't locate it, or the helper failed to spawn): config and
                 # the agent are gone but the app survives — surface that, don't
                 # report a clean "done" and quit.
-                if summary["frozen"] and not summary["bundle_scheduled"]:
-                    where = ("\n%s" % summary["bundle"]) if summary["bundle"] else ""
-                    rem["error"] = ("Removed your settings and the background agent, but couldn't "
-                                    "delete the app itself — please delete it manually." + where)
-                    rem["phase"] = "error"
-                else:
-                    rem["phase"] = "done"
+                phase, error = remove_outcome(summary, errs)
+                if phase == "error":
+                    controller.reopen_log()  # the window stays: keep its trail
+                rem["error"] = error  # before the phase the poll acts on
+                rem["phase"] = phase
             except Exception as e:  # noqa: BLE001 - surfaced in the UI
+                controller.reopen_log()
                 rem["error"] = str(e)
                 rem["phase"] = "error"
 
@@ -1764,6 +1886,16 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         if rem["phase"] == "done":
             # config/agent already gone; the detached helper deletes the bundle
             # once we exit. Quit promptly so it can run.
+            root.destroy()
+            return
+        if rem["phase"] == "done_warn":
+            # done, with steps that failed, and no helper waiting on our exit: it
+            # can wait its turn behind an open dialog (on X11 a second replaces it)
+            if dialogs["open"]:
+                root.after(500, update_poll)
+                return
+            rem["phase"] = "closing"
+            dialog(messagebox.showwarning, "Removed, with problems", rem["error"])
             root.destroy()
             return
         if dialogs["open"] and (rem["phase"] == "error" or upd["phase"] in ("checked", "error")):

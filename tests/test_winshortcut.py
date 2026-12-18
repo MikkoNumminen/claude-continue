@@ -28,6 +28,9 @@ class TestPsScript(unittest.TestCase):
     def test_escapes_single_quotes(self):
         # a path with a single quote must be doubled so it can't break the PS literal
         s = ws.powershell_create_shortcut_script(r"C:\a'b\cc.lnk", r"D:\o'k\claude-continue.exe", r"D:\o'k")
+        # a profile folder with a typographic apostrophe is quoted too
+        t = ws.powershell_create_shortcut_script("C:\\Users\\O’Brien\\cc.lnk", "D:\\a.exe", "D:\\")
+        self.assertIn("CreateShortcut('C:\\Users\\O’’Brien\\cc.lnk')", t)
         self.assertIn("'C:\\a''b\\cc.lnk'", s)
         self.assertIn("'D:\\o''k\\claude-continue.exe'", s)
 
@@ -120,6 +123,7 @@ class TestUnregister(unittest.TestCase):
         fake = mock.MagicMock()
         fake.HKEY_CURRENT_USER = "HKCU"
         with mock.patch.object(ws.osenv, "is_windows", return_value=True), \
+             mock.patch.object(ws.update, "is_frozen", return_value=True), \
              mock.patch.object(ws.os.path, "exists", return_value=True), \
              mock.patch.object(ws.os, "remove") as rm, \
              mock.patch.dict(sys.modules, {"winreg": fake}):
@@ -133,8 +137,19 @@ class TestUnregister(unittest.TestCase):
             ws.unregister()
         rm.assert_not_called()
 
+    def test_a_run_from_source_leaves_the_installed_apps_shortcut(self):
+        fake = mock.MagicMock()
+        with mock.patch.object(ws.osenv, "is_windows", return_value=True), \
+             mock.patch.object(ws.update, "is_frozen", return_value=False), \
+             mock.patch.object(ws.os, "remove") as rm, \
+             mock.patch.dict(sys.modules, {"winreg": fake}):
+            ws.unregister()
+        rm.assert_not_called()
+        fake.DeleteKey.assert_not_called()
+
     def test_unregister_never_raises_when_lnk_remove_fails(self):
         with mock.patch.object(ws.osenv, "is_windows", return_value=True), \
+             mock.patch.object(ws.update, "is_frozen", return_value=True), \
              mock.patch.object(ws.os.path, "exists", return_value=True), \
              mock.patch.object(ws.os, "remove", side_effect=OSError("locked")), \
              mock.patch.dict(sys.modules, {"winreg": mock.MagicMock()}):

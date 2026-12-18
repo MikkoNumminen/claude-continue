@@ -529,7 +529,8 @@ class TestWatchLoop(unittest.TestCase):
                                                  reset_at=cap_reset)),
                   ("web", limits_mod.NOT_LIMITED)]
 
-        with mock.patch("claude_continue.action.session_states", return_value=states):
+        with mock.patch("claude_continue.action._keyed_states",
+                        return_value=[(label, label, st) for label, st in states]):
             watch.run(cfg_obj, clock=fc.now, sleep=fc.sleep, get_block=gb, perform=perform,
                       snapshot=lambda: action_mod.snapshot(cfg_obj, fc.now()),
                       stop=lambda: fc.now() > cap_reset + timedelta(hours=1),
@@ -732,6 +733,204 @@ class TestWatchLoop(unittest.TestCase):
         watch.run(cfg(), clock=fc.now, sleep=fc.sleep, get_block=gb, perform=perform,
                   stop=lambda: False, use_lock=False, max_fires=1)
         self.assertEqual(len(fired), 1)
+
+class TestNoWindowButSessionsParked(unittest.TestCase):
+    """ccusage floors its estimate to the hour, so it reports no window in the gap
+    between that estimate and the real reset. A watch (re)started there used to poll
+    forever while the sessions sat parked."""
+
+    def _run(self, snap_fn, *, max_fires=None, stops_after=None, platform="windows",
+             fail=False, logger=None, **cfgkw):
+        T0 = utc(2026, 6, 14, 6)
+        fc = FakeClock(T0)
+        fired = []
+        sleeps = {"n": 0}
+
+        def perform(c, dry_run=False):
+            fired.append(fc.now())
+            if fail:
+                raise RuntimeError("the console refused")
+            return ["s"]
+
+        def stop():
+            sleeps["n"] += 1
+            return stops_after is not None and sleeps["n"] > stops_after
+
+        cfgkw = dict(dict(keystroke_all=True, require_limit=True), **cfgkw)
+        with mock.patch("claude_continue.osenv.detect", return_value=platform):
+            watch.run(cfg(**cfgkw), clock=fc.now, sleep=fc.sleep, get_block=lambda t: None,
+                      perform=perform, snapshot=lambda: snap_fn(fc.now()), stop=stop,
+                      use_lock=False, max_fires=max_fires,
+                      **({"logger": logger} if logger is not None else {}))
+        return T0, fired
+
+    def test_never_with_the_limit_gate_off(self):
+        # Off, nothing checks the sessions it types into: every one gets the text.
+        T0, fired = self._run(lambda now: action_mod.Snapshot(known=True, ready=1),
+                              stops_after=200, require_limit=False)
+        self.assertEqual(fired, [])
+
+    def test_never_on_a_path_that_types_into_every_matching_session(self):
+        # iTerm2, tmux and SendKeys gate on "any recent transcript is resumable" — a
+        # session the user closed counts — and then type into every idle session.
+        for kw in (dict(keystroke_all=False), dict(tmux=True), dict(exec_cmd="claude -p go")):
+            T0, fired = self._run(lambda now: action_mod.Snapshot(known=True, ready=1),
+                                  stops_after=200, **kw)
+            self.assertEqual(fired, [], kw)
+        T0, fired = self._run(lambda now: action_mod.Snapshot(known=True, ready=1),
+                              stops_after=200, platform="macos")
+        self.assertEqual(fired, [])
+
+    def test_failed_attempts_count_toward_the_cap(self):
+        T0, fired = self._run(lambda now: action_mod.Snapshot(known=True, ready=1),
+                              stops_after=400, retry_cap=3, retry_interval=120, fail=True)
+        self.assertEqual(len(fired), 3)
+
+    def test_the_count_starts_again_once_nothing_is_parked(self):
+        # One session parks, is tried to the cap, then resumes by hand; a later one
+        # parking in the same idle stretch still gets its own attempts.
+        T0 = utc(2026, 6, 14, 6)
+
+        def snap(now):
+            mins = (now - T0).total_seconds() / 60
+            parked = mins < 30 or mins >= 60
+            return action_mod.Snapshot(known=True, ready=1 if parked else 0)
+
+        T0, fired = self._run(snap, stops_after=600, retry_cap=2, retry_interval=120)
+        early = [f for f in fired if f < T0 + timedelta(minutes=30)]
+        late = [f for f in fired if f >= T0 + timedelta(minutes=60)]
+        self.assertEqual((len(early), len(late)), (2, 2))
+
+    def test_an_unreadable_transcript_does_not_start_the_count_again(self):
+        # The parked session's transcript flickers unreadable while another reads
+        # idle: that is not "nothing parked", or every flicker buys a new set of sends.
+        calls = {"n": 0}
+
+        def snap(now):
+            calls["n"] += 1
+            if calls["n"] % 2 == 0:
+                return action_mod.Snapshot(known=True, ready=0, idle=2, unknown=1,
+                                           unknown_keys=frozenset({"a"}))
+            return action_mod.Snapshot(known=True, ready=1, idle=1,
+                                       ready_keys=frozenset({"a"}))
+
+        T0, fired = self._run(snap, stops_after=900, retry_cap=2, retry_interval=120,
+                              poll_interval=600)
+        self.assertEqual(len(fired), 2)
+
+    def test_a_session_unreadable_all_along_does_not_hold_the_count(self):
+        # A blank Claude tab (no transcript yet) stays unreadable throughout: the
+        # count must still start again once the parked session is resumed by hand.
+        T0 = utc(2026, 6, 14, 6)
+
+        def snap(now):
+            mins = (now - T0).total_seconds() / 60
+            parked = mins < 30 or mins >= 60
+            return action_mod.Snapshot(known=True, ready=1 if parked else 0, unknown=1,
+                                       ready_keys=frozenset({"a"} if parked else ()),
+                                       unknown_keys=frozenset({"blank"}))
+
+        T0, fired = self._run(snap, stops_after=600, retry_cap=2, retry_interval=120)
+        late = [f for f in fired if f >= T0 + timedelta(minutes=60)]
+        self.assertEqual(len(late), 2)
+
+    def test_a_parked_session_gone_unreadable_does_not_start_the_count_again(self):
+        # A is tried to the cap while B can't be read; then A can't be read and B
+        # reads idle. The NUMBER unreadable is the same, but A may still be parked.
+        calls = {"n": 0}
+
+        def snap(now):
+            calls["n"] += 1
+            if calls["n"] % 2 == 0:
+                return action_mod.Snapshot(known=True, ready=0, idle=2, unknown=1,
+                                           unknown_keys=frozenset({"a"}))
+            return action_mod.Snapshot(known=True, ready=1, idle=1, unknown=1,
+                                       ready_keys=frozenset({"a"}),
+                                       unknown_keys=frozenset({"b"}))
+
+        T0, fired = self._run(snap, stops_after=900, retry_cap=2, retry_interval=120,
+                              poll_interval=600)
+        self.assertEqual(len(fired), 2)
+
+    def test_a_session_parked_before_another_is_not_forgotten(self):
+        # A is tried to the cap, then can't be read while B parks; B is resumed by
+        # hand with A still unreadable. A may still be parked: no new count.
+        seq = [
+            dict(ready=1, ready_keys={"a"}),
+            dict(ready=1, unknown=1, ready_keys={"b"}, unknown_keys={"a"}),
+            dict(ready=0, unknown=1, unknown_keys={"a"}),
+            dict(ready=1, ready_keys={"a"}),
+        ]
+        calls = {"n": 0}
+
+        def snap(now):
+            step = seq[min(calls["n"] // 3, 3)]
+            calls["n"] += 1
+            kw = dict(step)
+            kw["ready_keys"] = frozenset(kw.get("ready_keys", ()))
+            kw["unknown_keys"] = frozenset(kw.get("unknown_keys", ()))
+            return action_mod.Snapshot(known=True, **kw)
+
+        T0, fired = self._run(snap, stops_after=900, retry_cap=2, retry_interval=120,
+                              poll_interval=600)
+        self.assertEqual(len(fired), 2)
+
+    def test_sessions_each_read_as_not_parked_start_the_count_again(self):
+        # A tried to the cap; B parks while A can't be read; B is read idle (A still
+        # unreadable); then A is read idle while B can't be read. Each one seen
+        # parked has been read as not parked, so a later park gets its attempts.
+        seq = [
+            dict(ready=1, ready_keys={"a"}),
+            dict(ready=1, unknown=1, ready_keys={"b"}, unknown_keys={"a"}),
+            dict(ready=0, unknown=1, unknown_keys={"a"}),
+            dict(ready=0, unknown=1, unknown_keys={"b"}),
+            dict(ready=1, ready_keys={"c"}),
+        ]
+        calls = {"n": 0}
+
+        def snap(now):
+            step = seq[min(calls["n"] // 3, 4)]
+            calls["n"] += 1
+            kw = dict(step)
+            kw["ready_keys"] = frozenset(kw.get("ready_keys", ()))
+            kw["unknown_keys"] = frozenset(kw.get("unknown_keys", ()))
+            return action_mod.Snapshot(known=True, **kw)
+
+        T0, fired = self._run(snap, stops_after=1500, retry_cap=2, retry_interval=120,
+                              poll_interval=600)
+        self.assertGreater(len(fired), 2)
+
+    def test_the_give_up_is_logged_once(self):
+        logger = mock.Mock()
+        self._run(lambda now: action_mod.Snapshot(known=True, ready=1,
+                                                  ready_keys=frozenset({"a"})),
+                  stops_after=600, retry_cap=2, retry_interval=120, logger=logger)
+        told = [c for c in logger.warning.call_args_list if "still parked" in str(c)]
+        self.assertEqual(len(told), 1)
+
+    def test_a_parked_session_is_resumed_without_a_window(self):
+        T0, fired = self._run(lambda now: action_mod.Snapshot(known=True, ready=1),
+                              max_fires=1, stops_after=200)
+        self.assertEqual(fired, [T0])
+
+    def test_waiting_sessions_arm_on_their_own_reset(self):
+        reset = utc(2026, 6, 14, 7, 30)
+        T0, fired = self._run(
+            lambda now: (action_mod.Snapshot(known=True, waiting=1, soonest=reset)
+                         if now < reset else action_mod.Snapshot(known=True, ready=1)),
+            max_fires=1, stops_after=200)
+        self.assertEqual(fired, [reset])
+
+    def test_unreadable_transcripts_keep_the_old_polling(self):
+        T0, fired = self._run(lambda now: action_mod.Snapshot(known=False), stops_after=50)
+        self.assertEqual(fired, [])
+
+    def test_a_continue_that_never_lands_is_tried_retry_cap_times_then_left(self):
+        T0, fired = self._run(lambda now: action_mod.Snapshot(known=True, ready=1),
+                              stops_after=400, retry_cap=3, retry_interval=120)
+        self.assertEqual(len(fired), 3)
+        gaps = [(b - a).total_seconds() for a, b in zip(fired, fired[1:])]
+        self.assertTrue(all(g >= 120 for g in gaps), gaps)  # never back to back
 
 
 if __name__ == "__main__":

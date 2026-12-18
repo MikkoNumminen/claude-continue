@@ -104,6 +104,20 @@ class TestExec(unittest.TestCase):
         # detached: start_new_session (POSIX) or creationflags (Windows)
         self.assertTrue(kwargs.get("start_new_session") or kwargs.get("creationflags"))
 
+    def test_a_real_run_names_the_program_but_not_its_arguments(self):
+        # the returned label is logged as "fired -> [...]"; arguments can hold a token
+        with mock.patch("claude_continue.action.subprocess.Popen"):
+            out = perform(Config(exec_cmd="tool --token SECRET123"), dry_run=False)
+        self.assertEqual(len(out), 1)
+        self.assertIn("tool", out[0])
+        self.assertNotIn("SECRET123", out[0])
+
+    def test_a_failed_launch_does_not_echo_the_arguments(self):
+        with mock.patch("claude_continue.action.subprocess.Popen", side_effect=OSError("denied")):
+            with self.assertRaises(ActionError) as caught:
+                perform(Config(exec_cmd="tool --token SECRET123"), dry_run=False)
+        self.assertNotIn("SECRET123", str(caught.exception))
+
     def test_empty_exec_raises(self):
         with self.assertRaises(ActionError):
             perform(Config(exec_cmd="   "), dry_run=False)
@@ -307,7 +321,8 @@ class TestLimitGate(unittest.TestCase):
                                   reset_at=self.NOW - timedelta(minutes=1))
         waiting = limits.LimitState(known=True, limited=True, kind="session",
                                     reset_at=self.NOW + timedelta(hours=2))
-        states = {"D:\\a": ready, "D:\\b": waiting, "D:\\c": limits.NOT_LIMITED}
+        states = {"D:\\a": ready, "D:\\b": waiting, "D:\\c": limits.NOT_LIMITED,
+                  "D:\\d": limits.UNKNOWN}
         with _ForcePlatform("windows"), \
              mock.patch("claude_continue.action.winterm.list_claude_instances",
                         return_value=[self._inst("claude", str(n), cwd)
@@ -315,9 +330,43 @@ class TestLimitGate(unittest.TestCase):
              mock.patch("claude_continue.action.limits.state_for_cwd",
                         side_effect=self._states(states)):
             snap = action.snapshot(Config(keystroke_all=True), self.NOW)
-        self.assertEqual((snap.ready, snap.waiting, snap.idle), (1, 1, 1))
+        self.assertEqual((snap.ready, snap.waiting, snap.idle, snap.unknown), (1, 1, 2, 1))
         self.assertEqual(snap.soonest, self.NOW + timedelta(hours=2))
         self.assertTrue(snap.known)
+        # which ones, so the loop can tell a parked session gone unreadable
+        self.assertEqual((snap.ready_keys, snap.unknown_keys),
+                         (frozenset({"pid 0"}), frozenset({"pid 3"})))
+
+    def test_the_key_does_not_change_with_the_start_time(self):
+        # The start time isn't always readable; a key that changed with it let a
+        # parked session pass for another and its count start again.
+        rows = [winterm.Instance("claude", "7", "D:\\a", 111),
+                winterm.Instance("claude", "7", "D:\\a", None)]
+        keys = []
+        for inst in rows:
+            with _ForcePlatform("windows"), \
+                 mock.patch("claude_continue.action.winterm.list_claude_instances",
+                            return_value=[inst]), \
+                 mock.patch("claude_continue.action.limits.state_for_cwd",
+                            return_value=limits.UNKNOWN):
+                keys.append(action.snapshot(Config(keystroke_all=True), self.NOW).unknown_keys)
+        self.assertEqual(keys[0], keys[1])
+
+    def test_a_session_keeps_its_key_when_its_folder_cant_be_read(self):
+        # Its label falls back to "pid N" exactly when the working directory can't be
+        # read; keyed by label, a parked session going unreadable looked like another.
+        parked = limits.LimitState(known=True, limited=True, kind="session",
+                                   reset_at=self.NOW - timedelta(minutes=1))
+        keys = []
+        for cwd in ("D:\\a", ""):
+            with _ForcePlatform("windows"), \
+                 mock.patch("claude_continue.action.winterm.list_claude_instances",
+                            return_value=[self._inst("claude", "7", cwd)]), \
+                 mock.patch("claude_continue.action.limits.state_for_cwd",
+                            return_value=parked):
+                snap = action.snapshot(Config(keystroke_all=True), self.NOW)
+            keys.append(snap.ready_keys | snap.unknown_keys)
+        self.assertEqual(keys, [frozenset({"pid 7"}), frozenset({"pid 7"})])
 
     def test_a_model_cap_is_not_counted_as_a_session_we_are_waiting_on(self):
         # The bug this fixes: with an Opus cap in the list, `blocked` never reached 0,
@@ -364,8 +413,8 @@ class TestLimitGate(unittest.TestCase):
         # re-fire that used to work and call the still-stopped session a success.
         cap = limits.LimitState(known=True, limited=True, kind="model",
                                 reset_at=self.NOW + timedelta(hours=2))
-        with mock.patch("claude_continue.action.session_states",
-                        return_value=[("opus", cap)]):
+        with mock.patch("claude_continue.action._keyed_states",
+                        return_value=[("opus", "opus", cap)]):
             gated = action.snapshot(Config(require_limit=True), self.NOW)
             blind = action.snapshot(Config(require_limit=False), self.NOW)
         self.assertEqual((gated.capped, gated.waiting, gated.blocked), (1, 0, 0))
@@ -378,8 +427,8 @@ class TestLimitGate(unittest.TestCase):
         # makes, so a Snapshot can't contradict the detail string it carries.
         old = limits.LimitState(known=True, limited=True, kind="model",
                                 reset_at=self.NOW - limits.RESUME_WINDOW - timedelta(hours=1))
-        with mock.patch("claude_continue.action.session_states",
-                        return_value=[("opus", old)]):
+        with mock.patch("claude_continue.action._keyed_states",
+                        return_value=[("opus", "opus", old)]):
             snap = action.snapshot(Config(require_limit=True), self.NOW)
         self.assertEqual((snap.capped, snap.waiting, snap.ready), (0, 0, 0))
         self.assertEqual(snap.idle, 1)     # bucketed exactly like an aged-out session cap

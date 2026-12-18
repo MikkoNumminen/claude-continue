@@ -15,7 +15,7 @@ from __future__ import annotations
 import ntpath
 import shutil
 import subprocess
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 from . import osenv
 
@@ -29,21 +29,109 @@ def _escape_sendkeys(text: str) -> str:
     return "".join("{%s}" % c if c in _SENDKEYS_META else c for c in text)
 
 
+# PowerShell takes the typographic single quotes for ' too: a tab title like
+# "Fix user’s login" ended the string, and the fire failed (or, with crafted
+# text, ran the rest as code).
+_PS_SINGLE_QUOTES = "'\u2018\u2019\u201a\u201b"
+
+
 def _ps_quote(s: str) -> str:
-    # single-quoted PowerShell string: double any embedded single quotes
-    return s.replace("'", "''")
+    # single-quoted PowerShell string: double every character PowerShell reads as a
+    # single quote
+    return "".join(c * 2 if c in _PS_SINGLE_QUOTES else c for c in s)
+
+
+def _ps_string(s: str) -> str:
+    """``s`` as a PowerShell expression with no double quote in it (see
+    ``_helper_member``): single-quoted pieces joined by ``[char]34``."""
+    return "(%s)" % " + [string][char]34 + ".join(
+        "'%s'" % _ps_quote(part) for part in s.split('"'))
+
+
+# Compiled by Add-Type in build_script and in the doctor's window lister: lists the
+# visible top-level windows, finds those whose title AppActivate would take for the
+# target (equal, starts with, ends with) together with the titles they had at that
+# moment (Seen), and reads the foreground window. One line of C#, inside a PowerShell
+# single-quoted string.
+_FG_HELPER = (
+    "public delegate bool P(IntPtr h, IntPtr l); "
+    "[DllImport(\"user32.dll\")] static extern bool EnumWindows(P f, IntPtr l); "
+    "[DllImport(\"user32.dll\")] static extern bool IsWindowVisible(IntPtr h); "
+    "[DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); "
+    "[DllImport(\"user32.dll\", CharSet=CharSet.Unicode)] static extern int "
+    "GetWindowText(IntPtr h, System.Text.StringBuilder s, int n); "
+    "[DllImport(\"user32.dll\", CharSet=CharSet.Unicode)] static extern int "
+    "GetWindowTextLength(IntPtr h); "
+    # the whole title: a fixed buffer cut long ones, and two tabs sharing their first
+    # 511 characters passed the exact-title check for each other. A read that fills
+    # the buffer may be cut (the title grew after it was measured): read again with
+    # more room, and give "" (no title, which matches nothing) if it keeps growing.
+    "public static string Title(IntPtr h) { int n = GetWindowTextLength(h) + 2; "
+    "for (int i = 0; i < 4; i++) { var s = new System.Text.StringBuilder(n); "
+    "if (GetWindowText(h, s, n) < n - 1) return s.ToString(); n = n * 2; } "
+    "return String.Empty; } "
+    "public static bool Match(string t, string w) { return t.Length > 0 && "
+    "(t.Equals(w, StringComparison.OrdinalIgnoreCase) || "
+    "t.StartsWith(w, StringComparison.OrdinalIgnoreCase) || "
+    "t.EndsWith(w, StringComparison.OrdinalIgnoreCase)); } "
+    "public static string[] Titles() { "
+    "var r = new System.Collections.Generic.List<string>(); "
+    "EnumWindows((h, l) => { if (IsWindowVisible(h)) { var t = Title(h); "
+    "if (t.Length > 0) r.Add(t); } return true; }, IntPtr.Zero); return r.ToArray(); } "
+    "public static string[] Seen = new string[0]; "
+    "public static IntPtr[] Find(string w) { "
+    "var r = new System.Collections.Generic.List<IntPtr>(); "
+    "var s = new System.Collections.Generic.List<string>(); "
+    "EnumWindows((h, l) => { if (IsWindowVisible(h)) { var t = Title(h); "
+    "if (Match(t, w)) { r.Add(h); s.Add(t); } } return true; }, IntPtr.Zero); "
+    "Seen = s.ToArray(); return r.ToArray(); }"
+)
+
+
+def _helper_member() -> str:
+    """``_FG_HELPER`` as a PowerShell expression with no double quote in it: the
+    script goes on a command line, and under WSL that line is rebuilt by interop,
+    which may not keep embedded quotes. PowerShell puts them back (``[char]34``)."""
+    assert "~" not in _FG_HELPER
+    return "('%s'.Replace('~', [string][char]34))" % _FG_HELPER.replace('"', "~")
 
 
 def build_script(text: str, window_title: str) -> str:
     """The PowerShell one-liner that focuses the window and types ``text``+Enter."""
     keys = _escape_sendkeys(text) + "{ENTER}"
+    title = _ps_string(window_title)
+    # SendKeys types into whatever window is in front when it runs. AppActivate takes
+    # any window whose title equals, starts with or ends with the target; Windows'
+    # foreground lock can refuse to bring it forward; the user can click elsewhere
+    # during the pause. So: exactly ONE visible window may match (two terminals both
+    # ending in "- Windows Terminal" can't be told apart by title), its handle is
+    # noted with its full title, and keys are typed only if that very window is in
+    # front right before AND shows that very title: tabs of one terminal window
+    # share a handle, switching tabs changes only the title, and two tabs can both
+    # end in "- Windows Terminal". (Two tabs with the SAME title still can't be told
+    # apart.) Otherwise exit 3 (none or several) or 4 (not in front) and type nothing.
     return (
         "$ErrorActionPreference='Stop'; "
+        "Add-Type -Namespace CC -Name Fg -MemberDefinition %s; "
+        "$want = %s; "
+        # an empty title "starts" every title: never let it pick one
+        "if ($want.Length -eq 0) { [Console]::Error.WriteLine('no window title; typed nothing'); exit 3 }; "
+        "$hits = @([CC.Fg]::Find($want)); "
+        "if ($hits.Count -eq 0) { [Console]::Error.WriteLine('window not found: ' + $want); exit 3 }; "
+        "if ($hits.Count -gt 1) { [Console]::Error.WriteLine([string]$hits.Count + "
+        "' windows match ' + $want + '; typed nothing'); exit 3 }; "
+        "$seen = [CC.Fg]::Seen[0]; "
         "$w = New-Object -ComObject WScript.Shell; "
-        "if (-not $w.AppActivate('%s')) { Write-Error 'window not found: %s'; exit 3 }; "
+        "if (-not $w.AppActivate($want)) { [Console]::Error.WriteLine('window not found: ' + $want); exit 3 }; "
         "Start-Sleep -Milliseconds 250; "
-        "$w.SendKeys('%s')"
-        % (_ps_quote(window_title), _ps_quote(window_title), _ps_quote(keys))
+        "$fg = [CC.Fg]::GetForegroundWindow(); "
+        # (Seen holds only titles that matched, so the Match term is a redundant
+        # second line, not the check: that is the exact title.)
+        "if ($fg -ne $hits[0] -or [CC.Fg]::Title($fg) -cne $seen "
+        "-or -not [CC.Fg]::Match($seen, $want)) "
+        "{ [Console]::Error.WriteLine('the target window is not in front; typed nothing'); exit 4 }; "
+        "$w.SendKeys(%s)"
+        % (_helper_member(), title, _ps_string(keys))
     )
 
 
@@ -112,6 +200,9 @@ class Instance(NamedTuple):
     name: str
     pid: str
     cwd: str = ""
+    # Creation time (FILETIME) the lister saw, or None. Carried with the instance so
+    # the injection checks the pid still names THIS process (see continue_instances).
+    started: Optional[int] = None
 
 # "<pid>\t<ppid>\t<ctime>\t<name>\t<cmdline>" per Claude Code process: the native ``claude.exe``,
 # or a ``node.exe`` whose command line references the scoped package path
@@ -248,12 +339,30 @@ def _is_terminal_session(cmdline: str) -> bool:
     "-p" and is kept; a real print-mode ``-p`` always precedes any ``--``)."""
     if not (cmdline or "").strip():
         return True
-    for tok in _argv_from_cmdline(cmdline)[1:]:
+    argv = _argv_from_cmdline(cmdline)
+    if argv and _is_desktop_app(argv[0]):
+        return False
+    for tok in argv[1:]:
         if tok == "--":
             return True
-        if tok in _NON_SESSION_ARGS:
+        if tok in _NON_SESSION_ARGS or tok.startswith("--type="):
             return False
     return True
+
+
+# Where the Claude DESKTOP app (Electron) lives. Its executable is also named
+# claude.exe, so the image name alone listed it as a terminal session; started
+# through Windows app activation its working directory is C:\Windows\system32,
+# which is how it showed up as "claude · system32". It has no console, so a
+# continue could never land there: every fire logged a failure for it, and with it
+# as the only row a fire raised and was retried every two minutes. Its helper
+# processes carry Electron's --type=<role> flag, which no Claude Code CLI uses.
+_DESKTOP_APP_DIRS = ("\\windowsapps\\claude_", "\\anthropicclaude\\")
+
+
+def _is_desktop_app(program: str) -> bool:
+    path = (program or "").replace("/", "\\").lower()
+    return any(marker in path for marker in _DESKTOP_APP_DIRS)
 
 
 def build_instances_script() -> str:
@@ -355,8 +464,30 @@ def parse_instances(stdout: str) -> list:
         # an unknown time on either side also keeps the row (never fold on a guess).
         if parent_ct is not None and child_ct is not None and parent_ct <= child_ct:
             continue
-        out.append(Instance(_clean_name(name), pid))
+        out.append(Instance(_clean_name(name), pid, started=child_ct))
     return out
+
+
+# WMI reports a creation time truncated to the microsecond; GetProcessTimes gives
+# it to 100 ns. Measured on Windows 11 the two differ by under ten units, so two
+# microseconds tells the same process from one created later with its pid.
+_START_TOLERANCE = 20  # FILETIME units (100 ns)
+
+
+def still_the_listed_process(pid, listed_start) -> bool:
+    """False only when ``pid`` now belongs to a process created at another time than
+    ``listed_start``, the time the lister saw for it. Unknown on either side keeps
+    it (an elevated session can refuse the query), so this can only ever skip a
+    send, never add one."""
+    if listed_start is None:
+        return True
+    return _same_start(listed_start, osenv.process_start_time(int(pid)))
+
+
+def _same_start(listed, now) -> bool:
+    if listed is None or now is None:
+        return True
+    return abs(now - listed) <= _START_TOLERANCE
 
 
 def list_claude_instances(*, timeout: float = 30.0, run=None, cwd_fn=None) -> list:
@@ -518,46 +649,49 @@ def dir_skipped(cwd: str, skip_dirs) -> bool:
 
 # --- Window-title listing (used by the doctor to vet the keystroke target) ---
 #
-# send_keystroke activates a window via WScript.Shell.AppActivate(title), which
-# only finds a window whose title EQUALS the string or BEGINS WITH it. If nothing
-# matches, the keystroke goes nowhere (or into the wrong window) — the #1 reason a
-# keystroke watch silently does nothing, because Windows Terminal's window title
-# is the active *tab's* title, not the literal "Windows Terminal". The doctor
-# enumerates open window titles so it can tell the user honestly whether their
-# --window-title will hit anything. We read Get-Process MainWindowTitle rather
-# than calling AppActivate to probe — listing doesn't steal focus.
-
-_WINDOW_TITLES_SCRIPT = (
-    "Get-Process | Where-Object { $_.MainWindowTitle -ne '' } | "
-    "ForEach-Object { $_.MainWindowTitle }"
-)
-
+# send_keystroke types only when exactly one visible window's title equals, starts
+# with or ends with --window-title (see build_script). The doctor lists the same
+# windows with the same helper, so it can tell the user honestly whether a fire
+# would find none, one or several. Windows Terminal's title is the active tab's
+# title, so a bare "Windows Terminal" target often finds none, or several. Listing
+# activates nothing and steals no focus.
 
 def build_window_titles_script() -> str:
-    return _WINDOW_TITLES_SCRIPT
+    """Every visible top-level window's title, one per line — the same windows the
+    SendKeys script's ``Find`` looks through (it types only when exactly one
+    matches), so the doctor counts what a fire will count. It used to list each
+    process's main window only, which shows two Windows Terminal windows as one."""
+    # UTF-8 out, read as UTF-8 below: the console code page can't carry every title,
+    # and one undecodable title used to make the doctor skip the check silently.
+    return ("[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; "
+            "Add-Type -Namespace CC -Name Fg -MemberDefinition %s; "
+            "[CC.Fg]::Titles() | ForEach-Object { $_ }" % _helper_member())
 
 
 def parse_window_titles(stdout: str) -> list:
-    """Parse the lister output into a list of non-empty window titles —
-    order-stable and de-duplicated."""
-    out, seen = [], set()
-    for ln in (stdout or "").splitlines():
-        title = ln.strip()
-        if title and title not in seen:
-            seen.add(title)
-            out.append(title)
-    return out
+    """Parse the lister output into the non-empty window titles, in order and as
+    they are (spaces kept, as the SendKeys script compares them). Repeats are kept:
+    two windows with one title are two windows, and SendKeys refuses to guess."""
+    return [ln for ln in (stdout or "").splitlines() if ln]
 
 
-def window_match(target: str, titles) -> bool:
-    """True if ``AppActivate(target)`` would plausibly find one of ``titles``.
-    AppActivate matches a title that equals ``target`` or begins with it (and is
-    case-insensitive in practice); mirror that so the doctor's keystroke check is
-    a faithful probe, not a guess. ``startswith`` covers the equality case too."""
-    t = (target or "").strip().lower()
-    if not t:
-        return False
-    return any((title or "").strip().lower().startswith(t) for title in titles)
+def count_matching_windows(target: str, titles) -> int:
+    """How many of ``titles`` the SendKeys script's ``Match`` takes for ``target``:
+    equal, starting with or ending with it, ignoring case, nothing trimmed. The
+    script types only when this is exactly one."""
+    # The script refuses an empty target outright (it would "start" every title).
+    if not target:
+        return 0
+    want = _ordinal_upper(target)
+    return sum(1 for title in titles if title and (
+        _ordinal_upper(title).startswith(want) or _ordinal_upper(title).endswith(want)))
+
+
+def _ordinal_upper(text: str) -> str:
+    """Upper-case one character at a time, as .NET's OrdinalIgnoreCase compares:
+    a character whose upper case is longer ("ß" -> "SS") stays as it is, so
+    "Straße" does not match "STRASSE" here, nor in the SendKeys script."""
+    return "".join(c.upper() if len(c.upper()) == 1 else c for c in text)
 
 
 def list_window_titles(*, timeout: float = 30.0, run=None) -> list:
@@ -574,6 +708,8 @@ def _run_window_titles(timeout: float) -> str:
             [_powershell_bin(), "-NoProfile", "-NonInteractive", "-Command", build_window_titles_script()],
             capture_output=True,
             text=True,
+            encoding="utf-8",
+            errors="replace",
             timeout=timeout,
             stdin=subprocess.DEVNULL,  # don't inherit the GUI's std handle (WinError 6 after a fire)
             **osenv.no_window_kwargs(),
@@ -698,7 +834,7 @@ def _inject_one(pid, text: str) -> None:
 
 def continue_instances(text: str, *, instances=None, dry_run: bool = False,
                        timeout: float = 30.0, inject=None, list_fn=None, is_alive=None,
-                       skip_dirs=()) -> list:
+                       skip_dirs=(), same_process=None) -> list:
     """Send ``text``+Enter to EVERY running Claude session by injecting into each
     one's console input. Returns one label per session acted on.
 
@@ -723,6 +859,7 @@ def continue_instances(text: str, *, instances=None, dry_run: bool = False,
     list_fn = list_fn or list_claude_instances
     inject = inject or _inject_one
     is_alive = is_alive or osenv.pid_alive
+    same_process = same_process or still_the_listed_process
     if instances is None:
         instances = list_fn(timeout=timeout)
     keys = text + "\r"
@@ -743,6 +880,12 @@ def continue_instances(text: str, *, instances=None, dry_run: bool = False,
                 continue  # exited between listing and now — nothing to resume, skip quietly
         except (ValueError, OSError):
             pass  # liveness check is only a narrowing optimization; fall through to inject
+        try:
+            if not same_process(pid, inst[3] if len(inst) > 3 else None):
+                failures.append("%s: the pid now belongs to another process; skipped" % label)
+                continue  # exited and its pid was reused: never type into a stranger
+        except (ValueError, OSError):
+            pass
         try:
             inject(pid, keys)
             out.append(label)

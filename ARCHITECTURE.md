@@ -39,9 +39,11 @@ back-to-back with no idle gap.
 
    limits.py     per-session rate-limit state read from Claude Code's own transcripts
    gui.py        a Tkinter window driving the same WatchController/watch.run
+   doctor.py     preflight checks (ccusage, node, agent, config, action, limits)
    update.py     self-update from GitHub releases (check → verify checksum → swap → relaunch)
    selfremove.py "remove completely": uninstall agent + delete config/logs + self-delete bundle
    launchd.py / tasksched.py (via scheduler.py)   install watch.run as an unattended agent
+   winshortcut.py  Windows Start Menu shortcut + App Paths key for the frozen build
    osenv.py      platform detection + detached-Popen / pid-alive helpers used everywhere
 ```
 
@@ -70,7 +72,13 @@ back-to-back with no idle gap.
   two minutes. Quota mode opening from idle still succeeds when *any* active
   window appears.
 - **Nothing is typed into a session that isn't parked on a spent limit**
-  (`limits.py` + `action.gate_instances`, `require_limit`, default on). "We could
+  (`limits.py` + `action.gate_instances`, `require_limit`, default on) — per
+  session on Windows continue-all, by the newest transcript of the session's
+  working directory (two sessions in one folder share it); on iTerm2, tmux and SendKeys only as "some
+  recent transcript is resumable" (`action._require_any_limit`), after which
+  every matching idle session gets the text. When ccusage sees no window, Windows
+  continue-all with the gate on also asks the transcripts whether to fire
+  (`watch._plan_from_sessions`), at most `retry_cap` attempts per parked stretch. "We could
   not read a transcript" (`known=False`) is deliberately NOT the same as "not
   limited": an unreadable session is held back rather than guessed at, and the
   `doctor` limits check is what makes that quiet failure visible.
@@ -116,12 +124,15 @@ All are caught where they'd otherwise crash the daemon.
 
 ## Testing model
 
-Every external effect is injectable, so the suite is **offline and fast** (~650
-tests, a couple of seconds): `watch.run` takes
+Every external effect is injectable, so the suite is **offline and fast** (about a
+thousand tests, about ten seconds): `watch.run` takes
 `clock`/`sleep`/`get_block`/`perform`/`snapshot`/`stop`; transcript discovery
 takes a `root` and reads from a temp directory;
 ccusage is mocked via fixtures or the `CLAUDE_CONTINUE_CCUSAGE_CMD` hook;
 `osenv.detect()` honors `CLAUDE_CONTINUE_PLATFORM`; subprocess calls (osascript,
-tmux, ditto, Popen) are mocked. Pure decision functions (`schedule.*`,
+tmux, ditto, Popen) are mocked, bar a few gated integration tests (real
+`cmd.exe` on Windows, real `ditto` on macOS). `tests/_support.py`, imported first by
+every test module, sandboxes per-user folders, temp and env, and makes real
+registry writes and console injection raise. Pure decision functions (`schedule.*`,
 `update_decision`, `watch_explanation`, `should_auto_recheck`, …) are tested
 directly. See `CONTRIBUTING.md`.

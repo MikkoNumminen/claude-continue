@@ -4,6 +4,110 @@ All notable changes to `claude-continue`. Format follows
 [Keep a Changelog](https://keepachangelog.com/); this project uses
 [Semantic Versioning](https://semver.org/).
 
+## [Unreleased]
+
+A whole-tool audit (`docs/audits/audit-2026-12-18.md`). Items marked *(decision)* are
+built as separate commits the owner may leave out.
+
+### Fixed
+- **The test suite no longer touches the machine it runs on.** Six tests deleted the
+  installed app's Start Menu shortcut and App Paths key on a Windows developer machine,
+  and others wrote into the shared temp folder, reaped real update leftovers and read
+  real transcripts. Tests now run against throwaway folders, and a real registry write
+  or console injection fails the test.
+- **A failed update no longer loses the previous version.** The next launch deleted
+  `<install>.old` whenever an exe was present, though a swap that failed partway leaves
+  an incomplete exe there. The backup is now dropped only after the swap marked the
+  install complete; otherwise the app says where it is kept.
+- **The watch lock can't be stolen, and a reused pid no longer holds it.** Two
+  watches could both start in a create/write race, and a killed watch's reused pid
+  blocked Start until the pidfile was deleted by hand (still so when the pid now
+  belongs to a process this account may not read). An elevated agent's lock read as
+  free.
+- **The log no longer records the exec command's arguments**, which can hold a prompt
+  or a token.
+- **Helper scripts get private temp folders**, so two instances can't overwrite each
+  other's update or removal script mid-run.
+- **The download's final host is checked after redirects**, as SECURITY.md promises.
+- **The countdown while watching shows the time the loop is armed for**, including the
+  buffer and any re-arm, not the estimate plus the offset.
+- **`--at` fires on the right hour on the day the clocks change.**
+- **A bad config value is ignored with a warning** instead of stopping the watch, and a
+  bad `CLAUDE_CONTINUE_*` number no longer crashes the GUI at launch.
+- **An Update click during a background check says it is checking.**
+- **Only one update can swap the install at a time.** Two app windows updating together
+  could clear the backup one of them had just made. A lock left by an update that was
+  stopped mid-way is never removed by the app; Update says what it is and what to do.
+- **Remove also deletes the watch lock's guard file and the update's notes**, and only
+  when each is a plain file.
+- *(decision)* **Remove keeps the app when a step before it failed** (the agent, or
+  the settings), says why, and can run again, instead of deleting the app under an
+  agent that still points at it. When the agent can't be shown removed, its settings
+  stay too.
+- *(decision)* **`doctor` counts the windows SendKeys will count**, so it no longer
+  says OK for a target two windows match.
+- **`doctor` reads window titles as UTF-8**, so a title outside the console's code
+  page no longer makes it skip the window check.
+- *(decision)* **Resume mode reads the transcripts when ccusage sees no window**, so a
+  watch started after the floored estimate expired still resumes parked sessions.
+- *(decision)* **The Claude desktop app is no longer listed as a session** (the
+  "claude · system32" row).
+- *(decision)* **SendKeys types only if the target window is still in front**, and
+  compares whole window titles. Its script holds no double quote, which WSL's
+  command line may not keep.
+- **A window title or text with a typographic apostrophe (’) no longer breaks the
+  SendKeys script**, nor a profile folder like `O’Brien` the Start Menu shortcut.
+- *(decision)* **No `continue` into a pid that now belongs to another process.**
+- *(decision)* **Remove and Update leave an app folder alone if it holds other files.**
+- *(decision)* **A config file that doesn't parse is no longer replaced** by the
+  checkbox's one key.
+- *(decision)* **Only the frozen app removes its own Start Menu shortcut.**
+- **The watch lock stays readable by older builds**, which took the new form for a
+  stale lock and started a second watch.
+- **An update stops, untouched, when the old backup won't go**, instead of moving the
+  app into it; the startup cleanup deletes a backup only under the update's lock.
+  Update and Remove helpers delete their private temp folder with themselves, on
+  macOS too.
+- **A garbled watch lock is taken as stale**, instead of stopping every later watch
+  with a decoding error.
+- **Update and Remove run their helper under a profile folder with spaces and
+  `( ) @ !`** (`John (Work)`), which cmd split, instead of saying they were under
+  way while nothing ran.
+- **Remove and Update refuse a temp folder with `% & ^`** in its path (an account
+  named `A&B`; `%` breaks Update's helper script, the rest are refused as a
+  precaution): Remove before writing its helper, Update before it says it is
+  downloading, instead of saying the app was going, or fetching a build it could
+  not install. A Remove that leaves the app now says why.
+- **Remove says which steps failed.** The CLI no longer prints "no unattended agent
+  was installed" when removing it failed, and the window no longer claims the agent
+  and the settings went when a step failed; run from source, it shows the failures
+  before it closes. On Windows a task that can't be deleted (access denied, a
+  timeout) is now an error, not "nothing to uninstall": it counts as absent only
+  when a listing of every task that ran lacks it and no wrapper of ours is left
+  (the error says which file to delete if you removed the task yourself). An install
+  puts the new wrapper in place before it creates the task, and a failure at any step
+  puts back what was there (the old wrapper, moved aside under a name of its own, or
+  none): a failed install no longer changes what an old task runs, leaves a task
+  without its wrapper, or empties the wrapper when a flag can't be encoded. A wrapper that
+  can't be moved back is kept beside it and named in the error, and nothing that
+  may hold the previous wrapper is deleted on a failure, even an interrupted one. A
+  first install whose /create timed out or was cut off keeps its wrapper (the task
+  may have been made), and says so. The window stops its watch and lets go of its own
+  log before Remove deletes the folder it is in, and removes nothing if the watch
+  won't stop. A settings folder left behind is
+  reported, not called deleted, and `uninstall --app` exits 1 when any step failed
+  or the app stayed.
+- **Huge numbers in the config, a repeat interval under a minute and impossible clock
+  times in the environment are refused** (`--every` says why; 0 is off everywhere,
+  without a warning), and two windows saving the checkbox at once no longer share a
+  temp file.
+- **"Already running" names the lock file**, to check or clear it by hand.
+
+### Documentation
+- README, AGENTS, CONTRIBUTING, ARCHITECTURE, llms.txt and TODO brought back in line with
+  the code (per-platform defaults, verification, the GUI's two buttons and checkbox,
+  module list, test sandbox).
+
 ## [0.15.2] — 2026-12-17
 
 ### Fixed
@@ -20,6 +124,11 @@ All notable changes to `claude-continue`. Format follows
   controls. Long error messages are shortened in the window. An error, or the outcome of
   a click, that doesn't fully fit there opens in a dialog instead, and an unexpected
   watch error is also written to `gui.log`.
+
+  Also in this release: clicking Update while a background check is running now gets
+  that check's answer; a failed update's message stays until you act on it instead of
+  being wiped by the next background check; and the window fits itself again after it
+  moves off a screen too small to show everything.
 
 ## [0.15.1] — 2026-08-20
 

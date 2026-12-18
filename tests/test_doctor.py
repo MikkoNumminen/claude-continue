@@ -305,6 +305,25 @@ class TestActionCheck(unittest.TestCase):
         self.assertEqual(c.status, FAIL)
         self.assertIn("(none open)", c.detail)
 
+    def test_windows_keystroke_empty_title_fails(self):
+        with _ForcePlatform("windows"):
+            c = self._check(Config(keystroke=True, window_title=""),
+                            which=lambda n: "powershell.exe",
+                            window_titles=lambda: ["Notepad"], preview=lambda: ["keystroke"])
+        self.assertEqual(c.status, FAIL)
+        self.assertIn("empty", c.detail)
+
+    def test_windows_keystroke_two_matching_windows_fails(self):
+        # SendKeys types only when exactly one window matches; the doctor said OK and
+        # every fire then failed with "2 windows match; typed nothing".
+        with _ForcePlatform("windows"):
+            c = self._check(Config(keystroke=True, window_title="Windows Terminal"),
+                            which=lambda n: "powershell.exe",
+                            window_titles=lambda: ["a - Windows Terminal", "b - Windows Terminal"],
+                            preview=lambda: ["keystroke"])
+        self.assertEqual(c.status, FAIL)
+        self.assertIn("2 open windows", c.detail)
+
     def test_windows_keystroke_target_window_present_ok(self):
         with _ForcePlatform("windows"):
             c = self._check(Config(keystroke=True, window_title="My Term"),
@@ -387,6 +406,8 @@ class TestRunChecks(unittest.TestCase):
                 scheduler_describe=lambda: ("running", "up"),
                 action_preview=lambda: ["x"],
                 window_titles=lambda: ["Other Window"],  # nothing starts with "Nope"
+                # injected: the default reads the developer's real ~/.claude transcripts
+                session_states=lambda cfg, now: [],
                 now=lambda: utc(2026, 1, 2, 12),
             )
         action = next(c for c in checks if c.name == "action")

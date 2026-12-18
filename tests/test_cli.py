@@ -171,6 +171,82 @@ class TestUninstallApp(unittest.TestCase):
         rm.assert_called_once()
         self.assertTrue(rm.call_args.kwargs.get("purge_config"))
 
+    def test_a_failed_agent_removal_is_not_called_none_installed(self):
+        # scheduler.uninstall raising left agent_removed False, and the CLI said
+        # "no unattended agent was installed" under the logged failure.
+        from claude_continue import selfremove
+        args = cli.build_parser().parse_args(["uninstall", "--app"])
+        with mock.patch.object(selfremove.scheduler, "uninstall",
+                               side_effect=OSError("access denied")), \
+             mock.patch.object(selfremove, "leftover_paths", return_value=[]), \
+             mock.patch.object(selfremove, "leftover_files", return_value=[]), \
+             mock.patch("claude_continue.winshortcut.unregister"), \
+             mock.patch.object(selfremove, "removal_target", return_value=None), \
+             mock.patch("builtins.print") as out:
+            cli.cmd_uninstall(args)
+        printed = [str(c.args[0]) for c in out.call_args_list]
+        self.assertIn("agent removal failed: access denied", printed)
+        self.assertNotIn("no unattended agent was installed", printed)
+
+    def test_a_kept_app_is_said_to_be_kept(self):
+        # DECISION U28
+        from claude_continue import selfremove
+        args = cli.build_parser().parse_args(["uninstall", "--app"])
+        summary = {"agent_removed": False, "agent_failed": True, "deleted": [],
+                   "bundle": r"C:\app", "bundle_scheduled": False, "frozen": True,
+                   "kept": True}
+        with mock.patch.object(selfremove, "remove", return_value=summary), \
+             mock.patch("builtins.print") as out:
+            cli.cmd_uninstall(args)
+        printed = " ".join(str(c.args[0]) for c in out.call_args_list)
+        self.assertIn("kept the app", printed)
+        self.assertNotIn("manually", printed)
+        # no app to schedule, under an agent not shown removed: still not "manually"
+        summary = dict(summary, kept=False, bundle=None)
+        with mock.patch.object(selfremove, "remove", return_value=summary), \
+             mock.patch("builtins.print") as out:
+            cli.cmd_uninstall(args)
+        self.assertNotIn("manually", " ".join(str(c.args[0]) for c in out.call_args_list))
+        # from source: not "remove the repo" either
+        summary = dict(summary, frozen=False)
+        with mock.patch.object(selfremove, "remove", return_value=summary), \
+             mock.patch("builtins.print") as out:
+            cli.cmd_uninstall(args)
+        self.assertNotIn("remove the repo", " ".join(str(c.args[0]) for c in out.call_args_list))
+
+    def test_a_partial_removal_exits_1(self):
+        from claude_continue import selfremove
+        args = cli.build_parser().parse_args(["uninstall", "--app"])
+        base = {"agent_removed": True, "deleted": [], "bundle": r"C:\app",
+                "bundle_scheduled": True, "frozen": True}
+        for change, rc in (({}, 0), ({"agent_failed": True}, 1),
+                           ({"bundle_scheduled": False}, 1)):
+            with mock.patch.object(selfremove, "remove", return_value=dict(base, **change)), \
+                 mock.patch("builtins.print"):
+                self.assertEqual(cli.cmd_uninstall(args), rc, change)
+
+    def test_a_step_that_failed_exits_1_from_source_too(self):
+        from claude_continue import selfremove
+
+        def remove(purge_config, logger):
+            logger("couldn't delete %s: %s", "/cfg", "denied")
+            return {"agent_removed": True, "deleted": [], "bundle": None,
+                    "bundle_scheduled": False, "frozen": False}
+
+        args = cli.build_parser().parse_args(["uninstall", "--app"])
+        with mock.patch.object(selfremove, "remove", side_effect=remove), \
+             mock.patch("builtins.print"):
+            self.assertEqual(cli.cmd_uninstall(args), 1)
+
+    def test_a_failed_plain_uninstall_says_so(self):
+        from claude_continue import scheduler
+        args = cli.build_parser().parse_args(["uninstall"])
+        with mock.patch.object(scheduler, "uninstall", side_effect=RuntimeError("denied")), \
+             mock.patch("builtins.print") as out:
+            self.assertEqual(cli.cmd_uninstall(args), 1)
+        self.assertIn("couldn't uninstall the unattended agent: denied",
+                      str(out.call_args[0][0]))
+
     def test_plain_uninstall_does_not_self_remove(self):
         from claude_continue import scheduler, selfremove
         args = cli.build_parser().parse_args(["uninstall"])
@@ -289,6 +365,25 @@ class TestUpdateCommand(unittest.TestCase):
         ap.assert_called_once()
 
 
+    def test_a_temp_folder_update_cant_use_is_said_before_downloading(self):
+        from claude_continue import update
+        from claude_continue.update import UpdateInfo
+        info = UpdateInfo("0.5.1", "v0.6.0", True, "a.zip", "https://x")
+        args = cli.build_parser().parse_args(["update", "--apply"])
+        with mock.patch.object(update, "check", return_value=info), \
+             mock.patch.object(update, "is_frozen", return_value=True), \
+             mock.patch.object(update.osenv, "detect", return_value="windows"), \
+             mock.patch.object(update.tempfile, "gettempdir", return_value=r"C:\A&B\Temp"), \
+             mock.patch.object(update, "apply_update") as ap, \
+             mock.patch("builtins.print") as out:
+            rc = cli.cmd_update(args)
+        self.assertEqual(rc, 1)
+        ap.assert_not_called()
+        printed = " ".join(str(c.args[0]) for c in out.call_args_list)
+        self.assertNotIn("downloading", printed)
+        self.assertIn("temp folder", printed)
+
+
 class TestParser(unittest.TestCase):
     def test_each_subcommand_parses(self):
         p = cli.build_parser()
@@ -312,6 +407,10 @@ class TestParser(unittest.TestCase):
 
 
 class TestOverridesRoundTrip(unittest.TestCase):
+    def test_every_refuses_an_interval_under_a_minute(self):
+        with mock.patch("sys.stderr", io.StringIO()), self.assertRaises(SystemExit):
+            cli.build_parser().parse_args(["watch", "--every", "0.001"])
+
     def test_install_flags_reconstruct_to_watch(self):
         p = cli.build_parser()
         install_args = p.parse_args([

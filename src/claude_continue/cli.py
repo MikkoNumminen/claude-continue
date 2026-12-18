@@ -14,7 +14,7 @@ from pathlib import Path
 
 from . import __version__, action, doctor, osenv, schedule, scheduler, watch
 from .ccusage import CcusageUnavailable, get_active_block
-from .config import Config, resolve
+from .config import Config, every_hours_arg, resolve
 from .lock import AlreadyRunning
 from .log import get_logger
 
@@ -98,8 +98,8 @@ def add_action_args(p: argparse.ArgumentParser, *, dry_run: bool = False) -> Non
                    help="ccusage subprocess timeout (default: 30)")
     t.add_argument("--at", default=None, metavar="HH:MM",
                    help="fixed fire time (fixed-schedule mode, no ccusage)")
-    t.add_argument("--every", dest="every_hours", type=float, default=None, metavar="H",
-                   help="fire every H hours (fixed-schedule mode)")
+    t.add_argument("--every", dest="every_hours", type=every_hours_arg, default=None, metavar="H",
+                   help="fire every H hours (fixed-schedule mode; at least 1 minute, 0 = off)")
     t.add_argument("--anchor", default=None, metavar="HH:MM", help="anchor time for --every")
 
     if dry_run:
@@ -385,19 +385,45 @@ def cmd_install(args) -> int:
 def cmd_uninstall(args) -> int:
     if getattr(args, "app", False):
         from . import selfremove
-        summary = selfremove.remove(purge_config=True, logger=lambda *a: print(a[0] % a[1:] if len(a) > 1 else a[0]))
-        print("removed the unattended agent" if summary["agent_removed"] else "no unattended agent was installed")
+        errs = []
+
+        def logger(*a):
+            errs.append(a)
+            print(a[0] % a[1:] if len(a) > 1 else a[0])
+
+        summary = selfremove.remove(purge_config=True, logger=logger)
+        if not summary.get("agent_failed"):  # a failure is printed by the logger
+            print("removed the unattended agent" if summary["agent_removed"]
+                  else "no unattended agent was installed")
         for p in summary["deleted"]:
             print("deleted %s" % p)
+        if summary.get("kept_settings"):  # DECISION U28
+            print("kept your settings: the agent couldn't be shown removed, and it runs with them.")
         if summary["bundle"] and summary["bundle_scheduled"]:
             print("the app will delete itself (%s) once this process exits." % summary["bundle"])
+        elif summary.get("kept"):  # DECISION U28
+            print("kept the app (%s): run this again once the failure above is fixed."
+                  % summary["bundle"])
+        elif summary["frozen"] and summary.get("agent_failed"):  # DECISION U28
+            # not "remove it manually": an agent that may still be there runs it
+            where = " (%s)" % summary["bundle"] if summary["bundle"] else ""
+            print("couldn't delete the app bundle%s." % where)
         elif summary["frozen"]:
             where = " (%s)" % summary["bundle"] if summary["bundle"] else ""
             print("couldn't delete the app bundle%s — please remove it manually." % where)
+        elif summary.get("agent_failed"):  # DECISION U28: the agent may still run it
+            print("running from source — nothing to self-delete.")
         else:
             print("running from source — nothing to self-delete (remove the repo, or `pip uninstall claude-continue`).")
-        return 0
-    existed = scheduler.uninstall(purge=bool(args.purge))
+        # a step that failed, or an app left in place, is not a full removal
+        failed = (errs or summary.get("agent_failed")
+                  or (summary["frozen"] and not summary["bundle_scheduled"]))
+        return 1 if failed else 0
+    try:
+        existed = scheduler.uninstall(purge=bool(args.purge))
+    except RuntimeError as e:
+        print("couldn't uninstall the unattended agent: %s" % e)
+        return 1
     if existed:
         # --purge only removes a file on macOS (the plist); the Windows task has none.
         suffix = " (plist removed)" if (args.purge and osenv.uses_launchd()) else ""
@@ -427,6 +453,7 @@ def cmd_update(args) -> int:
         print("  run `claude-continue update --apply` to download and replace this build.")
         return 0
     try:
+        update.preflight()  # what would stop it after the download, said first
         print("downloading %s…" % info.asset_name)
         target = update.apply_update(info, relaunch=False)
         print("installed %s -> %s" % (info.latest, target))

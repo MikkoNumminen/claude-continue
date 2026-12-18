@@ -37,14 +37,15 @@ whose limit is more than 12 hours stale (that is an abandoned session, not one
 waiting to be nudged). This is the **limit gate**, on by default
 (`--no-require-limit` turns it off).
 
-Runs on **macOS, Windows, and WSL** — the reset detection and scheduling are
-portable; only the "fire" action and the unattended agent differ per platform
-(see [Platform support](#platform-support)).
+Runs on **macOS, Windows, and WSL**, and on Linux with `--tmux` or `--exec` — the
+reset detection and scheduling are portable; only the "fire" action and the
+unattended agent differ per platform (see [Platform support](#platform-support)).
 
 ## Requirements
 
-- **macOS, Windows, or WSL.** The unattended agent uses `launchd` (macOS) or
-  Windows Task Scheduler (Windows/WSL).
+- **macOS, Windows, WSL, or Linux** (Linux with `--tmux` or `--exec`). The
+  unattended agent uses `launchd` (macOS) or Windows Task Scheduler
+  (Windows/WSL); Linux has none bundled.
 - **A way to act at reset**, by platform:
   - macOS — **iTerm2** (default: broadcast `continue` to live sessions).
   - Any terminal (macOS/Linux) — **`--tmux`** if you run Claude inside tmux
@@ -85,7 +86,7 @@ claude-continue status
 # Run the loop in the foreground (Ctrl-C to stop)
 claude-continue watch
 
-# Or a one-button window: press to start watching, press again to stop
+# Or a small window: press a button to start watching, press again to stop
 claude-continue gui
 
 # Install as a launchd agent — runs unattended, survives reboots
@@ -110,6 +111,8 @@ Active window:
   fire at: 2026-06-14T09:01:30+03:00  (reset + 90s buffer)
 Action: send 'continue' to 1 session(s):
   - ✳ Claude Code (claude)
+Limit gate: on — only sessions parked on a spent limit are resumed.
+  - my-project               waiting (until 2026-06-14T09:00:00+03:00)
 ```
 
 ### `doctor` example
@@ -122,6 +125,7 @@ Action: send 'continue' to 1 session(s):
 ! agent     not installed (run `claude-continue install` to run unattended)
 ✓ config    action=filter ['claude', '✳'], trigger=ccusage auto, buffer=90s
 ✓ action    1 target(s): ✳ Claude Code (claude)
+✓ limits    1 session(s): 1 waiting until 09:00
 
 Ready, with warnings.
 ```
@@ -130,8 +134,9 @@ Ready, with warnings.
 
 ## GUI
 
-`claude-continue gui` opens a tiny Tkinter window: one button toggles watching
-on/off, with a live "fires 19:42 · in 2h 13m" countdown and a last-fired
+`claude-continue gui` opens a tiny Tkinter window: two buttons (**Continue
+terminals** and **Start quota**) each start watching, and the running one turns
+into **Stop**; there's a live "fires 19:42 · in 2h 13m" countdown and a last-fired
 indicator.
 It watches **only while the window is open** — closing it stops the watch (no
 agent is installed). Tkinter ships with Python, so there are no extra
@@ -146,6 +151,7 @@ dependencies; for an unattended, survives-reboot setup use `install` instead.
 │     ○ idle     -> will resume     …  │
 │   Fire at: [ 19:42 ]  use estimate   │
 │   fires at 19:42 every reset · in 2… │
+│   [x] Only continue sessions that h… │
 │      [  ⏹  Stop  ]                   │
 │      [  ＋ Start quota  ]            │
 │   [ 🟢 Update ]                      │
@@ -165,6 +171,12 @@ Two action buttons:
   when you're not resuming work. The automated version of "type something to
   start the window". (CLI: `--start-window`, with `--window-cmd` to customise.)
 
+**Only continue sessions that hit the limit** — the checkbox under *Fire at* is
+the limit gate (`require_limit`). It's the one setting the GUI saves: toggling it
+writes `require_limit` to `config.json`, so the choice survives a restart (and the
+CLI and agent, which read the same file, follow it unless a flag or env var
+overrides it).
+
 Before you start, the window spells out **what watching will do** given your
 config (e.g. "sends 'continue' to idle Claude sessions in iTerm2 … Busy
 sessions are skipped") so there are no surprises. That line is shown in the
@@ -175,10 +187,11 @@ estimate; if you can see the estimate is landing wrong (ccusage floors the windo
 start to the whole hour, so its estimate can run *early* by however many minutes
 past the hour your first message was), type the real time and claude-continue
 reuses that same gap on **every** later window — so it keeps hitting the reset
-without you re-typing. *use estimate* clears the correction. The correction lasts
-for the session (it's derived from a live estimate, so it isn't persisted across
-restarts); set `reset_offset` in the config file, or `--reset-offset SECONDS` on
-the CLI, to bake a fixed correction into an unattended `watch`/`install`.
+without you re-typing. *use estimate* clears the correction. The field starts from
+the config's `reset_offset` (rounded to whole minutes), but an edit made here is not
+saved — it lasts until the app closes; set `reset_offset` in the config file, or
+`--reset-offset SECONDS` on the CLI, to bake a fixed correction into an unattended
+`watch`/`install` (and into the field's starting value).
 
 The hint under the field always says both *when* it fires and *how long* that is
 from now ("fires at 19:42 every reset · in 2h 13m"), so you can tell at a glance
@@ -245,7 +258,9 @@ The **Remove app…** button removes claude-continue **completely** — after a
 confirmation it stops watching, removes the background agent, deletes your
 settings + logs, and deletes the app bundle itself (a detached helper removes
 the bundle once the app quits). The CLI equivalent is `claude-continue uninstall
---app`.
+--app`. If a step before that fails (the agent can't be removed, say), the app is
+kept and Remove can run again; when the agent can't be shown removed, so are the
+settings it runs with.
 
 ### Standalone macOS app (no Python required)
 
@@ -394,9 +409,12 @@ Caveats for the Windows resume modes:
   verification reads the sessions themselves, not ccusage's five-hour bucket
   (which cannot show a rolled window when the resume lands inside it, and used to
   keep the retry loop firing into sessions that were already working).
-- Both keystroke paths are **best-effort and unverified on a live Windows box in
-  this build** — run `claude-continue doctor` first; it lists exactly which
-  sessions/windows would be targeted before you arm the watch.
+- Continue-all (`--keystroke-all`, console injection — the GUI's native-Windows
+  default) is in use on a live Windows machine; several CHANGELOG fixes came from
+  what it did there. The single-window SendKeys `--keystroke` path (the GUI's WSL
+  default) is still **best-effort and not verified live**. Either way, run
+  `claude-continue doctor` first; it lists exactly which sessions/windows would be
+  targeted before you arm the watch.
 
 ## Triggering
 
@@ -443,12 +461,17 @@ so retries span ~1h — enough to cover a worst-case-early estimate),
    your local transcripts; on idle paths it can be up to the ~1-hour rounding
    granularity early (it's spot-on when you run continuously into the limit,
    which is the case this tool targets). So after firing, `claude-continue`
-   **re-reads `ccusage` to confirm the window actually rolled** — a real resume
-   produces a *new* window with a later reset. If it hasn't rolled (same window,
-   or no active window yet because we fired before the true reset), it keeps
-   re-sending `continue` every `retry_interval` until the window rolls, up to
-   `retry_cap` (~1h of coverage). That verification-and-retry is the correctness
-   mechanism — not the raw estimate.
+   **checks that the resume actually took** — first in the sessions' own
+   transcripts (a resumed session stops showing the limit entry), falling back to
+   `ccusage` when no transcript is readable (and always in quota mode), where a
+   real resume produces a *new* window with a later reset. If a session is still
+   parked on a limit whose reset has passed (or, on the ccusage fallback, the
+   window hasn't rolled), it re-sends `continue` every `retry_interval`, up to
+   `retry_cap` (~1h of coverage); if the transcript shows the reset is still
+   ahead, it re-arms on that time instead. A new ccusage window ends the retries
+   even if a transcript still shows a session parked; that session then waits for
+   the next fire. That verification-and-retry is the correctness mechanism — not
+   the raw estimate.
 
 2. **A sleeping machine runs no timers.** If the machine is asleep when a window
    resets, nothing fires until it wakes (the loop then fires immediately for the
@@ -471,8 +494,9 @@ so retries span ~1h — enough to cover a worst-case-early estimate),
 | | macOS | Windows | WSL | Linux |
 | --- | --- | --- | --- | --- |
 | Reset detection (`ccusage`) | ✅ | ✅ | ✅ | ✅ |
-| Default action | iTerm2 broadcast | `--exec` headless | `--exec` headless | `--exec` headless |
-| Resume-a-live-session | iTerm2, or `--tmux` | `--keystroke` (opt-in) | `--keystroke` (opt-in) | `--tmux` |
+| Default action (CLI) | iTerm2 broadcast | none — set `--keystroke-all`, `--keystroke` or `--exec` | none — set `--keystroke` or `--exec` | none — set `--tmux` or `--exec` |
+| Default action (GUI) | iTerm2 broadcast | continue-all (every Claude console) | single-window `--keystroke` | none — configure `--tmux` or `--exec` |
+| Resume-a-live-session | iTerm2, or `--tmux` | `--keystroke-all` / `--keystroke` (opt-in) | `--keystroke` (opt-in) | `--tmux` |
 | Any-terminal resume (`--tmux`) | ✅ (in tmux) | — | — | ✅ (in tmux) |
 | Unattended agent | launchd | Task Scheduler | Task Scheduler → `wsl.exe` | — |
 

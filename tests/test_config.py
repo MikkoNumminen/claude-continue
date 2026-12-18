@@ -2,6 +2,7 @@ import json
 import os
 import tempfile
 import unittest
+from unittest import mock
 from pathlib import Path
 
 import _support  # noqa: F401
@@ -161,6 +162,117 @@ if __name__ == "__main__":
     unittest.main()
 
 
+class TestResolveRefusesUnusableValues(unittest.TestCase):
+    """A hand-edited value of the wrong type used to reach the watch loop as is and
+    stop it at the first plan; a bad environment value crashed the GUI at launch."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.path = Path(self._tmp.name) / "config.json"
+
+    def _resolve(self, data):
+        self.path.write_text(json.dumps(data), encoding="utf-8")
+        return config.resolve(config_path=self.path)
+
+    def test_a_number_written_as_text_is_read_as_a_number(self):
+        self.assertEqual(self._resolve({"buffer": "90"}).buffer, 90)
+
+    def test_text_that_is_not_a_number_keeps_the_default(self):
+        self.assertEqual(self._resolve({"buffer": "soon"}).buffer, Config().buffer)
+
+    def test_true_is_not_a_number(self):
+        self.assertEqual(self._resolve({"retry_cap": True}).retry_cap, Config().retry_cap)
+
+    def test_an_infinite_number_keeps_the_default(self):
+        # json reads 1e999 and Infinity as float infinity; int() of it raised
+        # OverflowError, which nothing caught, and resolve() crashed.
+        for text in ('{"buffer": 1e999}', '{"buffer": "1e999"}', '{"buffer": Infinity}',
+                     '{"every_hours": NaN}'):
+            self.path.write_text(text, encoding="utf-8")
+            cfg = config.resolve(config_path=self.path)
+            self.assertEqual((cfg.buffer, cfg.every_hours), (Config().buffer, Config().every_hours))
+
+    def test_an_infinite_environment_number_keeps_the_setting_below_it(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_EVERY_HOURS": "inf"}):
+            self.assertEqual(config.resolve(config_path=self.path).every_hours, Config().every_hours)
+
+    def test_an_impossible_clock_time_is_dropped(self):
+        self.assertIsNone(self._resolve({"at": "25:00"}).at)
+        self.assertEqual(self._resolve({"at": "06:30"}).at, "06:30")
+
+    def test_a_switch_must_be_true_or_false(self):
+        self.assertFalse(self._resolve({"keystroke": "false"}).keystroke)  # the default
+        self.assertTrue(self._resolve({"keystroke": True}).keystroke)
+
+    def test_a_huge_but_finite_number_keeps_the_default(self):
+        # 1e100 passed the finiteness check and overflowed timedelta at the first plan.
+        for text in ('{"buffer": 1e100}', '{"every_hours": 1e300}'):
+            self.path.write_text(text, encoding="utf-8")
+            cfg = config.resolve(config_path=self.path)
+            self.assertEqual((cfg.buffer, cfg.every_hours), (Config().buffer, Config().every_hours))
+        self.assertEqual(self._resolve({"buffer": 3600}).buffer, 3600)
+
+    def test_an_empty_or_zero_environment_interval_turns_the_file_one_off(self):
+        self.path.write_text('{"every_hours": 5}', encoding="utf-8")
+        for raw in ("0", ""):
+            with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_EVERY_HOURS": raw}):
+                self.assertIsNone(config.resolve(config_path=self.path).every_hours)
+
+    def test_the_command_line_interval_has_the_same_bounds(self):
+        import argparse
+        self.assertEqual(config.every_hours_arg("0"), 0)     # off
+        self.assertEqual(config.every_hours_arg("0.5"), 0.5)
+        for raw in ("0.001", "-1", "1e-310", "1e300", "soon"):
+            with self.assertRaises(argparse.ArgumentTypeError) as e:
+                config.every_hours_arg(raw)
+            self.assertIn("1 minute", str(e.exception))  # says why, not a function name
+
+    def test_a_zero_interval_in_the_file_is_off_without_a_warning(self):
+        self.path.write_text('{"every_hours": 0}', encoding="utf-8")
+        with mock.patch("claude_continue.config._warn") as warn:
+            self.assertIsNone(config.resolve(config_path=self.path).every_hours)
+        warn.assert_not_called()
+
+    def test_a_repeat_interval_must_be_a_minute_or_more(self):
+        # 0 or less raised at the first plan; 1e-310 overflowed it.
+        for text in ('{"every_hours": 0}', '{"every_hours": -2}', '{"every_hours": 1e-310}'):
+            # (0 is off, without a warning; the others are refused)
+            self.path.write_text(text, encoding="utf-8")
+            self.assertIsNone(config.resolve(config_path=self.path).every_hours)
+        with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_EVERY_HOURS": "1e-310"}):
+            self.assertIsNone(config.resolve(config_path=self.path).every_hours)
+        self.assertEqual(self._resolve({"every_hours": 0.5}).every_hours, 0.5)
+
+    def test_an_int_too_long_to_read_does_not_crash(self):
+        # Python 3.11+ refuses int literals past 4300 digits with a ValueError that
+        # isn't a JSONDecodeError.
+        self.path.write_text('{"buffer": %s}' % ("9" * 5000), encoding="utf-8")
+        self.assertEqual(config.resolve(config_path=self.path).buffer, Config().buffer)
+
+    def test_a_huge_environment_number_keeps_the_setting_below_it(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_BUFFER": "1" + "0" * 400,
+                                          "CLAUDE_CONTINUE_EVERY_HOURS": "1e300"}):
+            cfg = config.resolve(config_path=self.path)
+        self.assertEqual((cfg.buffer, cfg.every_hours), (Config().buffer, Config().every_hours))
+
+    def test_an_empty_environment_clock_time_turns_the_file_one_off(self):
+        self.path.write_text('{"at": "06:30"}', encoding="utf-8")
+        with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_AT": ""}):
+            self.assertIsNone(config.resolve(config_path=self.path).at)
+
+    def test_an_impossible_environment_clock_time_is_dropped(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_AT": "25:00"}):
+            self.assertIsNone(config.resolve(config_path=self.path).at)
+        with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_AT": "06:30"}):
+            self.assertEqual(config.resolve(config_path=self.path).at, "06:30")
+
+    def test_a_bad_environment_number_does_not_raise(self):
+        with mock.patch.dict(os.environ, {"CLAUDE_CONTINUE_BUFFER": "ninety"}):
+            cfg = config.resolve(config_path=self.path)
+        self.assertEqual(cfg.buffer, Config().buffer)
+
+
 class TestSaveSetting(unittest.TestCase):
     """The GUI could only ever READ config, so a mode chosen there was forgotten at
     every restart — silently reverting to the default. Fine for a fire time you
@@ -175,6 +287,23 @@ class TestSaveSetting(unittest.TestCase):
     def test_round_trips_through_resolve(self):
         self.assertTrue(config.save_setting("require_limit", False, config_path=self.path))
         self.assertFalse(config.resolve(config_path=self.path).require_limit)
+
+    def test_each_save_writes_through_a_file_of_its_own(self):
+        # A fixed "config.json.tmp" was shared by two windows saving at once.
+        seen = []
+        real = tempfile.mkstemp
+
+        def spy(*a, **kw):
+            fd, name = real(*a, **kw)
+            seen.append(name)
+            return fd, name
+
+        with mock.patch("claude_continue.config.tempfile.mkstemp", spy):
+            config.save_setting("require_limit", False, config_path=self.path)
+            config.save_setting("require_limit", True, config_path=self.path)
+        self.assertEqual(len(set(seen)), 2)
+        self.assertTrue(all(os.path.dirname(n) == str(self.path.parent) for n in seen))
+        self.assertEqual(os.listdir(self.path.parent), ["config.json"])
 
     def test_creates_a_missing_config_dir(self):
         self.assertFalse(self.path.parent.exists())
@@ -206,9 +335,43 @@ class TestSaveSetting(unittest.TestCase):
         with self.assertRaises(KeyError):
             config.save_setting("not_a_real_field", 1, config_path=self.path)
 
-    def test_a_corrupt_existing_file_is_replaced_not_appended_to(self):
+    def test_a_file_that_does_not_parse_is_left_alone(self):
+        # Merging into the {} that _load_file answers for a broken file replaced a
+        # hand-edited config holding one typo with this single key — exec_cmd,
+        # skip_dirs and the rest gone for good. The GUI says the setting wasn't saved.
         self.path.parent.mkdir(parents=True)
-        self.path.write_text("{ this is not json", encoding="utf-8")
+        broken = '{"exec_cmd": "claude -p go", "skip_dirs": ["HRManager"],}'
+        self.path.write_text(broken, encoding="utf-8")
+        self.assertFalse(config.save_setting("require_limit", False, config_path=self.path))
+        self.assertEqual(self.path.read_text(encoding="utf-8"), broken)
+
+    def test_the_file_is_read_once_so_an_edit_in_between_cannot_empty_it(self):
+        # Read twice, a hand-edit landing between the reads (a half-saved file) made
+        # the second read answer {} and the merge wrote one key over the whole file.
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text('{"exec_cmd": "claude -p go"}', encoding="utf-8")
+        real_open, reads = open, []
+
+        def counting_open(file, mode="r", *a, **k):
+            if str(file) == str(self.path) and "r" in mode:
+                reads.append(1)
+            return real_open(file, mode, *a, **k)
+
+        with mock.patch("builtins.open", counting_open):
+            self.assertTrue(config.save_setting("require_limit", False, config_path=self.path))
+        self.assertEqual(len(reads), 1)
+        saved = json.loads(self.path.read_text(encoding="utf-8"))
+        self.assertEqual(saved, {"exec_cmd": "claude -p go", "require_limit": False})
+
+    def test_a_file_that_is_not_a_settings_object_is_left_alone(self):
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text('["exec_cmd"]', encoding="utf-8")
+        self.assertFalse(config.save_setting("require_limit", False, config_path=self.path))
+        self.assertEqual(self.path.read_text(encoding="utf-8"), '["exec_cmd"]')
+
+    def test_an_empty_file_is_written_over(self):
+        self.path.parent.mkdir(parents=True)
+        self.path.write_text("  \n", encoding="utf-8")
         self.assertTrue(config.save_setting("require_limit", False, config_path=self.path))
         self.assertFalse(config.resolve(config_path=self.path).require_limit)
 

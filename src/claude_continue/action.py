@@ -16,6 +16,7 @@ re-arm/poll instead of crashing the daemon.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -75,9 +76,15 @@ class Snapshot:
     ready: int = 0  # parked on a limit whose reset has passed
     waiting: int = 0  # limited, reset still ahead, and ours to act on
     capped: int = 0  # limited on something `continue` can't clear (a model cap)
-    idle: int = 0  # running, not limited
+    idle: int = 0  # running, not limited (unreadable ones included)
+    unknown: int = 0  # of those, how many transcripts could not be read
     soonest: Optional[datetime] = None  # earliest future reset among `waiting`
     detail: str = ""
+    # Which sessions are `ready` and which `unknown`, by a key that stays with the
+    # session (its process on Windows, else its working directory): lets the loop
+    # tell a parked session that went unreadable from another.
+    ready_keys: frozenset = frozenset()
+    unknown_keys: frozenset = frozenset()
 
     @property
     def blocked(self) -> int:
@@ -92,7 +99,16 @@ class Snapshot:
 
 
 def session_states(cfg: Config, now: Optional[datetime] = None) -> list:
-    """``[(label, LimitState)]`` for every session this config would resume.
+    """``[(label, LimitState)]`` per session (see ``_keyed_states``)."""
+    return [(label, state) for _key, label, state in _keyed_states(cfg, now)]
+
+
+def _keyed_states(cfg: Config, now: Optional[datetime] = None) -> list:
+    """``[(key, label, LimitState)]`` for every session this config would resume:
+    ``key`` names the session for as long as it lives (its process id on Windows,
+    else its working directory), ``label`` is
+    what is shown, which on Windows falls back to the pid when the working
+    directory can't be read.
 
     Windows continue-all can enumerate live Claude processes and read each one's
     working directory, so it reports exactly the sessions a fire would touch,
@@ -111,16 +127,25 @@ def session_states(cfg: Config, now: Optional[datetime] = None) -> list:
             if winterm.dir_skipped(cwd, cfg.skip_dirs):
                 continue  # user-excluded: never counted, never fired at
             label = winterm.dir_label(cwd) or ("pid %s" % inst[1])
-            out.append((label, limits.state_for_cwd(cwd) if cwd else limits.UNKNOWN))
+            # Keyed by process: the label falls back to the pid exactly when the
+            # working directory can't be read, so it can't name a session.
+            # By pid alone. Its start time would tell a recycled pid apart, but it
+            # isn't always readable, and a key that changes with it lets a parked
+            # session pass for another. A recycled pid can only hold the count, which
+            # withholds sends, never adds them.
+            out.append(("pid %s" % inst[1], label,
+                        limits.state_for_cwd(cwd) if cwd else limits.UNKNOWN))
         return out
-    return [(winterm.dir_label(cwd) or cwd, state)
+    return [(cwd, winterm.dir_label(cwd) or cwd, state)
             for cwd, state in limits.recent_states(now=now)]
 
 
 def snapshot(cfg: Config, now: Optional[datetime] = None) -> Snapshot:
-    """Aggregate ``session_states`` into the counts the watch loop reasons about."""
+    """Aggregate ``_keyed_states`` into the counts the watch loop reasons about,
+    with the keys of the ready and the unreadable sessions."""
     now = now or _utc_now()
-    states = session_states(cfg, now)
+    keyed = _keyed_states(cfg, now)
+    states = [(label, state) for _key, label, state in keyed]
     ready = [s for _l, s in states if s.resumable(now)]
     # `capped` first: a model cap is limited with a reset ahead, so the kind-blind
     # waiting() claims it, and the loop would then schedule around a reset it has no
@@ -142,8 +167,11 @@ def snapshot(cfg: Config, now: Optional[datetime] = None) -> Snapshot:
         waiting=len(waiting),
         capped=len(capped),
         idle=len(states) - len(ready) - len(waiting) - len(capped),
+        unknown=sum(1 for _l, s in states if not s.known),
         soonest=min(resets) if resets else None,
         detail=limits.summarise(states, now),
+        ready_keys=frozenset(key for key, _l, s in keyed if s.resumable(now)),
+        unknown_keys=frozenset(key for key, _l, s in keyed if not s.known),
     )
 
 
@@ -343,13 +371,17 @@ def _run_exec(command: str, dry_run: bool = False, label: str = "exec") -> list:
     try:
         argv = osenv.split_command(command)
     except ValueError as e:
-        raise ActionError("invalid %s command %r: %s" % (label, command, e)) from e
+        raise ActionError("invalid %s command: %s" % (label, e)) from e
     if not argv:
         raise ActionError("%s command is empty" % label)
 
-    label = "%s: %s" % (label, command)
     if dry_run:
-        return [label]
+        # a preview for whoever asked for it (`once --dry-run` prints it in full);
+        # the watch loop logs only what a real run returns, below
+        return ["%s: %s" % (label, command)]
+    # What a real run returns is logged ("fired -> ..."), and the arguments can carry
+    # a prompt or a token: name the program only, as the "watch started" line does.
+    shown = "%s: %s%s" % (label, os.path.basename(argv[0]), " …" if len(argv) > 1 else "")
     # Detach so the headless run outlives this process and doesn't tie up the
     # watch loop. resolve_argv handles Windows .cmd shims (claude.cmd etc.).
     try:
@@ -361,5 +393,6 @@ def _run_exec(command: str, dry_run: bool = False, label: str = "exec") -> list:
             **osenv.detached_popen_kwargs(),
         )
     except OSError as e:
-        raise ActionError("failed to launch exec command %r: %s" % (command, e)) from e
-    return [label]
+        raise ActionError("failed to launch %s command %s: %s"
+                          % (label, os.path.basename(argv[0]), e)) from e
+    return [shown]

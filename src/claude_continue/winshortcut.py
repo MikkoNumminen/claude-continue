@@ -56,8 +56,10 @@ def powershell_create_shortcut_script(lnk: str, target: str, workdir: str) -> st
     All three paths are app-controlled (derived from sys.executable / %APPDATA%),
     never user input — but we still single-quote and double any embedded quote so a
     path can't break out of the string literal."""
+    from .winterm import _ps_quote  # every character PowerShell takes for a quote
+
     def q(s: str) -> str:
-        return "'" + s.replace("'", "''") + "'"
+        return "'" + _ps_quote(s) + "'"
     return (
         "$s=(New-Object -ComObject WScript.Shell).CreateShortcut(%s);" % q(lnk)
         + "$s.TargetPath=%s;" % q(target)
@@ -127,8 +129,11 @@ def ensure_registered(target: str | None = None) -> None:
 
 def unregister() -> None:
     """Best-effort removal of the Start Menu shortcut + App Paths key, for a complete
-    uninstall. Windows-only; never raises."""
-    if not osenv.is_windows():
+    uninstall. Frozen Windows build only, like ensure_registered: a from-source or
+    pip ``uninstall --app`` has no shortcut of its own, and used to delete the
+    INSTALLED app's shortcut and key (the unit tests did the same to the developer's
+    machine). Never raises."""
+    if not _enabled():
         return
     try:
         lnk = start_menu_lnk_path()

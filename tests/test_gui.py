@@ -1,4 +1,6 @@
 import os
+import shutil
+import tempfile
 import threading
 import time
 import unittest
@@ -7,11 +9,14 @@ from datetime import datetime, timedelta, timezone
 import _support  # noqa: F401
 from _support import utc
 
-from claude_continue import limits, osenv
+from claude_continue import gui, limits, osenv
 from claude_continue.action import ActionError
 from claude_continue.config import Config
 from claude_continue.gui import (
     WatchController,
+    remove_outcome,
+    stop_before_remove,
+    begin_apply,
     capped_in,
     dialog_text,
     effective_cfg,
@@ -82,6 +87,129 @@ class _ForcePlatform:
             os.environ.pop(osenv.PLATFORM_ENV, None)
         else:
             os.environ[osenv.PLATFORM_ENV] = self._old
+
+
+class TestCloseLog(unittest.TestCase):
+    def test_the_log_file_can_be_deleted_after(self):
+        # The window held gui.log open in the settings folder: on Windows Remove
+        # could never delete the folder.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        path = os.path.join(d, "gui.log")
+        c = WatchController(runner=lambda *a, **k: None, log_path=path)
+        c.record("hello")
+        c.close_log()
+        os.remove(path)  # raises on Windows while the file is open
+        self.assertFalse(os.path.exists(path))
+        c.record("after")  # nothing reopens it
+        self.assertFalse(os.path.exists(path))
+        c.reopen_log()  # Remove failed, the window stays: the trail goes on
+        c.record("again")
+        self.assertTrue(os.path.exists(path))
+        c.close_log()
+        # a folder Remove did delete is not made again
+        sub = os.path.join(d, "gone")
+        c2 = WatchController(runner=lambda *a, **k: None, log_path=os.path.join(sub, "gui.log"))
+        c2.close_log()
+        shutil.rmtree(sub)
+        c2.reopen_log()
+        self.assertFalse(os.path.exists(sub))
+
+    def test_remove_does_not_go_on_while_the_watch_runs(self):
+        # stop() returns after its timeout with the watch alive: it could still
+        # fire, and holds what Remove deletes.
+        class Stuck:
+            closed = False
+
+            def stop(self, timeout):
+                pass
+
+            def is_watching(self):
+                return True
+
+            def close_log(self):
+                self.closed = True
+
+        c = Stuck()
+        self.assertIn("didn't stop in time", stop_before_remove(c, timeout=0))
+        self.assertFalse(c.closed)
+
+        class Stopped(Stuck):
+            def is_watching(self):
+                return False
+
+        c = Stopped()
+        self.assertIsNone(stop_before_remove(c, timeout=0))
+        self.assertTrue(c.closed)
+
+
+class TestRemoveOutcome(unittest.TestCase):
+    def test_it_says_why_the_app_stayed(self):
+        # The reasons Remove logged were collected and never shown.
+        summary = {"frozen": True, "bundle_scheduled": False, "bundle": r"C:\app"}
+        phase, text = remove_outcome(summary, ["agent removal failed: denied"])
+        self.assertEqual(phase, "error")
+        self.assertIn(r"C:\app", text)
+        self.assertIn("agent removal failed: denied", text)
+        # with errors it doesn't claim the agent and the settings went
+        self.assertTrue(text.startswith("Removed what it could"))
+        phase, text = remove_outcome(summary, [])
+        self.assertTrue(text.startswith("Removed your settings and the background agent"))
+        # the app's own deletion failing is not a step before it: those went
+        phase, text = remove_outcome(summary, ["couldn't schedule bundle deletion: x"])
+        self.assertTrue(text.startswith("Removed your settings and the background agent"))
+        self.assertIn("couldn't schedule bundle deletion: x", text)
+
+    def test_a_kept_app_is_said_to_be_kept(self):
+        # DECISION U28: not "delete it manually", but run Remove again
+        phase, text = remove_outcome({"frozen": True, "bundle_scheduled": False,
+                                      "bundle": r"C:\app", "kept": True},
+                                     ["agent removal failed: denied"])
+        self.assertEqual(phase, "error")
+        self.assertIn("kept the app", text)
+        self.assertNotIn("manually", text)
+        phase, text = remove_outcome({"frozen": False, "bundle_scheduled": False,
+                                      "kept_settings": True}, ["agent removal failed: x"])
+        self.assertTrue(text.startswith("Removed what it could. Your settings are kept: "))
+        self.assertIn("runs with them. These steps failed:", text)
+        # frozen with no app to schedule: the settings are said, and no "manually"
+        phase, text = remove_outcome({"frozen": True, "bundle_scheduled": False,
+                                      "bundle": None, "agent_failed": True,
+                                      "kept_settings": True}, ["agent removal failed: x"])
+        self.assertIn("settings are kept", text)
+        self.assertNotIn("manually", text)
+
+    def test_done_when_the_app_goes_or_isnt_frozen(self):
+        # the delete helper waits for the window: it closes at once
+        self.assertEqual(remove_outcome({"frozen": True, "bundle_scheduled": True}, ["x"]),
+                         ("done", None))
+        self.assertEqual(remove_outcome({"frozen": False, "bundle_scheduled": False}, []),
+                         ("done", None))
+
+    def test_steps_that_failed_are_shown_when_nothing_waits(self):
+        # from source no helper waits: the failures are said before the window goes
+        phase, text = remove_outcome({"frozen": False, "bundle_scheduled": False},
+                                     ["agent removal failed: denied"])
+        self.assertEqual(phase, "done_warn")
+        self.assertIn("agent removal failed: denied", text)
+
+
+class TestBeginApply(unittest.TestCase):
+    def test_a_refusal_is_said_before_downloading(self):
+        info = type("Info", (), {"latest": "v0.16.0"})()
+        upd = {"phase": "prompting", "msg": ""}
+
+        def refuse():
+            raise RuntimeError("the temp folder contains characters")
+
+        # any exception, not only UpdateError: on the UI thread it ended the poll
+        self.assertFalse(begin_apply(upd, info, refuse))
+        self.assertEqual(upd["phase"], "error")
+        self.assertIn("temp folder", upd["error"])
+        self.assertNotIn("downloading", upd["msg"])
+        upd = {"phase": "prompting", "msg": ""}
+        self.assertTrue(begin_apply(upd, info, lambda: None))
+        self.assertEqual((upd["phase"], upd["msg"]), ("applying", "downloading v0.16.0…"))
 
 
 class TestWatchController(unittest.TestCase):
@@ -166,6 +294,46 @@ class TestWatchController(unittest.TestCase):
         self.assertTrue(logged.wait(3))
         self.assertEqual(c.fires, 1)
         self.assertIsNotNone(c.last_fired)
+        c.stop(timeout=2)
+
+    def test_next_fire_is_the_time_the_loop_armed_not_the_estimate(self):
+        # The window's countdown used to add the GUI offset to the ccusage estimate,
+        # missing the buffer (and every retry/re-arm). It now reads the loop's own
+        # "armed" record. Real watch.run, fake world.
+        from claude_continue import watch as watch_mod
+        from claude_continue.config import Config
+        from claude_continue.model import Block
+        reset = utc(2026, 1, 2, 15)
+        block = Block(id="b", start=reset - timedelta(hours=5), end=reset,
+                      actual_end=None, is_active=True, is_gap=False)
+        cfg = Config(buffer=90, reset_offset=600)
+
+        def runner(cfg, *, logger, stop, sleep, use_lock, **kw):
+            watch_mod.run(cfg, logger=logger, stop=stop, sleep=sleep, use_lock=False,
+                          clock=lambda: utc(2026, 1, 2, 12), get_block=lambda t: block,
+                          perform=lambda c, dry_run=False: [], snapshot=lambda: None)
+
+        c = WatchController(runner=runner)
+        c.start(cfg)
+        self.assertTrue(_wait(lambda: c.next_fire is not None))
+        self.assertEqual(c.next_fire, reset + timedelta(seconds=600 + 90))
+        c.stop(timeout=2)
+        self.assertIsNone(c.next_fire)  # nothing is armed once it has stopped
+
+    def test_a_poll_clears_the_armed_time(self):
+        logged = threading.Event()
+
+        def runner(cfg, *, logger, stop, sleep, use_lock, **kw):
+            logger.info("armed: fire at x", extra={"cc_fire_at": utc(2026, 1, 2, 15)})
+            logger.info("idle (no active window); polling in 60s")
+            logged.set()
+            while not stop():
+                sleep(0.05)
+
+        c = WatchController(runner=runner)
+        c.start(object())
+        self.assertTrue(logged.wait(3))
+        self.assertIsNone(c.next_fire)
         c.stop(timeout=2)
 
     def test_warning_is_surfaced(self):
@@ -1230,6 +1398,20 @@ class TestFormatResetField(unittest.TestCase):
         self.assertNotIn("due now", hint)
 
 
+class TestOffsetFromClockInTheLocalZone(unittest.TestCase):
+    """The tzset DST tests below are skipped on Windows; this one uses the machine's
+    own zone, so the Fire at arithmetic is covered across a clock change there too."""
+
+    def test_offset_is_real_elapsed_time_across_the_local_change(self):
+        from test_schedule import _local_dst_change
+        seam = _local_dst_change()
+        if seam is None:
+            self.skipTest("the local zone has no clock change")
+        raw = seam - timedelta(hours=2)
+        target = (seam + timedelta(hours=3)).astimezone()
+        self.assertEqual(offset_from_clock(raw, target.hour, target.minute), 5 * 3600)
+
+
 class TestOffsetFromClockDST(unittest.TestCase):
     @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset to pin the timezone")
     def test_offset_is_real_elapsed_across_spring_forward(self):
@@ -1584,5 +1766,37 @@ class TestShortMessage(unittest.TestCase):
                 self.assertEqual(short_message(text).endswith("…"), expected)
 
 
+class TestBeginUpdateCheck(unittest.TestCase):
+    def _upd(self, **kw):
+        upd = {"phase": "idle", "info": None, "msg": "", "error": None, "auto": False,
+               "failed": False}
+        upd.update(kw)
+        return upd
+
+    def test_a_click_starts_a_manual_check_that_says_so(self):
+        upd = self._upd()
+        self.assertTrue(gui.begin_update_check(upd, auto=False, now=1000.0))
+        self.assertEqual(upd["phase"], "checking")
+        self.assertIn("checking", upd["msg"])
+
+    def test_a_click_during_a_background_check_takes_it_over_visibly(self):
+        upd = self._upd(phase="checking", auto=True, msg="")
+        self.assertFalse(gui.begin_update_check(upd, auto=False, now=1000.0))
+        self.assertFalse(upd["auto"])          # its answer will be shown
+        self.assertIn("checking", upd["msg"])  # and the click is acknowledged now
+
+    def test_a_background_check_never_wipes_a_failure(self):
+        upd = self._upd(failed=True, msg="update failed: x")
+        self.assertFalse(gui.begin_update_check(upd, auto=True, now=1e9))
+        self.assertEqual(upd["msg"], "update failed: x")
+
+    def test_background_checks_are_debounced(self):
+        upd = self._upd()
+        self.assertTrue(gui.begin_update_check(upd, auto=True, now=1000.0))
+        upd["phase"] = "idle"
+        self.assertFalse(gui.begin_update_check(upd, auto=True, now=1001.0))
+
+
 if __name__ == "__main__":
     unittest.main()
+
