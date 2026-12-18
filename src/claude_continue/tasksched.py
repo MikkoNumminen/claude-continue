@@ -210,8 +210,10 @@ def install(launch_argv, watch_flags, cfg) -> str:
                 _say("install stopped while putting the previous wrapper back: it is "
                      "at %s or %s, the new one at %s or %s" % (aside, wrapper, staged,
                                                               wrapper))
-            else:
+            elif placing:
                 _say("install stopped: the new wrapper is at %s or %s" % (staged, wrapper))
+            else:  # what is at the wrapper's name was there before: not ours
+                _say("install stopped: the new wrapper is at %s" % staged)
             raise
         if not isinstance(e, Exception):  # an interrupt stays one: what is left is said
             if left:
@@ -234,7 +236,8 @@ def _undo(wrapper, staged, aside, reserved, moving, placing, *, asked, rc) -> st
     not from flags set after each step (an interrupt can land between a move and its
     flag): the new wrapper is in place once its staged file is gone; the old one was
     moved once the new one's placing began, else when the wrapper's own name is
-    gone. A reading that fails changes nothing: every file is kept and named. Empty
+    gone. A reading that fails changes nothing it can't be sure of (an old wrapper
+    surely moved aside is still put back), and every file left is named. Empty
     when all is as it was, else what is left where."""
     placed = _gone(staged) if placing else False
     # The new one is placed only after the move aside returned, so a placing begun
@@ -255,14 +258,17 @@ def _undo(wrapper, staged, aside, reserved, moving, placing, *, asked, rc) -> st
     if placed is None:
         # the old one surely moved (placing began after its move): put it back,
         # whatever the new one did; the new one is left where it may be
+        task = (" (a %s task may have been made, and would run it at logon; run "
+                "uninstall to remove it)" % TASK_NAME) if asked and rc != 0 else ""
         if not moved:
             return ("what the failed install left couldn't be read; nothing more was "
-                    "changed: the new wrapper is at %s or %s" % (staged, wrapper))
+                    "changed: the new wrapper is at %s or %s%s" % (staged, wrapper, task))
         try:
             os.replace(aside, wrapper)
         except OSError as e:
-            return ("the previous wrapper couldn't be put back (%s): it is at %s; "
-                    "move it to %s" % (e, aside, wrapper))
+            return ("the previous wrapper couldn't be put back (%s): it is at %s, and "
+                    "the new one at %s or %s, where the task may run it; move the "
+                    "previous one to %s" % (e, aside, staged, wrapper, wrapper))
         return ("the previous wrapper is back at %s; the new one may be left at %s"
                 % (wrapper, staged))
     if moved:
@@ -276,8 +282,10 @@ def _undo(wrapper, staged, aside, reserved, moving, placing, *, asked, rc) -> st
             return ("neither wrapper could be put in place (%s): the previous one is "
                     "at %s and the new one at %s; move one of them to %s"
                     % (e, aside, staged, wrapper))
-    elif aside and reserved and _same_file(aside, reserved):
-        _unlink_quietly(aside)  # the empty name reserved, never used (a miss keeps it)
+    elif aside and (not moving or (reserved and _same_file(aside, reserved))):
+        # the empty name reserved, never used: surely so before the move began
+        # (a miss after it keeps it)
+        _unlink_quietly(aside)
     if placed and not moving:
         # a first install: none was there. Dropped unless a task may have been made:
         # kept after a /create that timed out (124) or was cut off (no exit), and
@@ -285,11 +293,13 @@ def _undo(wrapper, staged, aside, reserved, moving, placing, *, asked, rc) -> st
         dropped = "kept"
         if not asked:
             _unlink_quietly(wrapper)
-        elif rc is not None and rc != 124:
+            if _gone(wrapper) is not True:
+                dropped = "stuck"
+        elif rc not in (None, 0, 124):  # failed for certain (0: an interrupt after it)
             dropped = _drop_if_no_task(wrapper)
         if dropped == "stuck":
             _unlink_quietly(staged)
-            return ("no task is listed, but the new wrapper at %s couldn't be deleted; "
+            return ("no task was made, but the new wrapper at %s couldn't be deleted; "
                     "delete it" % wrapper)
         if dropped == "kept" and asked:
             _unlink_quietly(staged)

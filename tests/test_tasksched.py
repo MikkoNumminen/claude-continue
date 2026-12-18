@@ -148,14 +148,19 @@ class TestInstall(unittest.TestCase):
             except RuntimeError as e:
                 return e, run
 
-    def _unreadable_after_first(self):
-        # the first reading (is a wrapper there?) is real; every later one can't tell
-        real, calls = tasksched._gone, []
+    def _unreadable(self, which):
+        # _gone can't tell for the names ``which`` picks, by what is on disk (not by
+        # call order); every other reading is real
+        real = tasksched._gone
 
         def gone(name):
-            calls.append(name)
-            return real(name) if len(calls) == 1 else None
+            return None if which(str(name)) else real(name)
         return gone
+
+    def _moved_aside(self, name):
+        # the wrapper's own name, once an old one sits aside
+        return name == self.path and any(
+            f.endswith(".old") for f in os.listdir(os.path.dirname(self.path)))
 
     def _old_wrapper(self):
         os.makedirs(os.path.dirname(self.path))
@@ -449,7 +454,8 @@ class TestInstall(unittest.TestCase):
             return real(src, dst)
 
         with mock.patch("claude_continue.tasksched.os.replace", side_effect=replace), \
-             mock.patch("claude_continue.tasksched._gone", side_effect=self._unreadable_after_first()):
+             mock.patch("claude_continue.tasksched._gone",
+                        side_effect=self._unreadable(self._moved_aside)):
             err, run = self._install(_cp(0))
         run.assert_not_called()
         self.assertIn("couldn't be read", str(err))
@@ -462,7 +468,8 @@ class TestInstall(unittest.TestCase):
         # both moves done, /create failed, the staged name unreadable: the old
         # one was left aside and the new one ran at logon
         self._old_wrapper()
-        with mock.patch("claude_continue.tasksched._gone", side_effect=self._unreadable_after_first()):
+        with mock.patch("claude_continue.tasksched._gone",
+                        side_effect=self._unreadable(lambda n: n.endswith(".tmp"))):
             err, _run = self._install(_cp(1, err="denied"))
         self.assertIn("previous wrapper is back", str(err))
         self.assertEqual(self._read(), "old wrapper")
@@ -477,6 +484,74 @@ class TestInstall(unittest.TestCase):
         run.assert_not_called()
         self.assertEqual(self._read(), "old wrapper")
         self.assertEqual(self._files(), ["run.cmd"])
+
+    def test_a_reservation_whose_fstat_fails_is_removed(self):
+        self._old_wrapper()
+        with mock.patch("claude_continue.tasksched.os.fstat", side_effect=OSError("io")):
+            err, run = self._install(_cp(0))
+        self.assertIn("nothing was changed", str(err))
+        self.assertEqual(self._files(), ["run.cmd"])
+
+    def test_an_old_wrapper_that_cant_go_back_names_where_the_new_one_is(self):
+        self._old_wrapper()
+        real = os.replace
+
+        def replace(src, dst):
+            if str(src).endswith(".old"):
+                raise PermissionError("denied")
+            return real(src, dst)
+        with mock.patch("claude_continue.tasksched.os.replace", side_effect=replace), \
+             mock.patch("claude_continue.tasksched._gone",
+                        side_effect=self._unreadable(lambda n: n.endswith(".tmp"))):
+            err, _run = self._install(_cp(1, err="denied"))
+        self.assertIn("task may run it", str(err))
+        self.assertIn(self.path, str(err))
+
+    def test_an_unreadable_first_install_says_a_task_may_have_been_made(self):
+        with mock.patch("claude_continue.tasksched._gone",
+                        side_effect=self._unreadable(lambda n: n.endswith(".tmp"))):
+            err, _run = self._install(_cp(124))
+        self.assertIn("run uninstall", str(err))
+
+    def test_a_first_install_wrapper_that_cant_be_dropped_before_create_is_said(self):
+        with mock.patch("claude_continue.tasksched._schtasks", side_effect=OSError("gone")), \
+             mock.patch("claude_continue.tasksched._unlink_quietly"):
+            err, _run = self._install(_cp(0))
+        self.assertIn("couldn't be deleted", str(err))
+
+    def test_an_interrupt_after_a_create_that_worked_keeps_its_wrapper(self):
+        # rc 0 then cut off: a listing that left an elevated task out deleted the
+        # wrapper of a task that exists
+        class CutOff(int):  # 0, and an interrupt as it is first tested
+            cut = []
+
+            def __ne__(self, other):
+                if not self.cut:
+                    self.cut.append(1)
+                    raise KeyboardInterrupt
+                return int(self) != other
+        proc = _cp(0)
+        proc.returncode = CutOff(0)
+        with mock.patch("claude_continue.tasksched._run",
+                        side_effect=[proc, _cp(0, "")]) as run, \
+             mock.patch("sys.stderr", None):
+            with self.assertRaises(KeyboardInterrupt):
+                tasksched.install(["cc"], [], None)
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(self._files(), ["run.cmd"])
+
+    def test_a_cut_off_clean_up_names_no_old_wrapper_as_new(self):
+        # cut off before anything moved: what is at run.cmd is the previous wrapper
+        self._old_wrapper()
+        with mock.patch("claude_continue.tasksched._gone", side_effect=KeyboardInterrupt), \
+             mock.patch("claude_continue.tasksched._unlink_quietly",
+                        side_effect=KeyboardInterrupt), \
+             mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            with self.assertRaises(KeyboardInterrupt):
+                tasksched.install(["cc"], [], None)
+        self.assertIn("install stopped", err.getvalue())
+        self.assertNotIn(self.path, err.getvalue())
+        self.assertEqual(self._read(), "old wrapper")
 
     def test_a_wrapper_that_cant_be_deleted_after_a_clean_listing_is_said_so(self):
         # it said a task may have been made, and to run uninstall, which refuses
