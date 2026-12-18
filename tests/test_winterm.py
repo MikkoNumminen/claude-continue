@@ -405,14 +405,23 @@ class TestListClaudeInstances(unittest.TestCase):
 
 
 class TestWindowTitles(unittest.TestCase):
-    def test_parse_strips_blanks_and_dedups(self):
+    def test_parse_strips_blanks_and_keeps_repeats(self):
+        # two windows with one title are two windows: SendKeys won't pick between them
         out = winterm.parse_window_titles("  Term A \nChrome\nTerm A\n\n")
-        self.assertEqual(out, ["Term A", "Chrome"])
+        self.assertEqual(out, ["Term A", "Chrome", "Term A"])
 
-    def test_build_script_reads_mainwindowtitle(self):
+    def test_the_lister_searches_the_windows_sendkeys_searches(self):
+        # Every visible top-level window via the same helper as the SendKeys script,
+        # not each process's main window (which shows two terminal windows as one).
         s = winterm.build_window_titles_script()
-        self.assertIn("Get-Process", s)
-        self.assertIn("MainWindowTitle", s)
+        self.assertIn(winterm._FG_HELPER, s)
+        self.assertIn("[CC.Fg]::Titles()", s)
+        self.assertNotIn("MainWindowTitle", s)
+
+    def test_count_matching_windows(self):
+        titles = ["a - Windows Terminal", "b - Windows Terminal", "Chrome"]
+        self.assertEqual(winterm.count_matching_windows("Windows Terminal", titles), 2)
+        self.assertEqual(winterm.count_matching_windows("Chrome", titles), 1)
 
     def test_list_with_injected_runner(self):
         out = winterm.list_window_titles(run=lambda t: "Term A\nChrome\n")

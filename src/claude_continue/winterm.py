@@ -50,6 +50,10 @@ _FG_HELPER = (
     "(t.Equals(w, StringComparison.OrdinalIgnoreCase) || "
     "t.StartsWith(w, StringComparison.OrdinalIgnoreCase) || "
     "t.EndsWith(w, StringComparison.OrdinalIgnoreCase)); } "
+    "public static string[] Titles() { "
+    "var r = new System.Collections.Generic.List<string>(); "
+    "EnumWindows((h, l) => { if (IsWindowVisible(h)) { var t = Title(h); "
+    "if (t.Length > 0) r.Add(t); } return true; }, IntPtr.Zero); return r.ToArray(); } "
     "public static IntPtr[] Find(string w) { "
     "var r = new System.Collections.Generic.List<IntPtr>(); "
     "EnumWindows((h, l) => { if (IsWindowVisible(h) && Match(Title(h), w)) r.Add(h); "
@@ -612,34 +616,33 @@ def dir_skipped(cwd: str, skip_dirs) -> bool:
 # --window-title will hit anything. We read Get-Process MainWindowTitle rather
 # than calling AppActivate to probe — listing doesn't steal focus.
 
-_WINDOW_TITLES_SCRIPT = (
-    "Get-Process | Where-Object { $_.MainWindowTitle -ne '' } | "
-    "ForEach-Object { $_.MainWindowTitle }"
-)
-
-
 def build_window_titles_script() -> str:
-    return _WINDOW_TITLES_SCRIPT
+    """Every visible top-level window's title, one per line — the same windows the
+    SendKeys script's ``Find`` looks through (it types only when exactly one
+    matches), so the doctor counts what a fire will count. It used to list each
+    process's main window only, which shows two Windows Terminal windows as one."""
+    return ("Add-Type -Namespace CC -Name Fg -MemberDefinition '%s'; "
+            "[CC.Fg]::Titles() | ForEach-Object { $_ }" % _FG_HELPER)
 
 
 def parse_window_titles(stdout: str) -> list:
-    """Parse the lister output into a list of non-empty window titles —
-    order-stable and de-duplicated."""
-    out, seen = [], set()
-    for ln in (stdout or "").splitlines():
-        title = ln.strip()
-        if title and title not in seen:
-            seen.add(title)
-            out.append(title)
-    return out
+    """Parse the lister output into the non-empty window titles, in order. Repeats
+    are kept: two windows with one title are two windows, and SendKeys refuses
+    to guess between them."""
+    return [ln.strip() for ln in (stdout or "").splitlines() if ln.strip()]
+
+
+def count_matching_windows(target: str, titles) -> int:
+    """How many of ``titles`` AppActivate could take for ``target`` (see
+    ``window_match``). The SendKeys script types only when this is exactly one."""
+    return sum(1 for title in titles if window_match(target, [title]))
 
 
 def window_match(target: str, titles) -> bool:
     """True if ``AppActivate(target)`` would plausibly find one of ``titles``.
     AppActivate matches a title that equals ``target``, begins with it, or ends with
     it (case-insensitive in practice); mirror that so the doctor's keystroke check is
-    a faithful probe, not a guess, and agrees with the foreground check in
-    ``build_script``. ``startswith`` covers the equality case too."""
+    a faithful probe, not a guess, and agrees with ``Match`` in the SendKeys script. ``startswith`` covers the equality case too."""
     t = (target or "").strip().lower()
     if not t:
         return False
