@@ -123,6 +123,24 @@ class TestOnlyTheAppsOwnFolderIsDeleted(unittest.TestCase):
         self.assertTrue(os.path.exists(os.path.join(folder, "notes.txt")))
 
 
+    def test_the_app_is_kept_when_a_step_before_it_failed(self):
+        # DECISION U28: an agent that couldn't be removed still points at the app.
+        folder = self._folder()
+        logged = []
+        with mock.patch("claude_continue.winshortcut.unregister"), \
+             mock.patch.object(selfremove.scheduler, "uninstall",
+                               side_effect=OSError("access denied")), \
+             mock.patch.object(selfremove, "leftover_paths", return_value=[]), \
+             mock.patch.object(selfremove, "removal_target", return_value=folder), \
+             mock.patch.object(selfremove, "_spawn_self_delete") as spawn:
+            summary = selfremove.remove(purge_config=False,
+                                        logger=lambda *a: logged.append(a[0] % a[1:]))
+        spawn.assert_not_called()
+        self.assertFalse(summary["bundle_scheduled"])
+        self.assertTrue(summary["kept"])
+        self.assertTrue(logged[-1].startswith(selfremove.BUNDLE_NOT_SCHEDULED))
+
+
 class TestRemovalTarget(unittest.TestCase):
     def test_source_has_no_target(self):
         with mock.patch.object(selfremove.update, "is_frozen", return_value=False):

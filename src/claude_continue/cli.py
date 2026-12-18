@@ -393,6 +393,9 @@ def cmd_uninstall(args) -> int:
             print("deleted %s" % p)
         if summary["bundle"] and summary["bundle_scheduled"]:
             print("the app will delete itself (%s) once this process exits." % summary["bundle"])
+        elif summary.get("kept"):  # DECISION U28
+            print("kept the app (%s): run this again once the failure above is fixed."
+                  % summary["bundle"])
         elif summary["frozen"]:
             where = " (%s)" % summary["bundle"] if summary["bundle"] else ""
             print("couldn't delete the app bundle%s — please remove it manually." % where)

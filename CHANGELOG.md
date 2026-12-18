@@ -40,6 +40,9 @@ built as separate commits the owner may leave out.
   stopped mid-way is never removed by the app; Update says what it is and what to do.
 - **Remove also deletes the watch lock's guard file and the update's notes**, and only
   when each is a plain file.
+- *(decision)* **Remove keeps the app when a step before it failed** (the agent, or
+  the settings), says why, and can run again, instead of deleting the app under an
+  agent that still points at it.
 - *(decision)* **`doctor` counts the windows SendKeys will count**, so it no longer
   says OK for a target two windows match.
 - **`doctor` reads window titles as UTF-8**, so a title outside the console's code

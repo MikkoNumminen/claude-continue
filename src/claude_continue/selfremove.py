@@ -166,7 +166,13 @@ def remove(*, purge_config: bool = True, logger=None) -> dict:
     Returns a summary. The caller should exit promptly so the helper can run.
     Never raises — a complete removal should degrade, not stall half-done.
     """
-    log = logger or (lambda *a: None)
+    sink = logger or (lambda *a: None)
+    failed: list = []
+
+    def log(*a):
+        failed.append(a)
+        sink(*a)
+
     summary: dict = {"agent_removed": False, "agent_failed": False, "deleted": [],
                      "bundle": None, "bundle_scheduled": False,
                      "frozen": update.is_frozen()}
@@ -205,7 +211,13 @@ def remove(*, purge_config: bool = True, logger=None) -> dict:
 
     target = removal_target()
     summary["bundle"] = target
-    if target:
+    if target and failed:
+        # DECISION U28: a step above failed (the agent may still point at this
+        # app): keep the app, so the agent still runs and Remove can run again.
+        summary["kept"] = True
+        log("%s: a step above failed, so the app is kept; run Remove again",
+            BUNDLE_NOT_SCHEDULED)
+    elif target:
         try:
             _spawn_self_delete(target)
             summary["bundle_scheduled"] = True  # only true if the helper actually launched

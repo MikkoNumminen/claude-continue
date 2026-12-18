@@ -1688,6 +1688,15 @@ class TestRemoveOutcome(unittest.TestCase):
         self.assertTrue(text.startswith("Removed your settings and the background agent"))
         self.assertIn("couldn't schedule bundle deletion: x", text)
 
+    def test_a_kept_app_is_said_to_be_kept(self):
+        # DECISION U28: not "delete it manually", but run Remove again
+        phase, text = remove_outcome({"frozen": True, "bundle_scheduled": False,
+                                      "bundle": r"C:\app", "kept": True},
+                                     ["agent removal failed: denied"])
+        self.assertEqual(phase, "error")
+        self.assertIn("kept the app", text)
+        self.assertNotIn("manually", text)
+
     def test_done_when_the_app_goes_or_isnt_frozen(self):
         # the delete helper waits for the window: it closes at once
         self.assertEqual(remove_outcome({"frozen": True, "bundle_scheduled": True}, ["x"]),

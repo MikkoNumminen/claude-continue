@@ -860,7 +860,10 @@ def remove_outcome(summary, errs):
             return ("done_warn", "Removed what it could; these steps failed:\n\n"
                     + "\n".join(errs))
         return ("done", None)
-    if [e for e in errs if not e.startswith(BUNDLE_NOT_SCHEDULED)]:
+    if summary.get("kept"):  # DECISION U28
+        text = ("Removed what it could, and kept the app so Remove can run again "
+                "once this is fixed.")
+    elif [e for e in errs if not e.startswith(BUNDLE_NOT_SCHEDULED)]:
         text = ("Removed what it could, but couldn't delete the app itself — "
                 "please delete it manually.")
     else:
