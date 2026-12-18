@@ -33,6 +33,13 @@ built as separate commits the owner may leave out.
 - **A bad config value is ignored with a warning** instead of stopping the watch, and a
   bad `CLAUDE_CONTINUE_*` number no longer crashes the GUI at launch.
 - **An Update click during a background check says it is checking.**
+- **Only one update can swap the install at a time.** Two app windows updating together
+  could clear the backup one of them had just made. A lock left by an update that was
+  stopped mid-way is never removed by the app; Update says what it is and what to do.
+- **Remove also deletes the watch lock's guard file and the update's notes**, and only
+  when each is a plain file.
+- **`doctor` counts the windows SendKeys will count**, reading titles as UTF-8, so it
+  no longer says OK for a target two windows match.
 - *(decision)* **Resume mode reads the transcripts when ccusage sees no window**, so a
   watch started after the floored estimate expired still resumes parked sessions.
 - *(decision)* **The Claude desktop app is no longer listed as a session** (the
