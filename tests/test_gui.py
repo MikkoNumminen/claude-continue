@@ -24,6 +24,7 @@ from claude_continue.gui import (
     HELPER_LINES,
     HINT_CHECKING,
     HINT_ESTIMATE,
+    HINT_FAR_TIME,
     HINT_NEXT_WINDOW,
     HINT_NO_WINDOW,
     HINT_OPENING,
@@ -1416,6 +1417,13 @@ class TestResetCommitState(unittest.TestCase):
         # dead-end the Start button) — it's a clean no-op.
         self.assertEqual(reset_commit_state(_local_raw(17, 0), "", 1234), (1234, None, None))
         self.assertEqual(reset_commit_state(None, " ", 0, (9, 5)), (0, (9, 5), None))
+
+    def test_a_time_far_from_the_estimate_is_refused(self):
+        # DECISION T12: 07:00 typed for 17:00 is a typo; kept, it would apply to every
+        # later window too.
+        offset, clock, error = reset_commit_state(_local_raw(17, 0), "07:00", 600)
+        self.assertEqual((offset, clock, error), (600, None, HINT_FAR_TIME))
+        self.assertEqual(reset_commit_state(_local_raw(17, 0), "21:30", 0)[0], 270 * 60)
 
     def test_a_time_typed_with_no_estimate_is_kept(self):
         # It used to be dropped: with ccusage still being asked, unavailable or

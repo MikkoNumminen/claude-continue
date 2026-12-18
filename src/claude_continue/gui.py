@@ -755,11 +755,13 @@ HINT_NO_WINDOW = "No usage window yet"
 HINT_NEXT_WINDOW = "At your next usage window"
 HINT_OPENING = "Opening a usage window now"
 HINT_BAD_TIME = "Enter a time like 17:42"
+HINT_FAR_TIME = "Over 5 hours from the estimate"
+_MAX_CORRECTION_S = 5 * 3600
 NOTE_IDLE = "Sends nothing until then."
 # Every hint the fire time can show, and the note under the action: one of each is
 # on screen at a time, and the budget test adds the longest of each.
 HELPER_LINES = (HINT_ESTIMATE, HINT_SET, HINT_CHECKING, HINT_UNKNOWN, HINT_NO_WINDOW,
-                HINT_NEXT_WINDOW, HINT_OPENING, HINT_BAD_TIME)
+                HINT_NEXT_WINDOW, HINT_OPENING, HINT_BAD_TIME, HINT_FAR_TIME)
 
 
 def fire_view(raw_reset, offset_seconds: int, *, watching: bool = False,
@@ -891,10 +893,16 @@ def reset_commit_state(raw_reset, text: str, current_offset: int, current_clock=
     try:
         hh, mm = schedule.parse_hhmm(text)
     except ValueError:
-        return (current_offset, current_clock, "enter a 24-hour time like 17:42")
+        return (current_offset, current_clock, HINT_BAD_TIME)
     if raw_reset is None:
         return (current_offset, (hh, mm), None)
-    return (offset_from_clock(raw_reset, hh, mm), None, None)
+    offset = offset_from_clock(raw_reset, hh, mm)
+    if abs(offset) > _MAX_CORRECTION_S:
+        # DECISION T12: a usage window is five hours long, so a time further than that
+        # from its estimate is a typo (07:00 for 17:00), not a correction — and it
+        # would be kept for every later window.
+        return (current_offset, current_clock, HINT_FAR_TIME)
+    return (offset, None, None)
 
 
 def settle_clock(raw_reset, offset: int, clock):
@@ -1719,7 +1727,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         override["offset"], override["clock"] = offset, clock
         override["bad"] = error is not None
         if error is not None:
-            reset_hint.configure(text=HINT_BAD_TIME, foreground=_NOTE_WARN)
+            reset_hint.configure(text=error, foreground=_NOTE_WARN)
             time_left.configure(text="")
             render_action(False, False, "")
             share_height()  # this hint just became the most important text
