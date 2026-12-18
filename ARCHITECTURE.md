@@ -72,7 +72,12 @@ back-to-back with no idle gap.
   two minutes. Quota mode opening from idle still succeeds when *any* active
   window appears.
 - **Nothing is typed into a session that isn't parked on a spent limit**
-  (`limits.py` + `action.gate_instances`, `require_limit`, default on). "We could
+  (`limits.py` + `action.gate_instances`, `require_limit`, default on) — per
+  session on Windows continue-all; on iTerm2, tmux and SendKeys only as "some
+  recent transcript is resumable" (`action._require_any_limit`), after which
+  every matching idle session gets the text. When ccusage sees no window, Windows
+  continue-all with the gate on also asks the transcripts whether to fire
+  (`watch._plan_from_sessions`), at most `retry_cap` attempts per parked stretch. "We could
   not read a transcript" (`known=False`) is deliberately NOT the same as "not
   limited": an unreadable session is held back rather than guessed at, and the
   `doctor` limits check is what makes that quiet failure visible.
