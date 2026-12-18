@@ -1102,7 +1102,7 @@ class TestLimitModeSwitch(unittest.TestCase):
     def test_hint_names_who_gets_typed_into_in_each_mode(self):
         gated = limit_mode_hint(True)
         every = limit_mode_hint(False)
-        self.assertIn("left alone", gated)
+        self.assertIn("cut off", gated)
         self.assertIn("every running Claude session", every)
         self.assertNotEqual(gated, every)
 
@@ -1131,15 +1131,25 @@ class TestLimitModeSwitch(unittest.TestCase):
         self.assertTrue(limit_mode_enabled(watching=False))
 
     def test_the_gated_hint_promises_only_what_the_transcripts_can_tell(self):
-        # it promised a finished session is always left alone, which sessions sharing
-        # a transcript folder, and the broadcast modes, can't keep
-        self.assertIn("as far as the transcripts tell them apart", limit_mode_hint(True))
+        # it promised that only a session cut off gets the text and a finished one is
+        # left alone, which sessions sharing a transcript folder, and the broadcast
+        # modes, can't keep
+        gated = limit_mode_hint(True)
+        self.assertNotIn("left alone", gated)
+        self.assertIn("depends on the mode (How it works)", gated)
+        # in "How it works" itself it doesn't point at "How it works"
+        self.assertNotIn("(How it works)", how_it_works(Config(keystroke_all=True), True))
 
     def test_how_it_works_says_how_finely_each_mode_tells_sessions_apart(self):
         with mock.patch("claude_continue.osenv.detect", return_value="windows"):
             text = how_it_works(Config(keystroke_all=True), True)
             self.assertIn("recorded for its working folder", text)
-            self.assertIn("differ only in punctuation", text)
+            self.assertIn("give the same transcript folder name", text)
+            self.assertIn("resumed by hand reads as cut off", text)
+            self.assertIn("reset time can't be read counts as reset", text)
+            # tmux runs first, with the gate for any session (action._resume)
+            self.assertIn("can't tell sessions apart",
+                          how_it_works(Config(keystroke_all=True, tmux=True), True))
             self.assertIn("can't tell sessions apart",
                           how_it_works(Config(keystroke=True), True))
         with mock.patch("claude_continue.osenv.detect", return_value="macos"):
@@ -1147,7 +1157,14 @@ class TestLimitModeSwitch(unittest.TestCase):
             self.assertIn("can't tell sessions apart", text)
             self.assertNotIn("recorded for its working folder", text)
             self.assertIn("can't tell sessions apart", how_it_works(Config(tmux=True), True))
-        self.assertNotIn("tell sessions apart", how_it_works(Config(exec_cmd="x"), True))
+        with mock.patch("claude_continue.osenv.detect", return_value="wsl"):
+            self.assertIn("can't tell sessions apart",
+                          how_it_works(Config(keystroke=True), True))
+        # exec runs before any gate: the switch does nothing there
+        text = how_it_works(Config(exec_cmd="x"), True)
+        self.assertNotIn("tell sessions apart", text)
+        self.assertIn("has no effect here", text)
+        self.assertNotIn("When off", text)
 
     def test_a_failed_save_is_reported_in_the_hint_not_the_shared_note(self):
         # refresh() rewrites the shared note line every second, so a warning put
@@ -1155,7 +1172,7 @@ class TestLimitModeSwitch(unittest.TestCase):
         self.assertIn("couldn", limit_mode_hint(True, save_failed=True))
         self.assertNotIn("couldn", limit_mode_hint(True))
         # the mode is still described alongside the failure
-        self.assertIn("left alone", limit_mode_hint(True, save_failed=True))
+        self.assertIn("cut off", limit_mode_hint(True, save_failed=True))
 
     def test_explanation_tracks_the_switch(self):
         with _ForcePlatform("windows"):

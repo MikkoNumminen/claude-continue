@@ -480,7 +480,7 @@ LIMIT_MODE_LABEL = "Only continue sessions that hit the limit"
 
 
 def limit_mode_hint(require_limit: bool, text: str = "continue",
-                    save_failed: bool = False) -> str:
+                    save_failed: bool = False, in_help: bool = False) -> str:
     """Plain-language consequence of the limit-mode switch. Pure.
 
     Both modes are legitimate, so neither is described as the wrong one. What the
@@ -493,9 +493,9 @@ def limit_mode_hint(require_limit: bool, text: str = "continue",
     """
     text = short_message(text, _MAX_PROMPT_CHARS)  # a whole prompt is a valid setting
     if require_limit:
-        hint = ("only a session Claude has cut off gets “%s”. One that finished its "
-                "work, or is mid-turn, is left alone as far as the transcripts tell "
-                "them apart (How it works)." % text)
+        hint = ("“%s” goes out only while a session Claude has cut off is waiting; "
+                "which sessions get it depends on the mode%s."
+                % (text, "" if in_help else " (How it works)"))
     else:
         hint = ("every running Claude session gets “%s” at each reset, whether it hit "
                 "the limit or not." % text)
@@ -1107,9 +1107,7 @@ def how_it_works(cfg, require_limit: bool) -> str:
     main = replace(cfg, start_window=False, require_limit=require_limit)
     return "\n\n".join((
         watch_explanation(main),
-        "Only continue sessions that hit the limit: when on, " + limit_mode_hint(
-            True, cfg.text).rstrip(".") + ". " + gate_detail(main) + "When off, "
-        + limit_mode_hint(False, cfg.text),
+        gate_explanation(main),
         "The time: estimated from your Claude usage. If it lands early or late, type "
         "the real time; the difference is kept for later windows. “Use estimate” "
         "drops it. The time can be changed only while not watching.",
@@ -1120,6 +1118,22 @@ def how_it_works(cfg, require_limit: bool) -> str:
     ))
 
 
+def gate_explanation(cfg) -> str:
+    """The "How it works" paragraph on the limit switch, for the main button's mode
+    (``cfg``). Pure."""
+    if cfg.exec_cmd:
+        return ("Only continue sessions that hit the limit: has no effect here. Your "
+                "settings run a command at each reset (exec), which types into no "
+                "terminal.")
+    return ("Only continue sessions that hit the limit: when on, "
+            + limit_mode_hint(True, cfg.text, in_help=True).rstrip(".") + ". "
+            + gate_detail(cfg)
+            + "A session counts as cut off by Claude's last reply or error in its "
+              "transcript, so one resumed by hand reads as cut off until Claude "
+              "answers, and a limit message whose reset time can't be read counts as "
+              "reset. When off, " + limit_mode_hint(False, cfg.text))
+
+
 def gate_detail(cfg) -> str:
     """How finely the limit gate tells sessions apart in the main button's mode, as a
     sentence ending in a space (empty for exec, which types into no terminal). Pure."""
@@ -1128,9 +1142,9 @@ def gate_detail(cfg) -> str:
     if cfg.keystroke_all and not cfg.tmux and osenv.detect() == osenv.WINDOWS:
         return ("Each session is judged by the newest Claude Code transcript recorded "
                 "for its working folder, so sessions in one folder, or in folders whose "
-                "names differ only in punctuation, share one answer: a finished one can "
-                "be continued with one cut off, and one cut off can be held when another "
-                "wrote after it. ")
+                "paths give the same transcript folder name (such as foo.bar and "
+                "foo-bar), share one answer: a finished one can be continued with one "
+                "cut off, and one cut off can be held when another wrote after it. ")
     return ("This mode can't tell sessions apart: once any recently active session is "
             "parked on a spent limit, every session it reaches gets “%s”. "
             % short_message(cfg.text, _MAX_PROMPT_CHARS))
@@ -2132,11 +2146,13 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         win.transient(root)
         body = ttk.Frame(win, style="App.TFrame", padding=24)
         body.pack(fill="both", expand=True)
-        ttk.Label(body, text=how_it_works(app_cfg, limit_state["on"]), style="Body.TLabel",
-                  wraplength=px(440), justify="left").pack(anchor="w")
+        # Close is packed first, at the bottom: text too tall for the screen gives
+        # way, the way out stays (Escape too)
         close = ttk.Button(body, text="Close", style="Secondary.TButton",
                            command=win.destroy)
-        close.pack(anchor="w", pady=(16, 0))
+        close.pack(side="bottom", anchor="w", pady=(16, 0))
+        ttk.Label(body, text=how_it_works(app_cfg, limit_state["on"]), style="Body.TLabel",
+                  wraplength=px(440), justify="left").pack(anchor="w")
         win.bind("<Escape>", lambda _e: win.destroy())
         close.focus_set()
 

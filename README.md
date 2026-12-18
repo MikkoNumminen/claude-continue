@@ -34,16 +34,19 @@ session limit · resets HH:MM" entry Claude Code writes when it cuts a session o
 and sends nothing when no session is parked on a limit whose reset has arrived (a
 limit more than 12 hours stale is an abandoned session, not one waiting to be
 nudged). This is the **limit gate**, on by default (`--no-require-limit` turns it
-off). How finely it tells sessions apart depends on the mode: on native Windows in
-continue-all mode (`--keystroke-all`, the GUI's default there) each session is
-judged by the newest Claude Code transcript recorded for its working folder, so a
-session that simply finished is left alone unless it shares that answer (two
-sessions in one folder, or folders whose names differ only in punctuation, such as
-`foo.bar` and `foo-bar`), and a session that hit the limit can be held back when
-another session there, or a new or cleared one, wrote after it. The
-broadcast modes (iTerm2, tmux, single-window keystroke) can't tell sessions
-apart: once any recent session is parked, every session they reach gets the
-`continue`.
+off). A session's state is read from Claude's last reply or error in its
+transcript, so one resumed by hand still reads as parked until Claude answers, and
+a limit message whose reset time can't be read counts as reset. How finely it tells
+sessions apart depends on the mode: on native Windows in continue-all mode
+(`--keystroke-all`, the GUI's default there) each session is judged by the newest
+Claude Code transcript recorded for its working folder, so a session that simply
+finished is left alone unless it shares that answer (two sessions in one folder, or
+folders whose paths give the same transcript folder name, such as `foo.bar` and
+`foo-bar`), and a session that hit the limit can be held back when another session
+there, or a new or cleared one, wrote after it. The broadcast modes (iTerm2, tmux,
+single-window keystroke) can't tell sessions apart: once any recent session is
+parked, every session they reach gets the `continue`. With `--exec` the command
+runs at each reset and the gate isn't asked.
 
 Runs on **macOS, Windows, and WSL**, and on Linux with `--tmux` or `--exec` — the
 reset detection and scheduling are portable; only the "fire" action and the
