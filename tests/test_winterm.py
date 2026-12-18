@@ -27,7 +27,8 @@ class TestSendKeysEscaping(unittest.TestCase):
 class TestBuildScript(unittest.TestCase):
     def test_targets_window_and_sends_enter(self):
         s = winterm.build_script("continue", "My Term")
-        self.assertIn("AppActivate('My Term')", s)
+        self.assertIn("$want = 'My Term'", s)
+        self.assertIn("AppActivate($want)", s)
         self.assertIn("continue{ENTER}", s)
         self.assertIn("SendKeys", s)
 
@@ -568,12 +569,24 @@ class TestSendKeysTypesOnlyIntoTheTarget(unittest.TestCase):
     """SendKeys types into whatever window is in front; AppActivate can pick another
     window, be refused the foreground, or lose it to a click during the pause."""
 
-    def test_the_foreground_title_is_checked_right_before_typing(self):
+    def test_the_one_matching_window_is_found_then_compared_right_before_typing(self):
+        # Order matters: find the single match, activate, then compare the foreground
+        # HANDLE with it, then type — and nothing types on the way out of a refusal.
         script = winterm.build_script("continue", "Windows Terminal")
-        check = script.index("GetForegroundWindow()")
-        self.assertLess(script.index("AppActivate"), check)
-        self.assertLess(check, script.index("$w.SendKeys("))
-        self.assertIn("exit 4", script[check:script.index("$w.SendKeys(")])
+        steps = ["$hits = @([CC.Fg]::Find($want))", "if ($hits.Count -eq 0)",
+                 "if ($hits.Count -gt 1)", "$w.AppActivate($want)",
+                 "if ([CC.Fg]::GetForegroundWindow() -ne $hits[0])", "$w.SendKeys("]
+        at = [script.index(step) for step in steps]
+        self.assertEqual(at, sorted(at))
+        self.assertEqual(script.count("SendKeys("), 1)
+        compare = script[at[4]:at[5]]
+        self.assertIn("exit 4", compare)
+        self.assertIn("exit 3", script[at[2]:at[3]])  # two windows match: refuse
+
+    def test_matching_is_the_rule_appactivate_uses(self):
+        helper = winterm._FG_HELPER
+        for rule in ("t.Equals(w,", "t.StartsWith(w,", "t.EndsWith(w,", "IsWindowVisible(h)"):
+            self.assertIn(rule, helper)
 
     def test_the_title_in_the_check_is_quoted_like_the_activation(self):
         script = winterm.build_script("continue", "it's mine")

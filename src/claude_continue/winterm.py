@@ -34,33 +34,55 @@ def _ps_quote(s: str) -> str:
     return s.replace("'", "''")
 
 
+# Compiled by build_script's Add-Type: finds the visible top-level windows whose title
+# AppActivate would take for the target (equal, starts with, ends with), and reads the
+# foreground window. One line of C#, inside a PowerShell single-quoted string.
+_FG_HELPER = (
+    "public delegate bool P(IntPtr h, IntPtr l); "
+    "[DllImport(\"user32.dll\")] static extern bool EnumWindows(P f, IntPtr l); "
+    "[DllImport(\"user32.dll\")] static extern bool IsWindowVisible(IntPtr h); "
+    "[DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); "
+    "[DllImport(\"user32.dll\", CharSet=CharSet.Unicode)] static extern int "
+    "GetWindowText(IntPtr h, System.Text.StringBuilder s, int n); "
+    "static string Title(IntPtr h) { var s = new System.Text.StringBuilder(512); "
+    "GetWindowText(h, s, 512); return s.ToString(); } "
+    "static bool Match(string t, string w) { return t.Length > 0 && "
+    "(t.Equals(w, StringComparison.OrdinalIgnoreCase) || "
+    "t.StartsWith(w, StringComparison.OrdinalIgnoreCase) || "
+    "t.EndsWith(w, StringComparison.OrdinalIgnoreCase)); } "
+    "public static IntPtr[] Find(string w) { "
+    "var r = new System.Collections.Generic.List<IntPtr>(); "
+    "EnumWindows((h, l) => { if (IsWindowVisible(h) && Match(Title(h), w)) r.Add(h); "
+    "return true; }, IntPtr.Zero); return r.ToArray(); }"
+)
+
+
 def build_script(text: str, window_title: str) -> str:
     """The PowerShell one-liner that focuses the window and types ``text``+Enter."""
     keys = _escape_sendkeys(text) + "{ENTER}"
     title = _ps_quote(window_title)
-    # SendKeys types into whatever window is in front when it runs. AppActivate can
-    # pick another window whose title merely starts or ends with the target, Windows'
-    # foreground lock can refuse to bring it forward, and the user can click
-    # elsewhere during the pause. So read the foreground window's title right before
-    # typing, and type only if it is still the target (the same exact / starts-with /
-    # ends-with rule AppActivate uses); otherwise exit 4 and type nothing.
+    # SendKeys types into whatever window is in front when it runs. AppActivate takes
+    # any window whose title equals, starts with or ends with the target; Windows'
+    # foreground lock can refuse to bring it forward; the user can click elsewhere
+    # during the pause. So: exactly ONE visible window may match (two terminals both
+    # ending in "- Windows Terminal" can't be told apart by title), its handle is
+    # noted, and keys are typed only if that very window is in front right before.
+    # Otherwise exit 3 (none or several) or 4 (not in front) and type nothing.
     return (
         "$ErrorActionPreference='Stop'; "
+        "Add-Type -Namespace CC -Name Fg -MemberDefinition '%s'; "
+        "$want = '%s'; "
+        "$hits = @([CC.Fg]::Find($want)); "
+        "if ($hits.Count -eq 0) { [Console]::Error.WriteLine('window not found: ' + $want); exit 3 }; "
+        "if ($hits.Count -gt 1) { [Console]::Error.WriteLine([string]$hits.Count + "
+        "' windows match ' + $want + '; typed nothing'); exit 3 }; "
         "$w = New-Object -ComObject WScript.Shell; "
-        "if (-not $w.AppActivate('%s')) { [Console]::Error.WriteLine('window not found: %s'); exit 3 }; "
+        "if (-not $w.AppActivate($want)) { [Console]::Error.WriteLine('window not found: ' + $want); exit 3 }; "
         "Start-Sleep -Milliseconds 250; "
-        "Add-Type -Namespace CC -Name Fg -MemberDefinition '"
-        "[DllImport(\"user32.dll\")] public static extern IntPtr GetForegroundWindow(); "
-        "[DllImport(\"user32.dll\", CharSet=CharSet.Unicode)] public static extern int "
-        "GetWindowText(IntPtr h, System.Text.StringBuilder s, int n);'; "
-        "$sb = New-Object System.Text.StringBuilder 512; "
-        "[void][CC.Fg]::GetWindowText([CC.Fg]::GetForegroundWindow(), $sb, 512); "
-        "$t = $sb.ToString(); $want = '%s'; "
-        "if (-not ($t -eq $want -or $t.StartsWith($want, 'OrdinalIgnoreCase') -or "
-        "$t.EndsWith($want, 'OrdinalIgnoreCase'))) "
+        "if ([CC.Fg]::GetForegroundWindow() -ne $hits[0]) "
         "{ [Console]::Error.WriteLine('the target window is not in front; typed nothing'); exit 4 }; "
         "$w.SendKeys('%s')"
-        % (title, title, title, _ps_quote(keys))
+        % (_FG_HELPER, title, _ps_quote(keys))
     )
 
 
