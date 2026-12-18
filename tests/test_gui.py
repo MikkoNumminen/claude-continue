@@ -1728,7 +1728,7 @@ class TestResetCommitState(unittest.TestCase):
         # Renewing it on that key made parked sessions wait a day.
         at = typed_instant((8, 0), None, None, datetime(2026, 6, 14, tzinfo=timezone.utc))
         fixed = at + timedelta(minutes=2)
-        clock, clock_at, used = commit_typed((8, 0), (8, 0), at, None, fixed)
+        clock, clock_at = commit_typed((8, 0), (8, 0), at, set(), fixed)
         self.assertEqual((clock, clock_at), ((8, 0), at))
         self.assertEqual(typed_time_fate(False, clock, clock_at, fixed, focused=True,
                                          text="08:00"), "clear")
@@ -1741,13 +1741,22 @@ class TestResetCommitState(unittest.TestCase):
         now = at + timedelta(seconds=1)
         self.assertEqual(typed_time_fate(False, (8, 0), at, now, focused=True,
                                          text="08:0"), "use_up")
-        used = (8, 0)
-        self.assertEqual(commit_typed((8, 0), None, None, used, now), (None, None, used))
-        clock, clock_at, left = commit_typed((8, 5), None, None, used, now)
-        self.assertEqual((clock, left), ((8, 5), None))
-        self.assertEqual(clock_at, at + timedelta(minutes=5))
-        # an emptied or invalid field (no clock read) keeps the used-up time
-        self.assertEqual(commit_typed(None, None, None, used, now), (None, None, used))
+        used = {(8, 0)}
+        self.assertEqual(commit_typed((8, 0), None, None, used, now), (None, None))
+        clock, clock_at = commit_typed((8, 5), None, None, used, now)
+        self.assertEqual((clock, clock_at), ((8, 5), at + timedelta(minutes=5)))
+        # an emptied or invalid field (no clock read) names nothing either
+        self.assertEqual(commit_typed(None, None, None, used, now), (None, None))
+
+    def test_a_used_up_time_stays_used_up_after_another_is_typed(self):
+        # 08:00 used up; a typo makes 08:01 (pending, today); Backspace gives 08:0
+        # again. Taken afresh it named tomorrow 08:00, a day late.
+        at = typed_instant((8, 0), None, None, datetime(2026, 6, 14, tzinfo=timezone.utc))
+        used = {(8, 0)}
+        typo_at = commit_typed((8, 1), None, None, used, at + timedelta(seconds=20))[1]
+        self.assertEqual(typo_at, at + timedelta(minutes=1))
+        self.assertEqual(commit_typed((8, 0), (8, 1), typo_at, used,
+                                      at + timedelta(seconds=25)), (None, None))
 
     def test_a_typed_time_keeps_the_instant_it_named(self):
         # 08:00 typed at 06:00 names 08:00 today; Start re-reads the field at 08:10

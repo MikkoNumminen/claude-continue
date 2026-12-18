@@ -69,9 +69,10 @@ way; an empty label takes no space (`grid_remove`).
   keeps that instant, whatever is typed meanwhile: it never moves to tomorrow on a
   key. Once the instant passes the time is used up (`typed_time_fate`): dropped,
   and the field shows the estimate, unless the cursor is in it on other text (a
-  half-retyped 08:0, an emptied field), which is left to the user; that time,
-  typed again before the cursor leaves, stays used up (`commit_typed`), and any
-  other time is taken afresh. A field holding an invalid entry keeps it, with its
+  half-retyped 08:0, an emptied field), which is left to the user. A time used
+  up while the cursor is in the field stays used up there, typed again even after
+  another time (`commit_typed`), until the cursor leaves or Start; any other time
+  is taken afresh. A field holding an invalid entry keeps it, with its
   error and the disabled Start. Only a time typed afresh, after the old one was
   used up and the cursor left the field, names a later day.
   With an estimate, a newly typed time already past is refused ("That time has

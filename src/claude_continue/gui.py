@@ -1041,16 +1041,16 @@ def typed_time_fate(bad: bool, clock, clock_at, now: datetime, *, focused: bool,
 
 
 def commit_typed(clock, old_clock, old_at, used, now: datetime):
-    """``(clock, clock_at, used)`` after the field is read: the pending typed time,
-    the instant it names, and the time used up while the cursor stayed in the field
-    (``typed_time_fate``'s ``"use_up"``). That time, read again, stays used up (so
-    finishing 08:0 into 08:00 after 08:00 passed names nothing, not tomorrow); any
-    other time is taken afresh. Pure."""
-    if clock is not None and clock == used:
-        return (None, None, used)
-    if clock is not None:
-        used = None
-    return (clock, typed_instant(clock, old_clock, old_at, now), used)
+    """``(clock, clock_at)`` after the field is read: the pending typed time and the
+    instant it names. ``used`` holds the times used up while the cursor has been in
+    the field (``typed_time_fate`` clearing or using one up there); read again, any
+    of them stays used up, whatever was typed in between, so finishing 08:0 into
+    08:00 after 08:00 passed names nothing rather than tomorrow. Any other time is
+    taken afresh. The caller forgets ``used`` when the cursor leaves and at Start.
+    Pure."""
+    if clock is not None and tuple(clock) in used:
+        return (None, None)
+    return (clock, typed_instant(clock, old_clock, old_at, now))
 
 
 def typed_time_expired(clock, clock_at, now: datetime) -> bool:
@@ -1452,7 +1452,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     # "clock": an (hour, minute) typed while there was no estimate (reset_commit_state)
     override: dict[str, Any] = {"offset": _seed_offset, "bad": False, "clock": None,
                                 "entered": _seed_offset, "clock_at": None,
-                                "used": None}
+                                "used": set()}
     # "seen": largest content size the window has been fitted to, None until the first
     # fit; "capped": see capped_in; "told"/"warned": the watch error, and whether the current run of warnings,
     # was already taken care of (see tell_if_hidden)
@@ -1979,7 +1979,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                                text=reset_entry.get())
         if fate == "keep":
             return
-        override["used"] = override["clock"] if fate == "use_up" else None
+        if focused:  # used up under the cursor: retyping it there doesn't revive it
+            override["used"].add(tuple(override["clock"]))
         override["offset"], override["clock"], override["entered"] = 0, None, 0
         override["clock_at"] = None
         if fate == "clear":
@@ -1997,7 +1998,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                                                   now=datetime.now(timezone.utc),
                                                   in_force=override["entered"])
         clock_was = clock
-        clock, override["clock_at"], override["used"] = commit_typed(
+        clock, override["clock_at"] = commit_typed(
             clock, override["clock"], override["clock_at"], override["used"],
             datetime.now(timezone.utc))
         if clock is None and clock_was is not None:
@@ -2037,7 +2038,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     reset_entry.bind("<Return>", commit_on_return)
     def leave_field(_e=None):
         commit_reset_time()
-        override["used"] = None  # the edit is over: a time typed later is a new one
+        override["used"].clear()  # the edit is over: a time typed later is a new one
 
     reset_entry.bind("<FocusOut>", leave_field)
     # Checked as it is typed: the error, the countdown and the button's time follow
@@ -2188,7 +2189,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # A time typed with no estimate yet: the loop measures it against the first
         # window it sees (watch.run's fire_clock).
         override["entered"] = field_anchor("start", override["offset"], override["entered"])
-        override["used"] = None
+        override["used"].clear()
         controller.start(cfg, fire_clock=override["clock"],
                          fire_at=override["clock_at"] if override["clock"] else None)
         render_limit_mode()  # lock the switch now: a toggle after Start wouldn't apply
