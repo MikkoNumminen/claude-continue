@@ -823,8 +823,9 @@ def assert_no_unresolved_backup(install: str) -> None:
         if fresh:
             raise UpdateError("another update of this app is in progress; try again "
                               "in a minute")
-        raise UpdateError("%s is in the way of the update. If no update is running, "
-                          "delete it and try again" % lock)
+        raise UpdateError("%s is in the way of the update, and it isn't one this app "
+                          "left. Look at what it holds and move it elsewhere, then try "
+                          "again" % lock)
     old = install + ".old"
     if os.path.isdir(old) and not os.path.isfile(old + _OLD_DONE_SUFFIX):
         raise UpdateError(
