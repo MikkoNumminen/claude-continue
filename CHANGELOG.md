@@ -46,12 +46,19 @@ built as separate commits the owner may leave out.
   watch started after the floored estimate expired still resumes parked sessions.
 - *(decision)* **The Claude desktop app is no longer listed as a session** (the
   "claude · system32" row).
-- *(decision)* **SendKeys types only if the target window is still in front.**
+- *(decision)* **SendKeys types only if the target window is still in front**, and
+  compares whole window titles.
 - *(decision)* **No `continue` into a pid that now belongs to another process.**
 - *(decision)* **Remove and Update leave an app folder alone if it holds other files.**
 - *(decision)* **A config file that doesn't parse is no longer replaced** by the
   checkbox's one key.
 - *(decision)* **Only the frozen app removes its own Start Menu shortcut.**
+- **The watch lock stays readable by older builds**, which took the new form for a
+  stale lock and started a second watch.
+- **An update stops, untouched, when the old backup won't go**, instead of moving the
+  app into it; the startup cleanup deletes a backup only under the update's lock.
+- **Huge numbers in the config and impossible clock times in the environment are
+  refused**, and two windows saving the checkbox at once no longer share a temp file.
 
 ### Documentation
 - README, AGENTS, CONTRIBUTING, ARCHITECTURE, llms.txt and TODO brought back in line with
