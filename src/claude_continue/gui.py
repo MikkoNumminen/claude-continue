@@ -826,7 +826,7 @@ HELPER_LINES = (HINT_ESTIMATE, HINT_SET, HINT_CHECKING, HINT_UNKNOWN, HINT_NO_WI
 def fire_view(raw_reset, offset_seconds: int, *, watching: bool = False,
               quota: bool = False, now: datetime | None = None, clock=None,
               source: str = "none", armed: datetime | None = None,
-              clock_at: datetime | None = None):
+              clock_at: datetime | None = None, typed_armed: datetime | None = None):
     """The fire time block as ``(time, left, hint)``: the HH:MM in the big field,
     the time left beside it ("in 2h 09m", or ""), and one short line under it. Pure.
 
@@ -858,11 +858,10 @@ def fire_view(raw_reset, offset_seconds: int, *, watching: bool = False,
     elif clock is not None:
         corrected = _next_local(clock, now)
     mins = int(round(offset_seconds / 60.0))
+    # (``typed_armed``: the fire the loop was armed for when it used up a typed time,
+    # a buffer before it; still the user's time, though no correction is left)
     by_user = clock is not None or mins != 0 or (
-        # armed further from the estimate than any correction: a typed time the loop
-        # waits for (still so in its buffer, after the typed time itself is used up)
-        watching and armed is not None and raw_reset is not None
-        and abs((armed - raw_reset).total_seconds()) > schedule.MAX_CORRECTION_S)
+        watching and armed is not None and armed == typed_armed)
     if corrected is not None:
         shown = corrected.strftime("%H:%M")
         # No countdown where nothing is scheduled for that time: a watch that isn't
@@ -1801,7 +1800,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     # is the correction the running worker was started with — the countdown reads this
     # snapshot (not the live field), so a mid-watch edit can't make the label lie.
     watch_mode: dict[str, Any] = {"quota": False, "offset": 0, "clock": None,
-                                  "clock_at": None}
+                                  "clock_at": None, "typed_armed": None}
     # user override of the fire time: a signed second correction to ccusage's reset
     # estimate (the "Fire at" field). Seeded from config (rounded to whole minutes —
     # the field is minute-granular) so a CLI/env value pre-fills it; a junk config
@@ -2365,7 +2364,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             watching=watching, quota=watch_mode["quota"],
             clock=watch_mode["clock"] if watching else override["clock"],
             source=poll["source"], armed=controller.next_fire if watching else None,
-            clock_at=watch_mode["clock_at"] if watching else None)
+            clock_at=watch_mode["clock_at"] if watching else None,
+            typed_armed=watch_mode["typed_armed"] if watching else None)
         # Asked of Tcl, not root.focus_get(): that raises KeyError while one of Tk's own
         # dialogs (X11 draws them as Tcl widgets) has the focus, and an exception here
         # ends the refresh loop for good.
@@ -2556,6 +2556,9 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             # the next start, as the loop does.
             override["offset"], override["clock"] = settled, None
             override["entered"] = field_anchor("settled", settled, override["entered"])
+            if watch_mode["clock"] is not None:
+                # the fire armed as the typed time is used up is still the user's
+                watch_mode["typed_armed"] = controller.next_fire
             watch_mode["offset"], watch_mode["clock"] = settled, None
             watch_mode["clock_at"] = None
         status.config(text=status_text(watching=watching, stopping=stopping,
@@ -2706,6 +2709,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         watch_mode["offset"] = override["offset"]  # snapshot the offset the worker runs with
         watch_mode["clock"] = override["clock"]
         watch_mode["clock_at"] = override["clock_at"] if override["clock"] else None
+        watch_mode["typed_armed"] = None
         layout["told"], layout["warned"] = None, False  # the same failure twice is news
         # A time typed with no estimate yet: the loop measures it against the first
         # window it sees (watch.run's fire_clock).

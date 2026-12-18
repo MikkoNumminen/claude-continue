@@ -2439,11 +2439,17 @@ class TestAFarTypedTimeIsNotDroppedSilently(unittest.TestCase):
     def test_a_far_typed_time_armed_is_still_set_by_you_in_its_buffer(self):
         # the typed time is used up at its moment (settled 0), a buffer before the
         # fire: the hint said "Estimated from your usage" for that buffer
-        raw, armed = utc(2026, 6, 15, 1), utc(2026, 6, 15, 7, 1, 30)
-        hint = fire_view(raw, 0, watching=True, armed=armed, now=utc(2026, 6, 15, 7))[2]
+        # (by then the window it waited past has ended: no estimate)
+        armed, now = utc(2026, 6, 15, 7, 1, 30), utc(2026, 6, 15, 7)
+        hint = fire_view(None, 0, watching=True, armed=armed, now=now, source="none",
+                         typed_armed=armed)[2]
         self.assertEqual(hint, gui.HINT_SET)
-        self.assertEqual(fire_view(raw, 0, watching=True, armed=raw + timedelta(seconds=90),
-                                   now=utc(2026, 6, 15, 0))[2], gui.HINT_ESTIMATE)
+        # any other armed fire is not: a re-arm on a session's own stated reset
+        self.assertEqual(fire_view(None, 0, watching=True, armed=armed, now=now,
+                                   source="none")[2], gui.HINT_ESTIMATE)
+        self.assertEqual(fire_view(None, 0, watching=True, armed=armed, now=now,
+                                   source="none", typed_armed=utc(2026, 6, 14, 7))[2],
+                         gui.HINT_ESTIMATE)
 
     def test_a_watch_shows_a_far_typed_time_it_waits_for(self):
         # it showed the estimate, hours before the time it now waits for
