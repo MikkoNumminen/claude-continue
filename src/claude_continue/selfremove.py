@@ -188,6 +188,8 @@ def remove(*, purge_config: bool = True, logger=None) -> dict:
             try:
                 if os.path.isdir(path):
                     shutil.rmtree(path, ignore_errors=True)
+                    if os.path.exists(path):  # a file in use stays, and so does it
+                        raise OSError("some files in it could not be deleted")
                     summary["deleted"].append(path)
                 elif os.path.exists(path):
                     os.remove(path)

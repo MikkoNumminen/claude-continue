@@ -385,7 +385,13 @@ def cmd_install(args) -> int:
 def cmd_uninstall(args) -> int:
     if getattr(args, "app", False):
         from . import selfremove
-        summary = selfremove.remove(purge_config=True, logger=lambda *a: print(a[0] % a[1:] if len(a) > 1 else a[0]))
+        errs = []
+
+        def logger(*a):
+            errs.append(a)
+            print(a[0] % a[1:] if len(a) > 1 else a[0])
+
+        summary = selfremove.remove(purge_config=True, logger=logger)
         if not summary.get("agent_failed"):  # a failure is printed by the logger
             print("removed the unattended agent" if summary["agent_removed"]
                   else "no unattended agent was installed")
@@ -402,7 +408,8 @@ def cmd_uninstall(args) -> int:
         else:
             print("running from source — nothing to self-delete (remove the repo, or `pip uninstall claude-continue`).")
         # a step that failed, or an app left in place, is not a full removal
-        failed = summary.get("agent_failed") or (summary["frozen"] and not summary["bundle_scheduled"])
+        failed = (errs or summary.get("agent_failed")
+                  or (summary["frozen"] and not summary["bundle_scheduled"]))
         return 1 if failed else 0
     try:
         existed = scheduler.uninstall(purge=bool(args.purge))

@@ -213,6 +213,19 @@ class TestUninstallApp(unittest.TestCase):
                  mock.patch("builtins.print"):
                 self.assertEqual(cli.cmd_uninstall(args), rc, change)
 
+    def test_a_step_that_failed_exits_1_from_source_too(self):
+        from claude_continue import selfremove
+
+        def remove(purge_config, logger):
+            logger("couldn't delete %s: %s", "/cfg", "denied")
+            return {"agent_removed": True, "deleted": [], "bundle": None,
+                    "bundle_scheduled": False, "frozen": False}
+
+        args = cli.build_parser().parse_args(["uninstall", "--app"])
+        with mock.patch.object(selfremove, "remove", side_effect=remove), \
+             mock.patch("builtins.print"):
+            self.assertEqual(cli.cmd_uninstall(args), 1)
+
     def test_a_failed_plain_uninstall_says_so(self):
         from claude_continue import scheduler
         args = cli.build_parser().parse_args(["uninstall"])

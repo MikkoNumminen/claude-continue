@@ -165,15 +165,38 @@ class TestUninstall(unittest.TestCase):
         wp.unlink.assert_called_once()
 
     def test_no_task_is_false(self):
-        with mock.patch("claude_continue.tasksched._run", return_value=_cp(1)), \
-             mock.patch("claude_continue.tasksched.wrapper_path", return_value=mock.Mock()):
+        listing = _cp(0, '"\\Other","N/A","Ready"\n"\\claude-continue-old","N/A","Ready"\n')
+        wp = mock.Mock()
+        with mock.patch("claude_continue.tasksched._run", side_effect=[_cp(1), listing]) as run, \
+             mock.patch("claude_continue.tasksched.wrapper_path", return_value=wp):
             self.assertFalse(tasksched.uninstall())
+        self.assertIn("/query", run.call_args_list[1][0][0])  # a listing that ran
+        wp.unlink.assert_called_once()
+
+    def test_a_timed_out_delete_and_listing_raise(self):
+        with mock.patch("claude_continue.tasksched._run",
+                        side_effect=[_cp(124, "", "timed out"), _cp(124, "", "timed out")]), \
+             mock.patch("claude_continue.tasksched.wrapper_path", return_value=mock.Mock()):
+            with self.assertRaises(RuntimeError):
+                tasksched.uninstall()
+
+    def test_a_listing_that_fails_is_not_no_task(self):
+        # "denied" and "not there" look the same to a query of one task, and a
+        # listing that didn't run proves nothing: the task may still be there.
+        wp = mock.Mock()
+        with mock.patch("claude_continue.tasksched._run",
+                        side_effect=[_cp(1, "", "Access is denied."), _cp(1, "", "denied")]), \
+             mock.patch("claude_continue.tasksched.wrapper_path", return_value=wp):
+            with self.assertRaises(RuntimeError):
+                tasksched.uninstall()
+        wp.unlink.assert_not_called()
 
     def test_a_delete_that_fails_on_a_task_that_is_there_raises(self):
         # "Access is denied" read as "no task": the CLI said nothing was installed,
         # and Remove deleted the app under a task that still runs it.
         wp = mock.Mock()
-        results = [_cp(1, "", "ERROR: Access is denied."), _cp(0, "TaskName: x\n")]
+        results = [_cp(1, "", "ERROR: Access is denied."),
+                   _cp(0, '"\\claude-continue","N/A","Running"\n')]
         with mock.patch("claude_continue.tasksched._run", side_effect=results), \
              mock.patch("claude_continue.tasksched.wrapper_path", return_value=wp):
             with self.assertRaisesRegex(RuntimeError, "Access is denied"):

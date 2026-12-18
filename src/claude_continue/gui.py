@@ -1814,7 +1814,9 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                 # (couldn't locate it, or the helper failed to spawn): config and
                 # the agent are gone but the app survives — surface that, don't
                 # report a clean "done" and quit.
-                rem["phase"], rem["error"] = remove_outcome(summary, errs)
+                phase, error = remove_outcome(summary, errs)
+                rem["error"] = error  # before the phase the poll acts on
+                rem["phase"] = phase
             except Exception as e:  # noqa: BLE001 - surfaced in the UI
                 rem["error"] = str(e)
                 rem["phase"] = "error"

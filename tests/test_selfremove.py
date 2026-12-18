@@ -95,6 +95,24 @@ class TestAFileGoneInBetween(unittest.TestCase):
         self.assertEqual(logged, [])
 
 
+class TestASettingsFolderThatStays(unittest.TestCase):
+    def test_is_a_failure_not_deleted(self):
+        # rmtree(ignore_errors=True) never raises: a file in use left the folder
+        # in place, and it was reported as deleted.
+        logged = []
+        with mock.patch("claude_continue.winshortcut.unregister"), \
+             mock.patch.object(selfremove.scheduler, "uninstall", return_value=True), \
+             mock.patch.object(selfremove, "leftover_paths", return_value=["/cfg"]), \
+             mock.patch.object(selfremove, "leftover_files", return_value=[]), \
+             mock.patch.object(selfremove.os.path, "isdir", return_value=True), \
+             mock.patch.object(selfremove.shutil, "rmtree"), \
+             mock.patch.object(selfremove.os.path, "exists", return_value=True), \
+             mock.patch.object(selfremove, "removal_target", return_value=None):
+            summary = selfremove.remove(purge_config=True, logger=lambda *a: logged.append(a))
+        self.assertEqual(summary["deleted"], [])
+        self.assertEqual(len(logged), 1)
+
+
 class TestOnlyTheAppsOwnFolderIsDeleted(unittest.TestCase):
     """The helper runs rmdir /S /Q on the exe's folder. An exe unpacked into
     Downloads or the Desktop took every other file there with it."""

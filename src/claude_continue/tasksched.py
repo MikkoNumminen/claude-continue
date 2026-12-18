@@ -149,13 +149,27 @@ def install(launch_argv, watch_flags, cfg) -> str:
     return tr
 
 
+def _listed(csv_text: str) -> bool:
+    """Whether ``schtasks /query /fo csv /nh`` output names our task (its first
+    column, "\\claude-continue" at the root)."""
+    want = "\\" + TASK_NAME.lower()
+    for line in (csv_text or "").splitlines():
+        first = line.split(",", 1)[0].strip().strip('"').lower()
+        if first == want:
+            return True
+    return False
+
+
 def uninstall(purge=False) -> bool:
     """Delete the task: True if it was deleted, False if there was none. Raises
     RuntimeError when the delete fails on a task that is there (access denied, a
     timeout): that is not "nothing to uninstall", and the wrapper it runs is kept."""
     proc = _run([_schtasks(), "/delete", "/tn", TASK_NAME, "/f"])
     if proc.returncode != 0:
-        if _run([_schtasks(), "/query", "/tn", TASK_NAME]).returncode == 0:
+        # Absent only when a listing of every task, which did run, lacks it: a
+        # query of the one task fails the same way for "not there" and "denied".
+        listing = _run([_schtasks(), "/query", "/fo", "csv", "/nh"])
+        if listing.returncode != 0 or _listed(listing.stdout):
             raise RuntimeError("schtasks /delete failed (%d): %s" % (
                 proc.returncode, (proc.stderr or proc.stdout or "").strip()))
     # also clean up the wrapper script we wrote at install time
