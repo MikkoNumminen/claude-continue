@@ -65,6 +65,8 @@ from claude_continue.gui import (
     estimate_moved_under,
     field_follows,
     apply_poll,
+    recommit_on_estimate,
+    start_blocked_by,
     hand_over,
     field_edited,
     due_in_force,
@@ -2371,7 +2373,30 @@ class TestBeginUpdateCheck(unittest.TestCase):
         self.assertFalse(gui.begin_update_check(upd, auto=True, now=1001.0))
 
 
+class TestStartOnAUsedUpTime(unittest.TestCase):
+    def test_a_refused_time_stops_the_start_too(self):
+        # only "drop" stopped it; a refusal went on to a commit that could keep it
+        self.assertEqual(start_blocked_by("drop"), "passed")
+        self.assertEqual(start_blocked_by("refuse"), "field")
+        self.assertIsNone(start_blocked_by("keep"))
+
+    def test_a_pending_typed_time_is_not_read_again_against_a_new_estimate(self):
+        # settle_field keeps the instant it named (a fall-back night's first 03:30);
+        # read afresh, the second 03:30 nearer the estimate was taken
+        self.assertFalse(recommit_on_estimate(True, True, False, pending=True))
+        self.assertTrue(recommit_on_estimate(True, True, False, pending=False))
+        self.assertFalse(recommit_on_estimate(False, True, False, pending=False))
+        self.assertFalse(recommit_on_estimate(True, True, True, pending=False))
+
+
 class TestNoStartDuringRemove(unittest.TestCase):
+    def test_the_note_says_removing_only_while_it_runs(self):
+        # a failed Remove waiting for its dialog still read "Removing"
+        self.assertEqual(gui.idle_note_kind("idle", "removing"), "removing")
+        self.assertEqual(gui.idle_note_kind("idle", "error"), "idle")
+        self.assertEqual(gui.idle_note_kind("idle", "idle"), "idle")
+        self.assertEqual(gui.idle_note_kind("applying", "idle"), "updating")
+
     def test_start_is_off_while_remove_runs(self):
         # Start was refused silently while the buttons looked ready
         self.assertTrue(gui.can_start_watch("idle"))

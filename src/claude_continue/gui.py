@@ -957,6 +957,21 @@ def hand_over(poll, fetch) -> None:
         poll["incoming"] = (None, "ccusage unavailable", "unavailable")
 
 
+def recommit_on_estimate(applied: bool, editing: bool, bad: bool, pending: bool) -> bool:
+    """Whether a time being typed is read again against an estimate just applied, so
+    the countdown and the button follow the field: a correction of the estimate. A
+    pending typed time (no estimate when it was typed) is left to settle_field,
+    which keeps the instant it named (a fall-back night's first 03:30). Pure."""
+    return applied and editing and not bad and not pending
+
+
+def start_blocked_by(fate: str):
+    """What a typed time's fate at a Start press says (typed_time_fate): None to go
+    on, "passed" (it was dropped: the button showed a time now gone) or "field"
+    (refused: the field shows why). Either way nothing starts. Pure."""
+    return {"drop": "passed", "refuse": "field"}.get(fate)
+
+
 def apply_poll(poll) -> bool:
     """Apply the estimate the poll thread handed over (``poll["incoming"]``) to
     ``poll``, on the UI thread: whether there was one. The thread never writes
@@ -1419,6 +1434,18 @@ def can_start_watch(update_phase: str, remove_phase: str = "idle") -> bool:
     return update_phase not in UPDATE_RESTARTING and remove_phase == "idle"
 
 
+def idle_note_kind(update_phase: str, remove_phase: str) -> str:
+    """Which line goes under the main button while idle: "removing" while Remove
+    runs, "updating" while an update installs (DECISION U3), else "idle". A Remove
+    that failed says so in its own dialog: the line isn't "removing" while it
+    waits to be shown. Pure."""
+    if remove_phase in ("removing", "closing"):
+        return "removing"
+    if update_phase in UPDATE_RESTARTING:
+        return "updating"
+    return "idle"
+
+
 def update_action(kind: str, *, auto: bool, watching: bool) -> str:
     """What an Update check leads to: "ask" (the install question), "wait" (a watch
     runs: say to stop it first) or "report" (status only). Pure."""
@@ -1671,6 +1698,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                            "failed": False}  # an install failed and its message still stands
     # self-removal state: idle -> removing -> done (quit; the helper deletes the app) / error
     rem: dict[str, Any] = {"phase": "idle", "error": None}
+    press: dict[str, Any] = {"now": None}  # the moment of a Start press, while it is read
     # which mode the running watch is in, so the right button shows "Stop"; "offset"
     # is the correction the running worker was started with — the countdown reads this
     # snapshot (not the live field), so a mid-watch edit can't make the label lie.
@@ -2122,13 +2150,14 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # one, is painted by refresh and kept).
         if controller.error or controller.is_watching() or controller.is_stopping():
             return
-        if can_start_watch(upd["phase"], rem["phase"]):
+        kind = idle_note_kind(upd["phase"], rem["phase"])
+        if kind == "removing":
+            note.configure(text=NOTE_REMOVING, foreground=_NOTE_WARN)
+        elif kind == "updating":
+            note.configure(text=NOTE_UPDATING, foreground=_NOTE_WARN)  # DECISION U3
+        else:
             note.configure(text=NOTE_NOW if action_place["due"] else NOTE_IDLE,
                            foreground=palette["muted"])
-        elif rem["phase"] != "idle":
-            note.configure(text=NOTE_REMOVING, foreground=_NOTE_WARN)
-        else:
-            note.configure(text=NOTE_UPDATING, foreground=_NOTE_WARN)  # DECISION U3
 
     def render_action(watching, stopping, time_text, due=False):
         # Idle: the primary button, named after what it does. Watching: in its place,
@@ -2171,7 +2200,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # Apply what the poll thread handed over. A time being typed is the user's
         # clock time: read it again against the new estimate, so the countdown and
         # the main button follow the field, not a correction of the old estimate.
-        if apply_poll(poll) and being_edited() and not override["bad"]:
+        if recommit_on_estimate(apply_poll(poll), being_edited(), override["bad"],
+                                override["clock"] is not None):
             commit_reset_time()
             return True
         return False
@@ -2275,8 +2305,11 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # A time typed with no estimate whose moment has passed (a watch stopped
         # before it, started again after): kept, the loop would read it as the same
         # time tomorrow. Gone, as the loop drops it at its moment (typed_time_fate).
+        # One moment for a whole Start press (press_now): its checks can't disagree
+        # about whether the minute has passed.
         fate = typed_time_fate(override["bad"], override["clock"], override["clock_at"],
-                               datetime.now(timezone.utc), focused=being_edited())
+                               press["now"] or datetime.now(timezone.utc),
+                               focused=being_edited())
         if fate == "keep":
             return fate
         override["offset"], override["clock"], override["entered"] = 0, None, 0
@@ -2459,6 +2492,29 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         root.after(1000, refresh)
 
     def start_watch(quota):
+        press["now"] = datetime.now(timezone.utc)
+        try:
+            start_watch_at(quota)
+        finally:
+            press["now"] = None
+
+    def refuse_start(fate):
+        # A typed time used up at this press: nothing starts.
+        why = start_blocked_by(fate)
+        if why is None:
+            return False
+        if override["bad"]:
+            why = "field"  # behind an entry with an error, the error is the reason
+        render_reset_field()
+        if why == "passed":
+            dialog(messagebox.showinfo, "The time has passed",
+                   "The time shown has passed. Check the time, then start again.")
+        else:
+            reset_entry.focus_set()  # back to the field that needs fixing
+            tell_if_hidden(reset_hint, "Continue at", reset_hint.cget("text"))
+        return True
+
+    def start_watch_at(quota):
         if controller.is_watching() or controller.is_stopping() or rem["phase"] != "idle":
             return  # (nor while Remove runs: it deletes what a watch would use)
         if not can_start_watch(upd["phase"]):
@@ -2478,6 +2534,10 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # the button showed the old one, so a changed one asks for another press.
         # (It can't change during this press: the poll thread hands it over, and
         # the UI thread applies it, apply_poll.)
+        # A typed time that has passed is used up first: a commit against a new
+        # estimate would read its text afresh and keep it.
+        if refuse_start(expire_typed_time()):
+            return
         take_estimate()
         if moved_under(poll["reset_at"]):
             return
@@ -2486,19 +2546,13 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # button doesn't reliably move focus off a ttk.Entry — so a user who edits the
         # time and clicks the button (without tabbing/Enter) would start on the OLD
         # value. Re-parsing here makes the latest typed time always take effect.
-        # A pending time that has just passed goes first, and the field is repainted
-        # as the tick would (with the cursor elsewhere): read back, its text was a
-        # newly typed past time, refused.
-        if expire_typed_time() == "drop":
-            # The time the button showed has just passed and is gone: say so, and
-            # start on nothing the button didn't show.
-            render_reset_field()
-            dialog(messagebox.showinfo, "The time has passed",
-                   "The time shown has passed. Check the time, then start again.")
-            return
+        # (A pending time that had passed was used up above.) The field is repainted
+        # as the tick would, then read back; a time it names that has passed at this
+        # press's moment is used up too, and nothing starts.
         render_reset_field()
         commit_reset_time()
-        expire_typed_time()
+        if refuse_start(expire_typed_time()):
+            return
         if override["bad"]:
             # Invalid time typed: don't start on a stale value, and say why.
             reset_entry.focus_set()  # back to the field that needs fixing
