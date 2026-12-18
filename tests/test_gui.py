@@ -32,7 +32,6 @@ from claude_continue.gui import (
     LIMIT_NOT_SAVED,
     HINT_CHECKING,
     HINT_ESTIMATE,
-    HINT_FAR_TIME,
     HINT_NEXT_WINDOW,
     HINT_NO_WINDOW,
     HINT_OPENING,
@@ -1756,7 +1755,7 @@ class TestWindowWords(unittest.TestCase):
             # and so does the field before Start
             self.assertEqual(_settle_clock(reset, 0, (typed.hour, typed.minute), now, kept),
                              (int((kept - reset).total_seconds()), None))
-        # over five hours from the window: the loop fires at the estimate (T12)
+        # a typed time over five hours from the window: the loop fires at the estimate
         far = (reset + timedelta(hours=6)).astimezone()
         self.assertEqual(fire_view(reset, 600, watching=True, now=now, source="ccusage",
                                    clock=(far.hour, far.minute))[0],
@@ -2298,13 +2297,6 @@ class TestResetCommitState(unittest.TestCase):
                          HINT_PAST_TIME)
         # with nothing pending, the reference stays where it was
         self.assertEqual(settle_field(raw, -3600, None, 600, now)[2], 600)
-
-    def test_a_time_far_from_the_estimate_is_refused(self):
-        # DECISION T12: 07:00 typed for 17:00 is a typo; kept, it would apply to every
-        # later window too.
-        offset, clock, error = reset_commit_state(_local_raw(17, 0), "07:00", 600)
-        self.assertEqual((offset, clock, error), (600, None, HINT_FAR_TIME))
-        self.assertEqual(reset_commit_state(_local_raw(17, 0), "21:30", 0)[0], 270 * 60)
 
     def test_a_time_typed_with_no_estimate_is_kept(self):
         # It used to be dropped: with ccusage still being asked, unavailable or

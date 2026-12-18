@@ -827,8 +827,6 @@ def update_line(msg: str, watching: bool) -> str:
             return (UPDATE_LINE_WAITS if watching else UPDATE_LINE_READY) % version
     return msg
 SESSIONS_NOT_LISTED = "not shown here"
-HINT_FAR_TIME = "Over 5 hours from the estimate"
-_MAX_CORRECTION_S = 5 * 3600
 NOTE_IDLE = "Sends nothing until then."
 NOTE_NOW = "The time shown has passed."  # the button doesn't wait for it
 DUE_NOW = "due now"
@@ -836,8 +834,7 @@ LIMIT_NOT_SAVED = "Not saved"  # under the switch when saving fails
 # Every hint the fire time can show, and the note under the action: one of each is
 # on screen at a time, and the budget test adds the longest of each.
 HELPER_LINES = (HINT_ESTIMATE, HINT_SET, HINT_CHECKING, HINT_UNKNOWN, HINT_NO_WINDOW,
-                HINT_NEXT_WINDOW, HINT_OPENING, HINT_BAD_TIME, HINT_FAR_TIME,
-                HINT_PAST_TIME)
+                HINT_NEXT_WINDOW, HINT_OPENING, HINT_BAD_TIME, HINT_PAST_TIME)
 
 
 def fire_view(raw_reset, offset_seconds: int, *, watching: bool = False,
@@ -1319,11 +1316,6 @@ def reset_commit_state(raw_reset, text: str, current_offset: int, current_clock=
         if ahead is None:
             return (current_offset, current_clock, HINT_PAST_TIME)
         offset = ahead
-    if abs(offset) > _MAX_CORRECTION_S:
-        # DECISION T12: a usage window is five hours long, so a time further than that
-        # from its estimate is a typo (07:00 for 17:00), not a correction — and it
-        # would be kept for every later window.
-        return (current_offset, current_clock, HINT_FAR_TIME)
     return (offset, None, None)
 
 
