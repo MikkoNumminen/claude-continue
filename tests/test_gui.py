@@ -1,4 +1,6 @@
 import os
+import shutil
+import tempfile
 import threading
 import time
 import unittest
@@ -34,6 +36,8 @@ from claude_continue.gui import (
     fire_view,
     how_it_works,
     primary_label,
+    take_resume_note,
+    write_resume_note,
     update_prompt_text,
     status_text,
     watch_panel_text,
@@ -1215,7 +1219,42 @@ class TestUpdatePrompt(unittest.TestCase):
         # question never said the watch would end.
         info = UpdateInfo("0.15.2", "v0.15.3", True, "u", "a")
         self.assertIn("stops the watch", update_prompt_text(info, watching=True))
+        self.assertIn("starts it again", update_prompt_text(info, watching=True))
         self.assertNotIn("watch", update_prompt_text(info, watching=False))
+
+
+class TestResumeAfterUpdate(unittest.TestCase):
+    """DECISION U3: the watch an update interrupted is started again."""
+
+    def setUp(self):
+        import pathlib
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        self.path = pathlib.Path(d) / "resume-watch.json"
+
+    def test_a_fresh_note_is_taken_once(self):
+        write_resume_note(self.path, quota=False, offset=600, clock=(9, 5),
+                          require_limit=True, now=1000.0)
+        self.assertEqual(take_resume_note(self.path, now=1060.0),
+                         {"quota": False, "offset": 600, "clock": (9, 5), "require_limit": True})
+        self.assertIsNone(take_resume_note(self.path, now=1060.0))  # removed
+
+    def test_an_old_note_starts_nothing(self):
+        # the update failed or the app was closed: no watch nobody asked for
+        write_resume_note(self.path, quota=True, offset=0, clock=None,
+                          require_limit=False, now=1000.0)
+        self.assertIsNone(take_resume_note(self.path, now=1000.0 + 16 * 60))
+        self.assertFalse(self.path.exists())
+
+    def test_a_malformed_note_starts_nothing(self):
+        self.path.write_text("{not json", encoding="utf-8")
+        self.assertIsNone(take_resume_note(self.path, now=0.0))
+        self.assertFalse(self.path.exists())
+
+    def test_a_note_from_the_future_starts_nothing(self):
+        write_resume_note(self.path, quota=False, offset=0, clock=None,
+                          require_limit=True, now=5000.0)
+        self.assertIsNone(take_resume_note(self.path, now=1000.0))
 
 
 class TestWindowWords(unittest.TestCase):

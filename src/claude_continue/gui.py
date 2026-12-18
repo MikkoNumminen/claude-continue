@@ -966,9 +966,62 @@ def update_prompt_text(info, *, watching: bool) -> str:
     text = "%s is available (you have v%s).\nDownload it and restart now?" % (
         info.latest, info.current)
     if watching:
-        text += ("\n\nThis stops the watch. After the restart, press the wait button "
-                 "again, or it won't continue anything.")
+        # DECISION U3: the new version starts it again (see take_resume_note).
+        text += ("\n\nThis stops the watch while the app restarts; the new version "
+                 "starts it again with the same time and settings.")
     return text
+
+
+# DECISION U3: a watch an update interrupted is started again by the new version.
+RESUME_NOTE = CONFIG_PATH.parent / "resume-watch.json"
+_RESUME_WITHIN_S = 15 * 60
+
+
+def write_resume_note(path, *, quota: bool, offset: int, clock, require_limit: bool,
+                      now: float) -> None:
+    """Note what the running watch was, just before an update restarts the app.
+    Best effort: without it the user starts the watch again by hand, as before."""
+    import json
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"quota": bool(quota), "offset": int(offset),
+                                    "clock": list(clock) if clock else None,
+                                    "require_limit": bool(require_limit),
+                                    "written": float(now)}), encoding="utf-8")
+    except (OSError, TypeError, ValueError):
+        pass
+
+
+def take_resume_note(path, *, now: float):
+    """The note an update left, read once and removed, or None. Only one written in
+    the last 15 minutes counts: an old one (the update failed, the app was closed)
+    must not start a watch nobody asked for. A malformed one counts as none."""
+    import json
+    try:
+        raw = path.read_text(encoding="utf-8")
+    except OSError:
+        return None
+    try:
+        path.unlink()
+    except OSError:
+        return None  # can't remove it: don't let it start a watch at every launch
+    try:
+        note = json.loads(raw)
+        age = now - float(note["written"])
+        clock = note.get("clock")
+        clock = (int(clock[0]), int(clock[1])) if clock else None
+        out = {"quota": bool(note["quota"]), "offset": int(note["offset"]), "clock": clock,
+               "require_limit": bool(note["require_limit"])}
+    except (ValueError, KeyError, TypeError, IndexError):
+        return None
+    return out if 0 <= age <= _RESUME_WITHIN_S else None
+
+
+def drop_resume_note(path) -> None:
+    try:
+        path.unlink()
+    except OSError:
+        pass
 
 
 def update_button_color(info, *, frozen):
@@ -2006,6 +2059,11 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                     update_prompt_text(info, watching=controller.is_watching()
                                        or controller.is_stopping()),
                 ):
+                    if controller.is_watching():
+                        write_resume_note(RESUME_NOTE, quota=watch_mode["quota"],
+                                          offset=watch_mode["offset"],
+                                          clock=watch_mode["clock"],
+                                          require_limit=limit_state["on"], now=time.time())
                     _start_apply(info)
                 else:
                     upd["msg"] = "update postponed"
@@ -2024,6 +2082,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             controller.request_stop()
             root.after(800, root.destroy)  # the new version was already launched
         elif phase == "error":
+            drop_resume_note(RESUME_NOTE)  # this version keeps running, and watching
             upd["msg"] = "update failed: %s" % (upd["error"] or "")
             upd["phase"] = "idle"
             upd["failed"] = True
@@ -2111,6 +2170,15 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     # than estimated, this is the one chance to shrink (fit_to_content only grows).
     apply_opening_size(chrome=window_chrome())
     fit_to_content()  # the window manager picked the position; keep the bottom on screen
+    resumed = take_resume_note(RESUME_NOTE, now=time.time())
+    if resumed is not None:
+        # The watch an update interrupted, as it was. It waits for its time like any
+        # start; nothing is sent now. After the estimate has had a moment to arrive.
+        override["offset"], override["clock"] = resumed["offset"], resumed["clock"]
+        limit_state["on"] = resumed["require_limit"]
+        limit_var.set(resumed["require_limit"])
+        controller.record("resuming the watch an update interrupted")
+        root.after(3000, start_watch, resumed["quota"])
     root.after(30000, poll_loop)
     root.after(_SESSION_POLL_IDLE_MS, sessions_loop)
     root.after(500, update_poll)
