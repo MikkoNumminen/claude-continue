@@ -226,7 +226,9 @@ that are actually getting a `continue`.
 
 The **⟳ Update** button checks the latest GitHub release and, if a newer one
 exists, downloads it and restarts the app in place (the standalone macOS `.app`
-bundle / Windows install folder). It's checked once on launch and tinted green
+bundle / Windows install folder). The restart would end a running watch, so while
+one runs Update only says the new version is ready: stop the watch first, or update
+after it has continued. It's checked once on launch and tinted green
 when an update is waiting, gray when you're up to date. Run from source instead?
 It tells you to `git pull`.
 

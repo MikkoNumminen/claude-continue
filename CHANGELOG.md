@@ -53,7 +53,8 @@ built as separate commits the owner may leave out.
   explanation is behind "How it works". Renames: "Continue terminals" → "Wait until
   …, then continue", "Start quota" → "Keep a usage window open", "Stop" → "Stop
   watching", "Fire at" → "CONTINUE AT". Rules: `docs/design/main-window.md`.
-- **The update question says when it stops a running watch.**
+- **The update question says when it stops a running watch** (where decision U3 is
+  left out; with it, Update waits until the watch is stopped).
 - *(decision)* **A typed time more than five hours from the estimate is refused** as a
   likely typo.
 - *(decision)* **Update waits while a watch runs.** Updating restarts the app, which

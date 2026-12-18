@@ -37,6 +37,8 @@ from claude_continue.gui import (
     fire_view,
     how_it_works,
     primary_label,
+    can_start_watch,
+    NOTE_UPDATING,
     field_anchor,
     UPDATE_RESTARTING,
     UPDATE_LINE_READY,
@@ -1333,6 +1335,12 @@ class TestUpdateWaitsForTheWatch(unittest.TestCase):
         # "done" is set by the worker and handled on the next poll, half a second
         # later; a Start in between was stopped again by the restart.
         self.assertEqual(set(UPDATE_RESTARTING), {"applying", "done", "quitting"})
+        for phase in UPDATE_RESTARTING:
+            self.assertFalse(can_start_watch(phase), phase)
+        for phase in ("idle", "checking", "checked", "prompting"):
+            self.assertTrue(can_start_watch(phase), phase)
+        # the note that says so replaces the idle one, within the same budget
+        self.assertLessEqual(len(NOTE_UPDATING.split()), len(NOTE_IDLE.split()))
 
     def test_it_says_what_to_do(self):
         self.assertIn("Stop watching", UPDATE_WAITS_FOR_WATCH % "v0.16.0")

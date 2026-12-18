@@ -1081,6 +1081,14 @@ UPDATE_WAITS_FOR_WATCH = ("%s is ready, but updating restarts the app, which wou
 UPDATE_RESTARTING = ("applying", "done", "quitting")
 
 
+NOTE_UPDATING = "Updating: start after restart"
+
+
+def can_start_watch(update_phase: str) -> bool:
+    """False while an update installs: the restart would end the watch. Pure."""
+    return update_phase not in UPDATE_RESTARTING
+
+
 def update_action(kind: str, *, auto: bool, watching: bool) -> str:
     """What an Update check leads to: "ask" (the install question), "wait" (a watch
     runs: say to stop it first) or "report" (status only). Pure."""
@@ -1794,12 +1802,14 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         else:
             watch_panel.pack_forget()
             # Refuses to start on a time that isn't one; the error beside the field
-            # says why, and the keyboard goes back there.
+            # says why, and the keyboard goes back there. Nor while an update installs
+            # (DECISION U3), which the note under the button says.
+            startable = can_start_watch(upd["phase"])
             button.config(text=primary_label(time_text),
-                          state="disabled" if override["bad"] else "normal")
+                          state="normal" if startable and not override["bad"] else "disabled")
             if not button.winfo_manager():
                 button.pack(fill="x")
-            quota_button.config(state="normal")
+            quota_button.config(state="normal" if startable else "disabled")
 
     def render_reset_field():
         # Repaint the fire time from the live estimate + current correction. The hint
@@ -1960,7 +1970,10 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             note.configure(text=short_message(text), foreground=color or palette["muted"])
         else:
             set_dot(palette["idle"])
-            note.configure(text=NOTE_IDLE, foreground=palette["muted"])
+            if can_start_watch(upd["phase"]):
+                note.configure(text=NOTE_IDLE, foreground=palette["muted"])
+            else:
+                note.configure(text=NOTE_UPDATING, foreground=_NOTE_WARN)  # DECISION U3
         if win_instances_mode(app_cfg):
             live = should_annotate_continue(watching, watch_mode["quota"], app_cfg.keystroke_all)
             render_panel(instance_rows(
@@ -1989,10 +2002,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     def start_watch(quota):
         if controller.is_watching() or controller.is_stopping():
             return
-        if upd["phase"] in UPDATE_RESTARTING:
-            # DECISION U3: the app restarts when this update lands, ending any watch.
-            note.configure(text="Updating: start after the restart", foreground=_NOTE_WARN)
-            return
+        if not can_start_watch(upd["phase"]):
+            return  # DECISION U3: the app restarts when this update lands
         # Commit whatever is currently typed in the "Fire at" field FIRST. The offset
         # is otherwise only updated on the entry's <Return>/<FocusOut>, and clicking a
         # button doesn't reliably move focus off a ttk.Entry — so a user who edits the
