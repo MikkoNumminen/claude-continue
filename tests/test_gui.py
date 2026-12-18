@@ -1734,8 +1734,9 @@ class TestWindowWords(unittest.TestCase):
         self.assertIn("continues 5 min before", timing_explanation(Config(buffer=-300)))
         negative = timing_explanation(Config(buffer=-300))
         self.assertIn("within five hours of it", negative)
-        self.assertIn("further from any window", negative)
-        self.assertIn("sessions start with no window", negative)
+        self.assertIn("further from any window is still not", negative)
+        self.assertIn("sessions start with no window",
+                      timing_explanation(Config(buffer=-300), sessions_drive=True))
 
     def test_the_timing_explanation_names_the_buffer_in_force(self):
         # "a minute or two after it" was said whatever the buffer was
@@ -1748,15 +1749,18 @@ class TestWindowWords(unittest.TestCase):
     def test_the_sessions_path_is_described_only_where_the_watch_takes_it(self):
         # said for every platform and mode, though only Windows continue-all with the
         # limit gate on lets the sessions start a continue (watch._sessions_can_drive)
-        said = "sessions report their reset"
-        self.assertNotIn(said, timing_explanation(Config(buffer=90)))
-        with mock.patch("claude_continue.osenv.detect", return_value="windows"):
-            self.assertIn(said, how_it_works(Config(keystroke_all=True), True))
-            self.assertNotIn(said, how_it_works(Config(keystroke_all=True), False))
-            self.assertNotIn(said, how_it_works(Config(keystroke_all=True, tmux=True), True))
-            self.assertNotIn(said, how_it_works(Config(keystroke=True), True))
-        with mock.patch("claude_continue.osenv.detect", return_value="macos"):
-            self.assertNotIn(said, how_it_works(Config(keystroke_all=True), True))
+        for buffer in (90, -60):
+            said = "sessions report their reset" if buffer >= 0 else "the sessions start"
+            self.assertNotIn(said, timing_explanation(Config(buffer=buffer)))
+            with mock.patch("claude_continue.osenv.detect", return_value="windows"):
+                self.assertIn(said, how_it_works(Config(keystroke_all=True, buffer=buffer), True))
+                for c, gate in ((Config(keystroke_all=True, buffer=buffer), False),
+                                (Config(keystroke_all=True, tmux=True, buffer=buffer), True),
+                                (Config(keystroke=True, buffer=buffer), True)):
+                    self.assertNotIn(said, how_it_works(c, gate))
+            with mock.patch("claude_continue.osenv.detect", return_value="macos"):
+                self.assertNotIn(said, how_it_works(Config(keystroke_all=True, buffer=buffer),
+                                                    True))
 
     def test_how_it_works_carries_what_moved_out_of_the_window(self):
         text = how_it_works(Config(keystroke_all=True), True)

@@ -1139,10 +1139,11 @@ def timing_explanation(cfg, sessions_drive: bool = False) -> str:
         return ("Your settings (the config file or a CLAUDE_CONTINUE_ environment "
                 "variable) set a negative buffer: the app continues %s before a window's "
                 "reset, and before a time you typed within five hours of it, at once if "
-                "that has passed. A time typed further from any window, and the time a "
-                "continue the sessions start with no window waits for, are still not "
+                "that has passed. A time typed further from any window%s is still not "
                 "continued before. While watching, the time shown is the moment it "
-                "continues." % _span(cfg.buffer))
+                "continues." % (_span(cfg.buffer),
+                                ", and the time a continue the sessions start with no "
+                                "window waits for," if sessions_drive else ""))
     after = ("at the reset" if cfg.buffer == 0
              else "%s after it (the buffer)" % _span(cfg.buffer))
     sessions = (" When usage shows no window and the sessions report their reset, it "
