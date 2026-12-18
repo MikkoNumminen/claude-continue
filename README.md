@@ -169,8 +169,10 @@ instead.
   sends nothing before the time shown. A minute or two after it (the buffer), it
   resumes your paused Claude sessions, or at once if that moment has already
   passed ("Continue in a moment"). When your usage can't show a window and the
-  sessions themselves report their reset, it continues at the time shown. A time you typed is never continued before,
-  even when the next window is far from it. On
+  sessions themselves report their reset, it continues at the time shown. A time
+  you typed is never continued before, even when the next window is far from it
+  (unless the config file sets a negative `buffer`, or a fixed schedule with `at` or
+  `every_hours`, which the loop follows instead). On
   macOS that broadcasts `continue` to iTerm2; on **Windows/WSL** the GUI works
   zero-config too — it defaults to keystroke mode and types `continue` into your
   terminal window (`--window-title`, default "Windows Terminal"). The CLI keeps

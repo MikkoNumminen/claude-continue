@@ -1113,11 +1113,25 @@ def how_it_works(cfg, require_limit: bool) -> str:
         "Keep a usage window open: opens a fresh usage window at each reset, so your "
         "5-hour windows run back to back, and one at once if none is open. It sends a "
         "short headless request and types into no terminal.",
-        "Nothing is typed into a terminal before the time shown. Before you start, the "
-        "time is the reset; the app continues a minute or two after it, as set by the "
-        "buffer (at once if that has passed), and while watching the time shown is "
-        "that moment. A time you typed is never continued before.",
+        timing_explanation(cfg),
     ))
+
+
+def timing_explanation(cfg) -> str:
+    """When the app continues, as the config makes it: the promise not to continue
+    before the time shown holds only with no fixed schedule and a buffer of 0 or
+    more. Pure."""
+    if cfg.at or cfg.every_hours:
+        return ("Your config file sets a fixed schedule (at or every_hours): watching "
+                "continues on that schedule, not at the time shown.")
+    if cfg.buffer < 0:
+        return ("Your config file sets a negative buffer (%d s): the app continues that "
+                "long before the reset, or before a time you typed, at once if that has "
+                "passed. While watching, the time shown is that moment." % cfg.buffer)
+    return ("Nothing is typed into a terminal before the time shown. Before you start, the "
+            "time is the reset; the app continues a minute or two after it, as set by the "
+            "buffer (at once if that has passed), and while watching the time shown is "
+            "that moment. A time you typed is never continued before.")
 
 
 def parse_reset_input(raw_reset, text: str):
@@ -1293,6 +1307,16 @@ def recheck_field(pending_before, pending_after, *, focused: bool,
     typed stays in the field with the reason it can't be used, not silently
     replaced by the estimate. Pure."""
     return (focused or dropped) and pending_before is not None and pending_after is None
+
+
+def dropped_field_text(pending, editing: bool):
+    """The text to put back in the field when a pending typed time is dropped as too
+    far from the estimate: the time typed, unless the user is editing the field.
+    While watching the field showed the watch's time (the typed one plus the
+    buffer), and the error must stand beside the time the user typed. Pure."""
+    if pending is None or editing:
+        return None
+    return "%02d:%02d" % (pending[0], pending[1])
 
 
 def too_far_to_settle(raw_reset, clock, now: datetime, clock_at=None) -> bool:
@@ -2353,7 +2377,13 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             override["offset"], override["clock"], override["entered"] = settle_field(
                 poll["reset_at"], override["offset"], override["clock"], override["entered"],
                 now=moment(), clock_at=override["clock_at"])
-            if recheck_field(pending, override["clock"], focused=being_edited(), dropped=far):
+            editing = being_edited()
+            if recheck_field(pending, override["clock"], focused=editing, dropped=far):
+                typed = dropped_field_text(pending, editing) if far else None
+                if typed is not None and reset_entry.get() != typed:
+                    reset_entry.config(state="normal")  # an Entry must be enabled to edit it
+                    reset_entry.delete(0, "end")
+                    reset_entry.insert(0, typed)
                 commit_reset_time()  # repaints, or shows why the time can't be taken
                 if not override["bad"]:
                     shown = fire_view(poll["reset_at"], override["offset"],

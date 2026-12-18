@@ -47,6 +47,8 @@ from claude_continue.gui import (
     commit_typed,
     typed_time_expired,
     settled_field_text,
+    dropped_field_text,
+    timing_explanation,
     recheck_field,
     settle_field,
     can_start_watch,
@@ -1565,6 +1567,17 @@ class TestUpdateWaitsForTheWatch(unittest.TestCase):
         self.assertIn("Stop watching", UPDATE_WAITS_FOR_WATCH % "v0.16.0")
 
 
+class TestDroppedFieldText(unittest.TestCase):
+    def test_a_far_time_dropped_after_a_watch_shows_the_time_typed(self):
+        # Typed 07:00, watched with a 90 s buffer (the field showed 07:01), stopped
+        # with a 01:00 estimate: the error stood beside 07:01, a time never typed.
+        self.assertEqual(dropped_field_text((7, 0), editing=False), "07:00")
+
+    def test_a_field_being_edited_keeps_its_text(self):
+        self.assertIsNone(dropped_field_text((7, 0), editing=True))
+        self.assertIsNone(dropped_field_text(None, editing=False))
+
+
 class TestWindowWords(unittest.TestCase):
     """What the window says: labels that say what a control does, and at most 25
     words of helper text in the main view."""
@@ -1691,6 +1704,20 @@ class TestWindowWords(unittest.TestCase):
         # terminal watch, and the text must not say it touches no terminal.
         text = how_it_works(Config(keystroke_all=True, start_window=True), True)
         self.assertNotIn("headlessly (no terminals touched)", text.split("\n\n")[0])
+
+    def test_how_it_works_says_when_the_config_decides_the_time(self):
+        # "A time you typed is never continued before" is false with a negative
+        # buffer or a fixed schedule; the text said it anyway
+        plain = how_it_works(Config(keystroke_all=True), True)
+        self.assertIn("never continued before", plain)
+        for c in (Config(keystroke_all=True, buffer=-300),
+                  Config(keystroke_all=True, at="09:00"),
+                  Config(keystroke_all=True, every_hours=5)):
+            text = how_it_works(c, True)
+            self.assertNotIn("never continued before", text)
+            self.assertNotIn("Nothing is typed into a terminal before", text)
+            self.assertIn("Your config file sets", text)
+        self.assertIn("-300 s", timing_explanation(Config(buffer=-300)))
 
     def test_how_it_works_carries_what_moved_out_of_the_window(self):
         text = how_it_works(Config(keystroke_all=True), True)
