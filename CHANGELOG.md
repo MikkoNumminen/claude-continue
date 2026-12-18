@@ -62,7 +62,13 @@ built as separate commits the owner may leave out.
   stale lock and started a second watch.
 - **An update stops, untouched, when the old backup won't go**, instead of moving the
   app into it; the startup cleanup deletes a backup only under the update's lock.
-  Update and Remove helpers delete their private temp folder with themselves.
+  Update and Remove helpers delete their private temp folder with themselves, on
+  macOS too.
+- **A garbled watch lock is taken as stale**, instead of stopping every later watch
+  with a decoding error.
+- **Remove refuses a temp folder whose path `cmd` would split** (a `&` in the
+  profile folder), as Update does, instead of saying the app was going while it
+  stayed.
 - **Huge numbers in the config, a repeat interval under a minute and impossible clock
   times in the environment are refused** (`--every` says why; 0 is off everywhere,
   without a warning), and two windows saving the checkbox at once no longer share a

@@ -102,6 +102,13 @@ class AlreadyRunning(Exception):
         super().__init__(f"another claude-continue watch is already running (pid {pid}){where}")
 
 
+def _read(path) -> str:
+    """A pidfile's or start file's text. Only ASCII digits are ever written: other
+    bytes (a crash or a disk error mid-write) read as no pid, so the file is stale,
+    rather than a decoding error that every later watch would die on."""
+    return path.read_bytes().decode("ascii", "replace")
+
+
 def _parse(text: str):
     """``(pid, start)`` from a pidfile (``"<pid>"``) or its start file
     (``"<pid> <start>"``). ``(None, None)`` when it holds no pid."""
@@ -159,7 +166,7 @@ class PidLock:
                 fd = os.open(self.path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o644)
             except FileExistsError:
                 try:
-                    text = self.path.read_text()
+                    text = _read(self.path)
                     age = self._clock() - self.path.stat().st_mtime
                 except FileNotFoundError:
                     continue  # vanished in between: try the create again
@@ -216,7 +223,7 @@ class PidLock:
         crash) would make a live older build, which writes no start file, look like
         a reused pid, and a second watch would start."""
         try:
-            noted_pid, start = _parse(self.start_path.read_text())
+            noted_pid, start = _parse(_read(self.start_path))
             if os.stat(self.start_path).st_mtime_ns < os.stat(self.path).st_mtime_ns:
                 return None
         except OSError:
@@ -230,11 +237,11 @@ class PidLock:
             # The start file first: while our pidfile exists no one else can claim
             # and write theirs, which we would otherwise delete.
             try:
-                if _parse(self.start_path.read_text())[0] == os.getpid():
+                if _parse(_read(self.start_path))[0] == os.getpid():
                     self._drop_start_file()
             except OSError:
                 pass
-            if self.path.exists() and _parse(self.path.read_text())[0] == os.getpid():
+            if self.path.exists() and _parse(_read(self.path))[0] == os.getpid():
                 self.path.unlink()
         except OSError:
             pass

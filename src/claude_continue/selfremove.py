@@ -73,7 +73,7 @@ def macos_self_delete_script(target: str, pid: int) -> str:
         "i=0\n"
         "while kill -0 %d 2>/dev/null && [ $i -lt 100 ]; do sleep 0.3; i=$((i+1)); done\n" % pid
         + "rm -rf %s\n" % shlex.quote(target)
-        + 'rm -f "$0"\n'
+        + update._SH_DELETE_SELF_AND_FOLDER
     )
 
 
@@ -136,6 +136,10 @@ def _spawn_self_delete(target: str) -> None:
         # The helper runs rmdir /S /Q on the whole folder: only if it is the app's own.
         update.assert_app_only_folder(target)
         script = windows_self_delete_script(target, pid=os.getpid())
+        # The helper runs as `cmd /c <path>`, unquoted when it has no space: a '&' in
+        # the profile folder (legal in an account name) split it into two commands,
+        # neither the helper, while Remove said the app was going.
+        update._assert_swap_safe_path(tempfile.gettempdir(), "the temp folder")
         path = update.private_script_path("claude-continue-remove.cmd")
         # newline="" so \r\n isn't doubled; CREATE_NO_WINDOW (not DETACHED) so the
         # waitfor-based script runs correctly and no console flashes.

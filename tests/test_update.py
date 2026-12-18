@@ -1758,6 +1758,9 @@ class TestMacosRelauncherCap(unittest.TestCase):
             script = f.read()
         self.assertIn("kill -0", script)
         self.assertIn("[ $i -lt 100 ]", script)  # bounded loop, not an infinite kill -0 wait
+        # and it goes with its private folder, not leaving it behind empty (U21)
+        self.assertTrue(script.endswith(update._SH_DELETE_SELF_AND_FOLDER))
+        self.assertIn('rmdir "$(dirname "$0")"', update._SH_DELETE_SELF_AND_FOLDER)
 
 
 class TestMacosRollbackFailure(unittest.TestCase):

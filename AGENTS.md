@@ -39,7 +39,7 @@ PYTHONPATH=src python3 -m claude_continue.cli --help
 ./bin/claude-continue status          # bare shim: sets PYTHONPATH for you
 .\bin\claude-continue status          # Windows equivalent (bin\claude-continue.cmd)
 
-# Run the full test suite (offline, fast — ~850 tests, about ten seconds)
+# Run the full test suite (offline, fast — about a thousand tests, about ten seconds)
 python3 -m unittest discover -s tests -q
 
 # Run one test module / filter to one case (use discover so tests/_support, which

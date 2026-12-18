@@ -44,6 +44,18 @@ class TestPidLock(unittest.TestCase):
         lock.acquire()  # should not raise
         self.assertEqual(self.path.read_text().split()[0], str(os.getpid()))
 
+    def test_a_pidfile_of_undecodable_bytes_is_stale(self):
+        # A crash or a disk error mid-write: every later watch died on a decoding
+        # error naming no file. Read as no pid, it is reclaimed like any stale one.
+        self.path.write_bytes(b"\xff\xfe\x81")
+        lock = PidLock(self.path, alive=lambda pid: True)
+        lock.acquire()
+        self.assertEqual(self.path.read_text().split()[0], str(os.getpid()))
+        # a start file of such bytes neither stops the claim nor the release
+        Path(str(self.path) + ".start").write_bytes(b"\xff\xfe")
+        lock.release()
+        self.assertFalse(self.path.exists())
+
     def test_reclaims_own_pid(self):
         self.path.write_text(str(os.getpid()))
         PidLock(self.path).acquire()  # no raise
@@ -233,7 +245,7 @@ class TestPidLock(unittest.TestCase):
                 raise AssertionError("spinning")
             raise PermissionError("denied")
 
-        with mock.patch.object(Path, "read_text", denied):
+        with mock.patch.object(Path, "read_bytes", denied):
             with self.assertRaises(PermissionError):
                 PidLock(self.path, alive=lambda pid: True).acquire()
         self.assertEqual(len(reads), 1)

@@ -124,8 +124,8 @@ All are caught where they'd otherwise crash the daemon.
 
 ## Testing model
 
-Every external effect is injectable, so the suite is **offline and fast** (~850
-tests, about ten seconds): `watch.run` takes
+Every external effect is injectable, so the suite is **offline and fast** (about a
+thousand tests, about ten seconds): `watch.run` takes
 `clock`/`sleep`/`get_block`/`perform`/`snapshot`/`stop`; transcript discovery
 takes a `root` and reads from a temp directory;
 ccusage is mocked via fixtures or the `CLAUDE_CONTINUE_CCUSAGE_CMD` hook;

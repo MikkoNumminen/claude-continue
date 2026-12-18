@@ -468,7 +468,7 @@ def _spawn_macos_relauncher(bundle: str) -> None:
         "i=0\n"
         "while kill -0 %d 2>/dev/null && [ $i -lt 100 ]; do sleep 0.3; i=$((i+1)); done\n" % os.getpid()
         + "open %s\n" % shlex.quote(bundle)
-        + 'rm -f "$0"\n'
+        + _SH_DELETE_SELF_AND_FOLDER
     )
     path = private_script_path("claude-continue-relaunch.sh")
     with open(path, "x") as f:
@@ -495,10 +495,16 @@ def private_script_path(name: str) -> str:
     let the first script's ``del "%~f0"`` delete the second, and on a shared /tmp
     let another account plant a file or a symlink at that name before we wrote
     it. mkdtemp makes the folder with owner-only access and a unique name; the
-    caller opens the file with mode "x" so it is always new. On Windows a later
-    launch of the app removes the folder (see remove_helper_folder); elsewhere it
-    is left to the system's temp cleanup."""
+    caller opens the file with mode "x" so it is always new. The script removes
+    the folder when it ends (``_DELETE_SELF_AND_FOLDER``, ``_SH_DELETE_SELF_AND_FOLDER``);
+    on Windows a later launch of the app reaps one left behind (see
+    remove_helper_folder)."""
     return os.path.join(tempfile.mkdtemp(prefix=_HELPER_PREFIX), name)
+
+
+# How a sh helper ends: itself, then its private folder (empty by then; rmdir
+# removes nothing else). The .cmd helpers end with _DELETE_SELF_AND_FOLDER.
+_SH_DELETE_SELF_AND_FOLDER = 'rm -f "$0"; rmdir "$(dirname "$0")" 2>/dev/null\n'
 
 
 # Characters that would break the swap .cmd if they appeared in a substituted

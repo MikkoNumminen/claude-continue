@@ -16,6 +16,7 @@ class TestSelfDeleteScripts(unittest.TestCase):
         self.assertIn("[ $i -lt 100 ]", s)                     # ...but bounded (no infinite wait)
         self.assertIn("rm -rf /Applications/claude-continue.app", s)
         self.assertIn('rm -f "$0"', s)                         # delete the helper itself
+        self.assertTrue(s.endswith(update._SH_DELETE_SELF_AND_FOLDER))  # and its folder
 
     def test_macos_script_quotes_spacey_path(self):
         s = selfremove.macos_self_delete_script("/Applications/My App.app", 1)
@@ -46,6 +47,21 @@ class TestSelfDeleteScripts(unittest.TestCase):
         with mock.patch.object(selfremove.osenv, "is_macos", return_value=False):
             with self.assertRaises(selfremove.update.UpdateError):
                 selfremove._spawn_self_delete(r"C:\50%done\cc.exe")
+
+    def test_spawn_self_delete_refuses_a_temp_folder_cmd_would_split(self):
+        # `cmd /c <path>` leaves a path with no space unquoted: '&' in the profile
+        # folder (legal in an account name) ran two other commands, the app stayed,
+        # and Remove said it was going. Refused before any folder is made.
+        with mock.patch.object(selfremove.osenv, "is_macos", return_value=False), \
+             mock.patch.object(selfremove.update, "assert_app_only_folder"), \
+             mock.patch.object(selfremove.tempfile, "gettempdir",
+                               return_value=r"C:\Users\A&B\AppData\Local\Temp"), \
+             mock.patch.object(selfremove.update, "private_script_path") as made, \
+             mock.patch("claude_continue.selfremove.subprocess.Popen") as popen:
+            with self.assertRaises(selfremove.update.UpdateError):
+                selfremove._spawn_self_delete(r"C:\app")
+        made.assert_not_called()
+        popen.assert_not_called()
 
     def test_windows_spawn_runs_from_temp_not_target_dir(self):
         # the helper must NOT inherit the install dir as its CWD, or Windows blocks
