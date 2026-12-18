@@ -576,6 +576,22 @@ class TestInstall(unittest.TestCase):
         self.assertNotIn("or %s" % self.path, said)  # run.cmd is never the new one
         self.assertEqual(self._read(), "old wrapper")
 
+    def test_a_cut_off_after_the_old_wrapper_went_back_names_it_by_the_name_aside(self):
+        # /create failed, the old one went back over the new, then cut off: it said
+        # the new one may be at run.cmd, which held the only previous wrapper
+        self._old_wrapper()
+        with mock.patch("claude_continue.tasksched._run", return_value=_cp(1, err="no")), \
+             mock.patch("claude_continue.tasksched._unlink_quietly",
+                        side_effect=KeyboardInterrupt), \
+             mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            with self.assertRaises(KeyboardInterrupt):
+                tasksched.install(["cc"], [], None)
+        self.assertEqual(self._read(), "old wrapper")
+        said = err.getvalue()
+        self.assertIn("or at %s if that is gone" % self.path, said)
+        self.assertIn("or at %s while" % self.path, said)  # only while the name aside is there
+        self.assertNotIn("new one at %s" % self.path, said)
+
     def test_an_unreadable_first_install_after_create_worked_says_the_task_was_made(self):
         class CutOff(int):  # 0, and an interrupt as it is first tested
             cut = []

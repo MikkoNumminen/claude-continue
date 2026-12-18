@@ -241,9 +241,13 @@ def _task_note(asked, rc) -> str:
 def _cut_off_note(wrapper, staged, aside, moving, placing, asked, rc) -> str:
     """Where each wrapper may be when putting back was itself cut off."""
     if placing:
-        old = ("the previous wrapper is at %s or %s, " % (aside, wrapper)) if aside else ""
-        return "%sthe new one at %s or %s%s" % (old, staged, wrapper,
-                                               "" if aside else _task_note(asked, rc))
+        if aside:
+            # putting back moves the old one over the new: whether the name aside
+            # is still there tells which one is at wrapper
+            return ("the previous wrapper is at %s, or at %s if that is gone; the new "
+                    "one at %s, or at %s while %s is there"
+                    % (aside, wrapper, staged, wrapper, aside))
+        return "the new wrapper is at %s or %s%s" % (staged, wrapper, _task_note(asked, rc))
     if moving:  # the new one never left its staged name, so what is at wrapper is old
         return ("the previous wrapper is at %s, or at %s if that is gone; the new one "
                 "at %s" % (wrapper, aside, staged))
