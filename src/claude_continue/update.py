@@ -966,8 +966,8 @@ def cleanup_stale_update() -> str | None:
                 # Together with the kept-backup note, which is shown only once: one
                 # replacing the other lost the way back.
                 warning = ((failed + "; " + warning) if warning else failed
-                           + " — try Update again. If it keeps failing, check that the "
-                           "folder %s is in can be written to" % os.path.dirname(install))
+                           + " — try Update again. If it keeps failing, check that %s "
+                           "can be written to" % os.path.dirname(install))
     except OSError:
         pass
     # reap leaked temp dirs from apply_update's mkdtemp(prefix="cc-update-"), but ONLY

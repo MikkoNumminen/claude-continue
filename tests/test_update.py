@@ -366,10 +366,12 @@ class TestWindowsDirSwapScriptLive(unittest.TestCase):
                                                 wait_s=5)
         lines = script.split("\r\n")
         made = [k for k, ln in enumerate(lines) if ln.startswith('mkdir "%s"' % lock)]
-        start = [k for k, ln in enumerate(lines) if ln.startswith("if exist") and "start" in ln]
+        start = [k for k, ln in enumerate(lines) if ' start "" ' in ln]
         self.assertEqual((len(made), len(start)), (1, 1))
         lines[made[0]] = "rem lock made by the test"
-        lines[start[0]] = 'echo x> "%s"' % relaunched
+        # keep its exe check; only the launch becomes a marker
+        cond, _, _ = lines[start[0]].partition(' start "" ')
+        lines[start[0]] = '%s echo x> "%s"' % (cond, relaunched)
         sp = os.path.join(d, "swap.cmd")
         with open(sp, "w", newline="") as f:
             f.write("\r\n".join(lines))
@@ -1103,7 +1105,8 @@ class TestCleanupStaleUpdate(unittest.TestCase):
             warn = update.cleanup_stale_update()
         self.assertIsNotNone(warn)
         self.assertIn("9.9.9", warn)
-        self.assertIn("can be written to", warn)  # a retry alone may keep failing
+        self.assertIn("check that %s can be written to" % os.path.dirname(os.path.realpath(d)),
+                      warn)  # where the lock goes; a retry alone may keep failing
         self.assertFalse(os.path.exists(pending))  # cleared so it warns at most once
 
     def test_pending_stamp_silent_when_version_advanced(self):
