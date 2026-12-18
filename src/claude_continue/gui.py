@@ -1086,7 +1086,8 @@ def update_prompt_text(info, *, watching: bool) -> str:
 # skips one.)
 UPDATE_WAITS_FOR_WATCH = ("%s is ready, but updating restarts the app, which would "
                           "stop the watch and miss its time.\n\nPress Stop watching "
-                          "first, or update after it has continued.")
+                          "first (after the continue you are waiting for, if you "
+                          "like), then Update.")
 
 
 # The update phases after which the app restarts: no watch may start in them.

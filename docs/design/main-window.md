@@ -99,8 +99,8 @@ way; an empty label takes no space (`grid_remove`).
 
 An update restarts the app, which ends a running watch; on 2026-12-17 a fire was
 missed that way. *(Decision U3:)* while a watch runs, the app doesn't update: Update
-says the new version is ready and to press Stop watching first, or to update after the
-watch has continued, and the update line says the same. A watch can't be started
+says the new version is ready and to press Stop watching first (after the continue
+you are waiting for, if you like), and the update line says the same. A watch can't be started
 while an update is being installed. (Carrying the watch across the restart was built
 first and dropped in review: the new run can't know which fires the old one made, so
 it either repeats one or skips one.) Without U3, the update question says the watch
