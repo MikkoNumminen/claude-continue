@@ -97,11 +97,16 @@ way; an empty label takes no space (`grid_remove`).
   (text colour, 1 px; the accent foreground on the main button). Escape closes
   "How it works".
   When the main button and the watch panel swap, the keyboard moves with them
-  (to "Stop watching" after Start, back to the main button after Stop), and a
+  (`focus_after_swap`: to "Stop watching" after Start, to the "Fire at" field after
+  Stop, not the main button, so a key held on Stop can't start a new watch), and a
   start press within half a second of a swap is ignored (`swap_settled`), so the
   second click of a double-click on Stop never starts a watch. Stop itself is never
-  held back: a double-click on Start starts and stops (nothing sent, "Not watching"
-  shown), where a Stop dropped would leave a watch that sends. Stop repaints at once. The field's tooltip is not shown over its error.
+  held back: a double-click on Start starts and stops, where a Stop dropped would
+  leave a watch that sends. A start whose time is due at once can act before the
+  second click lands: Stop cannot recall what has already gone out.
+  If the estimate changed in the second before Start was pressed (the field and
+  the button showed the old one), Start repaints and asks for another press
+  (`estimate_moved_under`) rather than run on a time the button didn't show. Stop repaints at once. The field's tooltip is not shown over its error.
 - **What the time means**: before Start it is the reset (estimated, or typed).
   While watching, once the loop is armed, it is the moment it is armed for: the
   reset plus the buffer, so it moves on by the buffer at that point. Until then it

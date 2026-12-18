@@ -915,6 +915,23 @@ def swap_settled(swapped_at: float, now: float) -> bool:
     return now - swapped_at >= SWAP_HOLD_S
 
 
+def focus_after_swap(watching: bool) -> str:
+    """Where the keyboard goes when the main button and the watch panel swap:
+    "stop" after Start, and after Stop the "Fire at" field, not the main button.
+    A key held on Stop autorepeats, and on the main button it would start a new
+    watch once the swap guard lapsed; in the field it types, or commits the time,
+    and starts nothing. (A key held on Start reaching Stop only stops.) Pure."""
+    return "stop" if watching else "field"
+
+
+def estimate_moved_under(focused: bool, painted, current) -> bool:
+    """Whether the estimate a Start would use is not the one the unfocused field
+    (and the main button's time) was last painted from: it changed in the second
+    before the press. Start then repaints and asks for another press rather than
+    run on a time the button didn't show. Pure."""
+    return not focused and painted != current
+
+
 def watch_commands(controller, watch_mode, start_watch, ready=lambda: True,
                    repaint=lambda: None):
     """What the primary, quota and "Stop watching" buttons do. Stop stops a watch of
@@ -1034,7 +1051,13 @@ def reset_commit_state(raw_reset, text: str, current_offset: int, current_clock=
         return (current_offset, current_clock, HINT_BAD_TIME)
     if raw_reset is None:
         return (current_offset, (hh, mm), None)
-    offset = offset_from_clock(raw_reset, hh, mm)
+    shown = (raw_reset + timedelta(seconds=current_offset)).astimezone()
+    if (shown.hour, shown.minute) == (hh, mm):
+        # The time shown, read back: the same instant, not the HH:MM nearest the
+        # estimate (on the night the clocks go back it can name the other 01:30).
+        offset = current_offset
+    else:
+        offset = offset_from_clock(raw_reset, hh, mm)
     if in_force is None:
         in_force = current_offset
     # (Not for the correction in force — the one last settled by Return, Start, Use
@@ -1996,7 +2019,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             if not watch_panel.winfo_manager():
                 watch_panel.pack(fill="x")
                 if focus in ("", ".", str(root), str(button), str(quota_button)):
-                    stop_button.focus_set()  # the keyboard lands on what is there now
+                    # the keyboard lands on what is there now
+                    {"stop": stop_button, "field": reset_entry}[focus_after_swap(True)].focus_set()
             quota_button.config(state="disabled")
         else:
             if watch_panel.winfo_manager():
@@ -2013,7 +2037,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             if not button.winfo_manager():
                 button.pack(fill="x")
                 if focus == str(stop_button):
-                    (button if startable and not override["bad"] else root).focus_set()
+                    {"stop": stop_button, "field": reset_entry}[focus_after_swap(False)].focus_set()
             quota_button.config(state="normal" if startable else "disabled")
 
     def render_reset_field():
@@ -2060,6 +2084,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         time_left.configure(text="" if override["bad"] else left)
         # The entry TEXT is what must not move under the user: retyping it mid-edit
         # would stomp a half-typed time.
+        if not focused and not override["bad"]:
+            override["painted_raw"] = poll["reset_at"]  # what the field shows is from
         if not focused and reset_entry.get() != entry_text and not override["bad"]:
             reset_entry.config(state="normal")  # an Entry must be enabled to edit it
             reset_entry.delete(0, "end")
@@ -2279,6 +2305,13 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             return
         if not can_start_watch(upd["phase"]):
             return  # DECISION U3: the app restarts when this update lands
+        if estimate_moved_under(str(root.tk.call("focus")) == str(reset_entry),
+                                override.get("painted_raw", poll["reset_at"]),
+                                poll["reset_at"]):
+            render_reset_field()
+            dialog(messagebox.showinfo, "The time changed",
+                   "The estimate changed as you pressed. Check the time, then start again.")
+            return
         # Commit whatever is currently typed in the "Fire at" field FIRST. The offset
         # is otherwise only updated on the entry's <Return>/<FocusOut>, and clicking a
         # button doesn't reliably move focus off a ttk.Entry — so a user who edits the

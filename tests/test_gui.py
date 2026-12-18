@@ -56,6 +56,8 @@ from claude_continue.gui import (
     HINT_PAST_TIME,
     watch_commands,
     swap_settled,
+    focus_after_swap,
+    estimate_moved_under,
     due_in_force,
     refusal_on_tick,
     settle_clock as _settle_clock,
@@ -2235,6 +2237,52 @@ class TestBeginUpdateCheck(unittest.TestCase):
         self.assertTrue(gui.begin_update_check(upd, auto=True, now=1000.0))
         upd["phase"] = "idle"
         self.assertFalse(gui.begin_update_check(upd, auto=True, now=1001.0))
+
+
+class TestStartAndStopSafety(unittest.TestCase):
+    def test_after_stop_the_keyboard_goes_to_the_field_not_the_main_button(self):
+        # Space held on Stop autorepeats: on the main button, once the swap guard
+        # lapsed, it started a new watch the user meant to stop.
+        self.assertEqual(focus_after_swap(False), "field")
+        self.assertEqual(focus_after_swap(True), "stop")
+
+    def test_a_start_on_an_estimate_the_field_didnt_show_is_refused(self):
+        a = datetime(2026, 12, 18, 17, 0, tzinfo=timezone.utc)
+        self.assertTrue(estimate_moved_under(False, a, None))
+        self.assertTrue(estimate_moved_under(False, a, a + timedelta(minutes=10)))
+        self.assertFalse(estimate_moved_under(False, a, a))
+        # what is typed in the focused field is read as typed, against the new one
+        self.assertFalse(estimate_moved_under(True, a, None))
+
+    def test_the_time_shown_read_back_keeps_its_offset(self):
+        # Re-reading the field's own text moved it to the HH:MM nearest the
+        # estimate: seconds dropped here; on the night the clocks go back, the
+        # other 01:30.
+        raw = datetime(2026, 12, 18, 15, 0, tzinfo=timezone.utc)
+        offset = 42 * 60 + 30
+        shown = (raw + timedelta(seconds=offset)).astimezone().strftime("%H:%M")
+        got = reset_commit_state(raw, shown, offset, None, raw - timedelta(hours=1))
+        self.assertEqual(got[0], offset)
+
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset to pin the timezone")
+    def test_a_settled_first_0130_stays_first_at_start(self):
+        old_tz = os.environ.get("TZ")
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+        try:
+            raw = datetime(2026, 11, 1, 6, 45, tzinfo=timezone.utc)     # 01:45 EST
+            first = datetime(2026, 11, 1, 5, 30, tzinfo=timezone.utc)   # 01:30 EDT
+            offset = int((first - raw).total_seconds())
+            got = reset_commit_state(raw, "01:30", offset, None,
+                                     datetime(2026, 11, 1, 5, 0, tzinfo=timezone.utc),
+                                     in_force=0)
+            self.assertEqual(got[0], offset)
+        finally:
+            if old_tz is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = old_tz
+            time.tzset()
 
 
 if __name__ == "__main__":
