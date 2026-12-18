@@ -148,7 +148,7 @@ class WatchController:
         return settled
 
     # --- control ---
-    def start(self, cfg, fire_clock=None, not_before=None) -> None:
+    def start(self, cfg, fire_clock=None) -> None:
         with self._lock:
             if self.is_watching():
                 return
@@ -158,8 +158,7 @@ class WatchController:
             self._last_warning = None  # a previous run's; this one has none yet
             self._next_fire = None
             self._settled_offset = None
-            thread = threading.Thread(target=self._run, args=(cfg, fire_clock, not_before),
-                                      daemon=True)
+            thread = threading.Thread(target=self._run, args=(cfg, fire_clock), daemon=True)
             self._thread = thread
             thread.start()
 
@@ -183,12 +182,10 @@ class WatchController:
         self._logger.info("%s", message)
 
     # --- internals ---
-    def _run(self, cfg, fire_clock=None, not_before=None) -> None:
+    def _run(self, cfg, fire_clock=None) -> None:
         try:
             # stop=Event.is_set + sleep=Event.wait => Stop interrupts the sleep at once
             extra: dict = {} if fire_clock is None else {"fire_clock": fire_clock}
-            if not_before is not None:
-                extra["not_before"] = not_before
             self._runner(
                 cfg,
                 logger=self._logger,
@@ -1043,110 +1040,27 @@ def update_prompt_text(info, *, watching: bool) -> str:
     text = "%s is available (you have v%s).\nDownload it and restart now?" % (
         info.latest, info.current)
     if watching:
-        # DECISION U3: the new version starts it again (see take_resume_note).
-        text += ("\n\nThis stops the watch while the app restarts; the new version "
-                 "starts it again with the same time and settings.")
+        text += ("\n\nThis stops the watch. After the restart, press the wait button "
+                 "again, or it won't continue anything.")
     return text
 
 
-# DECISION U3: a watch an update interrupted is started again by the new version.
-RESUME_NOTE = CONFIG_PATH.parent / "resume-watch.json"
-_RESUME_WITHIN_S = 15 * 60
-_RESUME_KEYS = {"version", "fingerprint", "quota", "offset", "clock", "require_limit",
-                "written"}
+# DECISION U3: an update restarts the app, which ends a running watch, and a fire due
+# meanwhile is missed. So while a watch runs the app doesn't update: it says to stop
+# the watch first. (Carrying the watch across the restart was tried and dropped: the
+# new run can't know which fires the old one made, so it either repeats one or
+# skips one.)
+UPDATE_WAITS_FOR_WATCH = ("%s is ready, but updating restarts the app, which would "
+                          "stop the watch and miss its time.\n\nPress Stop watching "
+                          "first, or update after it has continued.")
 
 
-def config_fingerprint(cfg) -> str:
-    """A digest of every setting that decides what a watch does and where it sends,
-    apart from the two the resume note carries itself (the switch and the
-    correction). A note is honoured only if it matches the settings of the launch
-    that reads it."""
-    import hashlib
-    import json
-    from dataclasses import asdict
-    fields = asdict(replace(cfg, require_limit=False, reset_offset=0))
-    blob = json.dumps(fields, sort_keys=True, default=str)
-    return hashlib.sha256(blob.encode("utf-8")).hexdigest()
-
-
-def _plain_version(version: str) -> str:
-    return version.strip().lstrip("vV")
-
-
-def write_resume_note(path, *, version: str, fingerprint: str, quota: bool, offset: int,
-                      clock, require_limit: bool, now: float) -> None:
-    """Note the running watch at the moment an update hands over to ``version``.
-    Best effort: without it the user starts the watch again by hand, as before."""
-    import json
-    try:
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps({
-            "version": _plain_version(version), "fingerprint": fingerprint,
-            "quota": bool(quota), "offset": int(offset),
-            "clock": [int(clock[0]), int(clock[1])] if clock else None,
-            "require_limit": bool(require_limit), "written": float(now)}),
-            encoding="utf-8")
-    except (OSError, TypeError, ValueError, IndexError):
-        pass
-
-
-def take_resume_note(path, *, now: float, version: str, fingerprint: str):
-    """The note an update left, read once and removed, or None. It counts only if it
-    was written in the last 15 minutes for this very version and these settings,
-    and every field is exactly the type and range it should be: a stale, foreign or
-    malformed note must not start a watch nobody asked for (an unreadable switch
-    must not turn into "off", which sends to every session)."""
-    import json
-    import math
-    try:
-        raw = path.read_text(encoding="utf-8")
-    except (OSError, ValueError):  # ValueError: not UTF-8
-        drop_resume_note(path)
-        return None
-    try:
-        path.unlink()
-    except OSError:
-        return None  # can't remove it: don't let it start a watch at every launch
-    try:
-        note = json.loads(raw)
-    except ValueError:
-        return None
-
-    def is_int(v):
-        return isinstance(v, int) and not isinstance(v, bool)
-
-    if not isinstance(note, dict) or set(note) != _RESUME_KEYS:
-        return None  # a missing field must not read as its default
-    written: Any = note.get("written")
-    offset: Any = note.get("offset")
-    clock: Any = note.get("clock")
-    if not (note.get("version") == _plain_version(version)
-            and note.get("fingerprint") == fingerprint
-            and isinstance(note.get("quota"), bool)
-            and isinstance(note.get("require_limit"), bool)
-            and is_int(offset) and abs(offset) <= 24 * 3600
-            and (is_int(written) or isinstance(written, float))):
-        return None
-    try:
-        written = float(written)  # a huge integer raises here, not below
-    except OverflowError:
-        return None
-    if not (math.isfinite(written) and 0 <= now - written <= _RESUME_WITHIN_S):
-        return None
-    if clock is not None:
-        if not (isinstance(clock, list) and len(clock) == 2 and all(map(is_int, clock))
-                and 0 <= clock[0] < 24 and 0 <= clock[1] < 60):
-            return None
-        clock = (clock[0], clock[1])
-    return {"quota": note["quota"], "offset": offset, "clock": clock,
-            "require_limit": note["require_limit"], "written": written}
-
-
-def drop_resume_note(path) -> None:
-    try:
-        path.unlink()
-    except OSError:
-        pass
+def update_action(kind: str, *, auto: bool, watching: bool) -> str:
+    """What an Update check leads to: "ask" (the install question), "wait" (a watch
+    runs: say to stop it first) or "report" (status only). Pure."""
+    if kind != "prompt" or auto:
+        return "report"
+    return "wait" if watching else "ask"
 
 
 def update_button_color(info, *, frozen):
@@ -2041,15 +1955,12 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             root.after(0, show_notice, "Watch warning", warning[1])
         root.after(1000, refresh)
 
-    resume_job: dict[str, Any] = {"id": None}
-
-    def start_watch(quota, not_before=None):
-        if not_before is None and resume_job["id"] is not None:
-            # A start by hand overrides the resume still waiting to run: after a
-            # Start and a Stop, it would otherwise start a watch nobody asked for.
-            root.after_cancel(resume_job["id"])
-        resume_job["id"] = None
+    def start_watch(quota):
         if controller.is_watching() or controller.is_stopping():
+            return
+        if upd["phase"] in ("applying", "quitting"):
+            # DECISION U3: the app restarts when this update lands, ending any watch.
+            note.configure(text="Updating: start after the restart", foreground=_NOTE_WARN)
             return
         # Commit whatever is currently typed in the "Fire at" field FIRST. The offset
         # is otherwise only updated on the entry's <Return>/<FocusOut>, and clicking a
@@ -2094,7 +2005,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         layout["told"], layout["warned"] = None, False  # the same failure twice is news
         # A time typed with no estimate yet: the loop measures it against the first
         # window it sees (watch.run's fire_clock).
-        controller.start(cfg, fire_clock=override["clock"], not_before=not_before)
+        controller.start(cfg, fire_clock=override["clock"])
         render_limit_mode()  # lock the switch now: a toggle after Start wouldn't apply
         render_reset_field()  # lock the field NOW, not on the next refresh tick (~1s later)
         poll_ccusage()
@@ -2201,7 +2112,14 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             info = upd["info"]
             kind, msg = update_decision(info, frozen=update.is_frozen())
             auto = upd.get("auto", False)
-            if kind == "prompt" and not auto:
+            action = update_action(kind, auto=auto, watching=controller.is_watching()
+                                   or controller.is_stopping())
+            if action == "wait":
+                upd["msg"] = "%s ready: stop watching to update" % info.latest
+                upd["phase"] = "idle"
+                dialog(messagebox.showinfo, "Update waits for the watch",
+                       UPDATE_WAITS_FOR_WATCH % info.latest)
+            elif action == "ask":
                 upd["phase"] = "prompting"
                 if dialog(
                     messagebox.askyesno,
@@ -2222,21 +2140,11 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                     update_status.config(text=short_message(msg))
                     tell_if_hidden(update_status, "Update", msg)
         elif phase == "done":
-            # Noted only now, as the new version takes over (its helper starts it once
-            # this process has exited): a watch stopped, or a window closed, during
-            # the download leaves no note.
-            if controller.is_watching() and not controller.is_stopping():
-                write_resume_note(RESUME_NOTE, version=upd["info"].latest or "",
-                                  fingerprint=config_fingerprint(app_cfg),
-                                  quota=watch_mode["quota"], offset=watch_mode["offset"],
-                                  clock=watch_mode["clock"],
-                                  require_limit=watch_mode["require_limit"], now=time.time())
             upd["msg"] = "updated — restarting…"
             upd["phase"] = "quitting"
             controller.request_stop()
             root.after(800, root.destroy)  # the new version was already launched
         elif phase == "error":
-            drop_resume_note(RESUME_NOTE)  # this version keeps running, and watching
             upd["msg"] = "update failed: %s" % (upd["error"] or "")
             upd["phase"] = "idle"
             upd["failed"] = True
@@ -2324,19 +2232,6 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     # than estimated, this is the one chance to shrink (fit_to_content only grows).
     apply_opening_size(chrome=window_chrome())
     fit_to_content()  # the window manager picked the position; keep the bottom on screen
-    resumed = take_resume_note(RESUME_NOTE, now=time.time(), version=__version__,
-                               fingerprint=config_fingerprint(app_cfg))
-    if resumed is not None:
-        # The watch an update interrupted, as it was. It waits for its time like any
-        # start. A fire due before the handover was the old run's to make (it ran
-        # through the download), so the new run doesn't make it again.
-        override["offset"], override["clock"] = resumed["offset"], resumed["clock"]
-        limit_state["on"] = resumed["require_limit"]
-        limit_var.set(resumed["require_limit"])
-        controller.record("resuming the watch an update interrupted")
-        handed_over = datetime.fromtimestamp(resumed["written"], timezone.utc)
-        resume_job["id"] = root.after(
-            3000, lambda: start_watch(resumed["quota"], not_before=handed_over))
     root.after(30000, poll_loop)
     root.after(_SESSION_POLL_IDLE_MS, sessions_loop)
     root.after(500, update_poll)

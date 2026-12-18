@@ -1,11 +1,8 @@
 import logging
 import os
-import shutil
-import tempfile
 import threading
 import time
 import unittest
-from dataclasses import replace
 from unittest import mock
 from datetime import datetime, timedelta, timezone
 
@@ -40,11 +37,10 @@ from claude_continue.gui import (
     fire_view,
     how_it_works,
     primary_label,
+    update_action,
+    UPDATE_WAITS_FOR_WATCH,
     HINT_PAST_TIME,
     watch_commands,
-    take_resume_note,
-    config_fingerprint,
-    write_resume_note,
     update_prompt_text,
     status_text,
     watch_panel_text,
@@ -1307,82 +1303,25 @@ class TestUpdatePrompt(unittest.TestCase):
         # question never said the watch would end.
         info = UpdateInfo("0.15.2", "v0.15.3", True, "u", "a")
         self.assertIn("stops the watch", update_prompt_text(info, watching=True))
-        self.assertIn("starts it again", update_prompt_text(info, watching=True))
+        self.assertIn("press the wait button", update_prompt_text(info, watching=True))
         self.assertNotIn("watch", update_prompt_text(info, watching=False))
 
 
-class TestResumeAfterUpdate(unittest.TestCase):
-    """DECISION U3: the watch an update interrupted is started again."""
+class TestUpdateWaitsForTheWatch(unittest.TestCase):
+    """DECISION U3: an update restarts the app, which ends a running watch, and the
+    fire due meanwhile was missed (2026-12-17). While a watch runs, it doesn't
+    update."""
 
-    def setUp(self):
-        import pathlib
-        d = tempfile.mkdtemp()
-        self.addCleanup(shutil.rmtree, d, True)
-        self.path = pathlib.Path(d) / "resume-watch.json"
+    def test_a_running_watch_holds_the_update(self):
+        self.assertEqual(update_action("prompt", auto=False, watching=True), "wait")
+        self.assertEqual(update_action("prompt", auto=False, watching=False), "ask")
 
-    def _write(self, **over):
-        kw = dict(version="v0.16.0", fingerprint="f", quota=False, offset=600,
-                  clock=(9, 5), require_limit=True, now=1000.0)
-        kw.update(over)
-        write_resume_note(self.path, **kw)
+    def test_a_background_check_or_no_install_only_reports(self):
+        self.assertEqual(update_action("prompt", auto=True, watching=False), "report")
+        self.assertEqual(update_action("none", auto=False, watching=True), "report")
 
-    def _take(self, **over):
-        kw = dict(now=1060.0, version="0.16.0", fingerprint="f")
-        kw.update(over)
-        return take_resume_note(self.path, **kw)
-
-    def test_a_fresh_note_is_taken_once(self):
-        self._write()
-        self.assertEqual(self._take(), {"quota": False, "offset": 600, "clock": (9, 5),
-                                        "require_limit": True, "written": 1000.0})
-        self.assertIsNone(self._take())  # removed
-
-    def test_an_old_note_starts_nothing(self):
-        self._write()
-        self.assertIsNone(self._take(now=1000.0 + 16 * 60))
-        self.assertFalse(self.path.exists())
-
-    def test_a_note_from_the_future_starts_nothing(self):
-        self._write(now=5000.0)
-        self.assertIsNone(self._take())
-
-    def test_a_note_for_another_version_starts_nothing(self):
-        # the update failed and the same version was opened by hand
-        self._write()
-        self.assertIsNone(self._take(version="0.15.2"))
-
-    def test_a_note_under_other_settings_starts_nothing(self):
-        # skip_dirs, exec_cmd or the target changed: it would send elsewhere
-        self._write()
-        self.assertIsNone(self._take(fingerprint="g"))
-
-    def test_settings_that_change_where_it_sends_change_the_fingerprint(self):
-        base = Config(keystroke_all=True)
-        self.assertNotEqual(config_fingerprint(base),
-                            config_fingerprint(replace(base, exec_cmd="claude -p go")))
-        self.assertEqual(config_fingerprint(base),
-                         config_fingerprint(replace(base, require_limit=False,
-                                                    reset_offset=600)))
-
-    def test_a_malformed_note_starts_nothing(self):
-        import json
-        good = {"version": "0.16.0", "fingerprint": "f", "quota": False, "offset": 600,
-                "clock": [9, 5], "require_limit": True, "written": 1000.0}
-        bad = [{"require_limit": None}, {"require_limit": 0}, {"quota": 0},
-               {"clock": [25, 0]}, {"clock": [9]}, {"offset": True}, {"offset": 10 ** 9},
-               {"written": float("nan")}, {"written": "1000"}, {"written": 10 ** 400}]
-        for change in bad:
-            self.path.write_text(json.dumps(dict(good, **change)), encoding="utf-8")
-            self.assertIsNone(self._take(), change)
-            self.assertFalse(self.path.exists(), change)
-        for key in good:  # each field missing in turn
-            self.path.write_text(json.dumps({k: v for k, v in good.items() if k != key}),
-                                 encoding="utf-8")
-            self.assertIsNone(self._take(), key)
-        for raw in (b"{not json", b"\xff\xfe\x00", b"[]"):
-            self.path.write_bytes(raw)
-            self.assertIsNone(self._take(), raw)
-            self.assertFalse(self.path.exists(), raw)
+    def test_it_says_what_to_do(self):
+        self.assertIn("Stop watching", UPDATE_WAITS_FOR_WATCH % "v0.16.0")
 
 
 class TestWindowWords(unittest.TestCase):
@@ -1427,6 +1366,7 @@ class TestWindowWords(unittest.TestCase):
                             ("v0.16.0", True, "a.zip", "u", False),
                             ("v0.16.0", True, None, None, True),
                             ("v0.16.0", True, "a.zip", "u", True))]
+        update_lines.append("v0.16.0 ready: stop watching to update")  # DECISION U3
         total = (max(words(h) for h in hints) + words(LIMIT_NOT_SAVED) + words(NOTE_IDLE)
                  + words("Claude instances (3):") + max(words(u) for u in update_lines))
         self.assertLessEqual(total, 25)

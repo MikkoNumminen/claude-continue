@@ -56,8 +56,8 @@ built as separate commits the owner may leave out.
 - **The update question says when it stops a running watch.**
 - *(decision)* **A typed time more than five hours from the estimate is refused** as a
   likely typo.
-- *(decision)* **An update restarts the watch it interrupted**, with the same time and
-  settings, if the new version starts within 15 minutes.
+- *(decision)* **Update waits while a watch runs.** Updating restarts the app, which
+  ended the watch and missed its time; Update now says to stop the watch first.
 
 ### Documentation
 - README, AGENTS, CONTRIBUTING, ARCHITECTURE, llms.txt and TODO brought back in line with

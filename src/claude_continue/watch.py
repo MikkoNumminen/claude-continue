@@ -367,14 +367,11 @@ def run(
     max_fires: Optional[int] = None,
     snapshot: Optional[Callable] = None,
     fire_clock=None,
-    not_before: Optional[datetime] = None,
 ) -> None:
     """Run the loop until ``stop``. ``fire_clock`` is an ``(hour, minute)`` the user
     typed as the fire time before any window was known (the GUI's "Fire at" with
     no estimate): the first window the loop sees turns it into ``reset_offset``,
-    kept for every window after, as a correction typed against an estimate is.
-    ``not_before``: a window's fire due before that instant is taken as made (a run
-    resumed after an update: the run before it was watching until then)."""
+    kept for every window after, as a correction typed against an estimate is."""
     logger = logger or get_logger()
     clock = clock or _utc_now
     get_block = get_block or ccusage_mod.get_active_block
@@ -503,14 +500,6 @@ def run(
                     # A time the user typed is a promise not to continue before it.
                     plan = replace(plan, target=typed_floor, reason="%s; not before "
                                    "the typed %02d:%02d" % (plan.reason, *fire_clock))
-
-            if not_before is not None and plan.kind == "fire" and plan.block is not None \
-                    and plan.target is not None and plan.target < not_before:
-                fired_targets.setdefault(plan.block.id, set()).add(plan.target)
-                _prune(fired_targets, plan.block.id)
-                logger.info("%s was due before the restart; the run before it had it",
-                            _fmt(plan.target))
-                continue
 
             if plan.kind == "poll":
                 logger.info("%s; polling in %ds", plan.reason, cfg.poll_interval)
