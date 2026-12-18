@@ -76,7 +76,8 @@ class Snapshot:
     ready: int = 0  # parked on a limit whose reset has passed
     waiting: int = 0  # limited, reset still ahead, and ours to act on
     capped: int = 0  # limited on something `continue` can't clear (a model cap)
-    idle: int = 0  # running, not limited
+    idle: int = 0  # running, not limited (unreadable ones included)
+    unknown: int = 0  # of those, how many transcripts could not be read
     soonest: Optional[datetime] = None  # earliest future reset among `waiting`
     detail: str = ""
 
@@ -143,6 +144,7 @@ def snapshot(cfg: Config, now: Optional[datetime] = None) -> Snapshot:
         waiting=len(waiting),
         capped=len(capped),
         idle=len(states) - len(ready) - len(waiting) - len(capped),
+        unknown=sum(1 for _l, s in states if not s.known),
         soonest=min(resets) if resets else None,
         detail=limits.summarise(states, now),
     )

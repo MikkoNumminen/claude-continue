@@ -799,6 +799,21 @@ class TestNoWindowButSessionsParked(unittest.TestCase):
         late = [f for f in fired if f >= T0 + timedelta(minutes=60)]
         self.assertEqual((len(early), len(late)), (2, 2))
 
+    def test_an_unreadable_transcript_does_not_start_the_count_again(self):
+        # The parked session's transcript flickers unreadable while another reads
+        # idle: that is not "nothing parked", or every flicker buys a new set of sends.
+        calls = {"n": 0}
+
+        def snap(now):
+            calls["n"] += 1
+            if calls["n"] % 2 == 0:
+                return action_mod.Snapshot(known=True, ready=0, idle=2, unknown=1)
+            return action_mod.Snapshot(known=True, ready=1, idle=1)
+
+        T0, fired = self._run(snap, stops_after=900, retry_cap=2, retry_interval=120,
+                              poll_interval=600)
+        self.assertEqual(len(fired), 2)
+
     def test_a_parked_session_is_resumed_without_a_window(self):
         T0, fired = self._run(lambda now: action_mod.Snapshot(known=True, ready=1),
                               max_fires=1, stops_after=200)

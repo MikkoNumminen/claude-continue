@@ -450,8 +450,11 @@ def run(
                 # fire that failed near the estimate, polled forever while the
                 # sessions sat parked. Ask the sessions themselves.
                 snap = snapshot()
-                if snap is not None and snap.known and not snap.ready:
-                    orphan_fires, orphan_told = 0, False  # nothing parked: a fresh start
+                if snap is not None and snap.known and not snap.ready and not snap.unknown:
+                    # nothing parked, and every transcript read: a fresh start. One
+                    # that couldn't be read may be the parked one, and resetting then
+                    # would hand it a new set of attempts each time it flickers.
+                    orphan_fires, orphan_told = 0, False
                 elif snap is not None and snap.ready and orphan_fires >= cfg.retry_cap \
                         and not orphan_told:
                     orphan_told = True
