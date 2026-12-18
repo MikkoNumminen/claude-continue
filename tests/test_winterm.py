@@ -407,8 +407,10 @@ class TestListClaudeInstances(unittest.TestCase):
 class TestWindowTitles(unittest.TestCase):
     def test_parse_strips_blanks_and_keeps_repeats(self):
         # two windows with one title are two windows: SendKeys won't pick between them
-        out = winterm.parse_window_titles("  Term A \nChrome\nTerm A\n\n")
+        out = winterm.parse_window_titles("Term A\nChrome\nTerm A\n\n")
         self.assertEqual(out, ["Term A", "Chrome", "Term A"])
+        # kept as they are: the SendKeys script trims nothing either
+        self.assertEqual(winterm.parse_window_titles(" Claude \r\n"), [" Claude "])
 
     def test_the_lister_searches_the_windows_sendkeys_searches(self):
         # Every visible top-level window via the same helper as the SendKeys script,
@@ -422,6 +424,17 @@ class TestWindowTitles(unittest.TestCase):
         titles = ["a - Windows Terminal", "b - Windows Terminal", "Chrome"]
         self.assertEqual(winterm.count_matching_windows("Windows Terminal", titles), 2)
         self.assertEqual(winterm.count_matching_windows("Chrome", titles), 1)
+        self.assertEqual(winterm.count_matching_windows("Claude", ["Claude", " Claude "]), 1)
+        self.assertEqual(winterm.count_matching_windows("", titles), 0)
+
+    def test_the_title_seen_at_the_search_must_still_be_there(self):
+        # Two tabs of one window share its handle, and "Claude - Windows Terminal"
+        # and "PowerShell - Windows Terminal" both end with the target: only the
+        # exact title noted when the one window was found lets the keys through.
+        script = winterm.build_script("continue", "Windows Terminal")
+        self.assertLess(script.index("$seen = [CC.Fg]::Title($hits[0])"),
+                        script.index("$w.AppActivate($want)"))
+        self.assertIn("[CC.Fg]::Title($fg) -cne $seen", script)
 
     def test_list_with_injected_runner(self):
         out = winterm.list_window_titles(run=lambda t: "Term A\nChrome\n")
@@ -585,7 +598,7 @@ class TestSendKeysTypesOnlyIntoTheTarget(unittest.TestCase):
         steps = ["$hits = @([CC.Fg]::Find($want))", "if ($hits.Count -eq 0)",
                  "if ($hits.Count -gt 1)", "$w.AppActivate($want)",
                  "$fg = [CC.Fg]::GetForegroundWindow()",
-                 "if ($fg -ne $hits[0] -or -not [CC.Fg]::Match([CC.Fg]::Title($fg), $want))",
+                 "if ($fg -ne $hits[0] -or [CC.Fg]::Title($fg) -cne $seen)",
                  "$w.SendKeys("]
         at = [script.index(step) for step in steps]
         self.assertEqual(at, sorted(at))

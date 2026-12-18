@@ -70,10 +70,11 @@ def build_script(text: str, window_title: str) -> str:
     # foreground lock can refuse to bring it forward; the user can click elsewhere
     # during the pause. So: exactly ONE visible window may match (two terminals both
     # ending in "- Windows Terminal" can't be told apart by title), its handle is
-    # noted, and keys are typed only if that very window is in front right before
-    # AND its title still matches: tabs of one terminal window share a handle, and
-    # switching tabs changes only the title. Otherwise exit 3 (none or several) or 4
-    # (not in front) and type nothing.
+    # noted with its full title, and keys are typed only if that very window is in
+    # front right before AND shows that very title: tabs of one terminal window
+    # share a handle, switching tabs changes only the title, and two tabs can both
+    # end in "- Windows Terminal". (Two tabs with the SAME title still can't be told
+    # apart.) Otherwise exit 3 (none or several) or 4 (not in front) and type nothing.
     return (
         "$ErrorActionPreference='Stop'; "
         "Add-Type -Namespace CC -Name Fg -MemberDefinition '%s'; "
@@ -82,11 +83,12 @@ def build_script(text: str, window_title: str) -> str:
         "if ($hits.Count -eq 0) { [Console]::Error.WriteLine('window not found: ' + $want); exit 3 }; "
         "if ($hits.Count -gt 1) { [Console]::Error.WriteLine([string]$hits.Count + "
         "' windows match ' + $want + '; typed nothing'); exit 3 }; "
+        "$seen = [CC.Fg]::Title($hits[0]); "
         "$w = New-Object -ComObject WScript.Shell; "
         "if (-not $w.AppActivate($want)) { [Console]::Error.WriteLine('window not found: ' + $want); exit 3 }; "
         "Start-Sleep -Milliseconds 250; "
         "$fg = [CC.Fg]::GetForegroundWindow(); "
-        "if ($fg -ne $hits[0] -or -not [CC.Fg]::Match([CC.Fg]::Title($fg), $want)) "
+        "if ($fg -ne $hits[0] -or [CC.Fg]::Title($fg) -cne $seen) "
         "{ [Console]::Error.WriteLine('the target window is not in front; typed nothing'); exit 4 }; "
         "$w.SendKeys('%s')"
         % (_FG_HELPER, title, _ps_quote(keys))
@@ -626,16 +628,21 @@ def build_window_titles_script() -> str:
 
 
 def parse_window_titles(stdout: str) -> list:
-    """Parse the lister output into the non-empty window titles, in order. Repeats
-    are kept: two windows with one title are two windows, and SendKeys refuses
-    to guess between them."""
-    return [ln.strip() for ln in (stdout or "").splitlines() if ln.strip()]
+    """Parse the lister output into the non-empty window titles, in order and as
+    they are (spaces kept, as the SendKeys script compares them). Repeats are kept:
+    two windows with one title are two windows, and SendKeys refuses to guess."""
+    return [ln for ln in (stdout or "").splitlines() if ln]
 
 
 def count_matching_windows(target: str, titles) -> int:
-    """How many of ``titles`` AppActivate could take for ``target`` (see
-    ``window_match``). The SendKeys script types only when this is exactly one."""
-    return sum(1 for title in titles if window_match(target, [title]))
+    """How many of ``titles`` the SendKeys script's ``Match`` takes for ``target``:
+    equal, starting with or ending with it, ignoring case, nothing trimmed. The
+    script types only when this is exactly one."""
+    if not target:
+        return 0
+    want = target.casefold()
+    return sum(1 for title in titles if title and (
+        title.casefold().startswith(want) or title.casefold().endswith(want)))
 
 
 def window_match(target: str, titles) -> bool:
