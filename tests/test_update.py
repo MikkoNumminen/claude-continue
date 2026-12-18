@@ -718,6 +718,8 @@ class TestPrivateHelperScripts(unittest.TestCase):
         done = "C:\\app.old" + update._OLD_DONE_SUFFIX
         clear = lines.index('del "%s" >NUL 2>&1' % done)
         self.assertEqual(lines[clear + 1], 'if exist "%s" goto ccrelaunch' % done)
+        # a new swap's failure gets its own warning
+        self.assertEqual(lines[clear + 2], 'del "C:\\app.old%s" >NUL 2>&1' % update._OLD_TOLD_SUFFIX)
         self.assertLess(clear, lines.index('rmdir /S /Q "C:\\app.old" >NUL 2>&1'))
         # and a rollback never falls through into the backup removal
         restore = lines.index('move /Y "C:\\app.old" "C:\\app" >NUL 2>&1')
@@ -804,8 +806,13 @@ class TestCleanupStaleUpdate(unittest.TestCase):
              mock.patch("claude_continue.update.sys.executable", exe), \
              mock.patch("claude_continue.update.osenv.detect", return_value="windows"):
             warn = update.cleanup_stale_update()
+            again = update.cleanup_stale_update()
         self.assertTrue(os.path.isdir(os.path.join(old, "_internal")))
         self.assertIn(os.path.realpath(old), warn)
+        # Said once: a backup an older build's swap left (it wrote no marker) is kept
+        # for good, and a warning at every launch would help no one.
+        self.assertIsNone(again)
+        self.assertTrue(os.path.isdir(os.path.join(old, "_internal")))
 
     def test_swap_script_marks_the_backup_safe_only_after_a_complete_install(self):
         s = update.windows_dir_swap_script(r"C:\app", r"C:\new", True, pid=1)

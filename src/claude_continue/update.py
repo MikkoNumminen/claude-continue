@@ -494,8 +494,9 @@ def private_script_path(name: str) -> str:
     let the first script's ``del "%~f0"`` delete the second, and on a shared /tmp
     let another account plant a file or a symlink at that name before we wrote
     it. mkdtemp makes the folder with owner-only access and a unique name; the
-    caller opens the file with mode "x" so it is always new. The emptied folder
-    is reaped on a later launch with the cc-update-* leftovers."""
+    caller opens the file with mode "x" so it is always new. On Windows a later
+    launch of the app removes the folder (see remove_helper_folder); elsewhere it
+    is left to the system's temp cleanup."""
     return os.path.join(tempfile.mkdtemp(prefix=_HELPER_PREFIX), name)
 
 
@@ -660,6 +661,7 @@ def windows_dir_swap_script(install_dir: str, new_tree: str, relaunch: bool, *,
         # don't swap at all if it won't go.
         'del "%s" >NUL 2>&1' % done,
         'if exist "%s" goto ccrelaunch' % done,
+        'del "%s" >NUL 2>&1' % (old + _OLD_TOLD_SUFFIX),
         # clear any stale backup, then move the live install dir aside.
         'rmdir /S /Q "%s" >NUL 2>&1' % old,
         'move /Y "%s" "%s" >NUL 2>&1' % (install_dir, old),
@@ -756,6 +758,7 @@ _PENDING_SUFFIX = ".cc-update-pending"
 # Written by the swap script beside <install>.old once the install is complete again, so
 # a later launch knows the backup is no longer the only intact copy.
 _OLD_DONE_SUFFIX = ".done"
+_OLD_TOLD_SUFFIX = ".told"  # the "kept the backup" warning was shown
 
 
 def _apply_windows_dir(zip_path: str, tmp: str, relaunch: bool, target_version: str | None = None) -> str:
@@ -828,6 +831,7 @@ def cleanup_stale_update() -> str | None:
     install = os.path.dirname(exe)
     old = install + ".old"
     done = old + _OLD_DONE_SUFFIX
+    told = old + _OLD_TOLD_SUFFIX
     try:
         # Reap the leftover only when the swap script marked it as safe to drop: it
         # writes the marker on the two paths that end with a complete install. An exe
@@ -838,11 +842,18 @@ def cleanup_stale_update() -> str | None:
         if os.path.isdir(old):
             if os.path.isfile(exe) and os.path.isfile(done):
                 shutil.rmtree(old, ignore_errors=True)
-            else:
+            elif not os.path.exists(told):
+                # Once: a backup left by an older build's swap (which wrote no marker)
+                # is kept for good, and saying so at every launch helps no one. The
+                # next swap clears this note along with the marker.
                 warning = ("an update didn't finish cleanly; the previous version is kept "
-                           "at %s — if this version misbehaves, copy that folder back" % old)
-        if os.path.isfile(done) and not os.path.isdir(old):
-            os.remove(done)
+                           "at %s — if this version misbehaves, copy that folder back; "
+                           "otherwise you can delete it" % old)
+                with open(told, "w") as f:
+                    f.write("shown\n")
+        for note in (done, told):
+            if os.path.isfile(note) and not os.path.isdir(old):
+                os.remove(note)
     except OSError:
         pass  # still locked, or vanished — next launch tries again
     # pending stamp: a surviving stamp whose target version is newer than the one

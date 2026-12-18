@@ -349,7 +349,8 @@ def _run_exec(command: str, dry_run: bool = False, label: str = "exec") -> list:
         raise ActionError("%s command is empty" % label)
 
     if dry_run:
-        # a preview for the person who configured it, never written to a log
+        # a preview for whoever asked for it (`once --dry-run` prints it in full);
+        # the watch loop logs only what a real run returns, below
         return ["%s: %s" % (label, command)]
     # What a real run returns is logged ("fired -> ..."), and the arguments can carry
     # a prompt or a token: name the program only, as the "watch started" line does.
