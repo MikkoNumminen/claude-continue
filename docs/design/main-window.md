@@ -79,7 +79,8 @@ way; an empty label takes no space (`grid_remove`).
   time stays pending a re-read keeps that instant, as does a reading of the same
   instant (03:30 typed for a night the clocks skip it is kept, and repainted, as
   04:30). Once it passes, at a tick or at Start, the time is used
-  up (`typed_time_fate`), with its correction and the one in force: with the cursor
+  up (`typed_time_fate`), with its correction and the one in force (a Start that
+  finds it so says the time has passed and starts nothing): with the cursor
   elsewhere, or in a field not edited, it is dropped and the field is repainted
   (empty until an estimate arrives); in a field being edited the text stays and is
   refused as above;

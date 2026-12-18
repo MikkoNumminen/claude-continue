@@ -2371,6 +2371,15 @@ class TestBeginUpdateCheck(unittest.TestCase):
         self.assertFalse(gui.begin_update_check(upd, auto=True, now=1001.0))
 
 
+class TestNoStartDuringRemove(unittest.TestCase):
+    def test_start_is_off_while_remove_runs(self):
+        # Start was refused silently while the buttons looked ready
+        self.assertTrue(gui.can_start_watch("idle"))
+        self.assertFalse(gui.can_start_watch("idle", "removing"))
+        self.assertFalse(gui.can_start_watch("idle", "error"))
+        self.assertFalse(gui.can_start_watch("applying"))
+
+
 class TestStartAndStopSafety(unittest.TestCase):
     def test_after_stop_the_keyboard_goes_to_the_field_not_the_main_button(self):
         # Space held on Stop autorepeats: on the main button, once the swap guard

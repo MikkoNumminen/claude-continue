@@ -1410,11 +1410,13 @@ UPDATE_RESTARTING = ("applying", "done", "quitting")
 
 
 NOTE_UPDATING = "Updating: start after restart"
+NOTE_REMOVING = "Removing claude-continue"  # status: Start is off while it runs
 
 
-def can_start_watch(update_phase: str) -> bool:
-    """False while an update installs: the restart would end the watch. Pure."""
-    return update_phase not in UPDATE_RESTARTING
+def can_start_watch(update_phase: str, remove_phase: str = "idle") -> bool:
+    """False while an update installs (the restart would end the watch), or while
+    Remove runs (it deletes what a watch uses). Pure."""
+    return update_phase not in UPDATE_RESTARTING and remove_phase == "idle"
 
 
 def update_action(kind: str, *, auto: bool, watching: bool) -> str:
@@ -2120,9 +2122,11 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # one, is painted by refresh and kept).
         if controller.error or controller.is_watching() or controller.is_stopping():
             return
-        if can_start_watch(upd["phase"]):
+        if can_start_watch(upd["phase"], rem["phase"]):
             note.configure(text=NOTE_NOW if action_place["due"] else NOTE_IDLE,
                            foreground=palette["muted"])
+        elif rem["phase"] != "idle":
+            note.configure(text=NOTE_REMOVING, foreground=_NOTE_WARN)
         else:
             note.configure(text=NOTE_UPDATING, foreground=_NOTE_WARN)  # DECISION U3
 
@@ -2152,7 +2156,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             # Refuses to start on a time that isn't one; the error beside the field
             # says why, and the keyboard goes back there. Nor while an update installs
             # (DECISION U3), which the note under the button says.
-            startable = can_start_watch(upd["phase"])
+            startable = can_start_watch(upd["phase"], rem["phase"])
             action_place["due"] = due
             paint_idle_note()
             button.config(text=primary_label(time_text, due=due),
@@ -2210,7 +2214,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                         render_reset_field()
                 return
         now = datetime.now(timezone.utc)  # one instant for the countdown and the check
-        # One read of the estimate (the poll thread replaces it): what is painted is
+        # One read of the estimate (applied on this thread, apply_poll): what is painted is
         # what is recorded as painted.
         raw = poll["reset_at"]
         entry_text, left, hint_text = fire_view(
@@ -2274,12 +2278,13 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         fate = typed_time_fate(override["bad"], override["clock"], override["clock_at"],
                                datetime.now(timezone.utc), focused=being_edited())
         if fate == "keep":
-            return
+            return fate
         override["offset"], override["clock"], override["entered"] = 0, None, 0
         override["clock_at"] = None
         if fate == "refuse":
             override["bad"] = True
             show_field_error(HINT_PAST_TIME)
+        return fate
 
     def paint_field_controls(watching, focused):
         entry_enabled, btn_enabled = reset_controls_state(
@@ -2484,7 +2489,13 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # A pending time that has just passed goes first, and the field is repainted
         # as the tick would (with the cursor elsewhere): read back, its text was a
         # newly typed past time, refused.
-        expire_typed_time()
+        if expire_typed_time() == "drop":
+            # The time the button showed has just passed and is gone: say so, and
+            # start on nothing the button didn't show.
+            render_reset_field()
+            dialog(messagebox.showinfo, "The time has passed",
+                   "The time shown has passed. Check the time, then start again.")
+            return
         render_reset_field()
         commit_reset_time()
         expire_typed_time()
