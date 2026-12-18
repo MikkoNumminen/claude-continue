@@ -12,6 +12,7 @@ holds all the logic and is Tk-free (and unit-tested); ``run()`` is the view.
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 from dataclasses import replace
@@ -997,11 +998,41 @@ def reset_commit_state(raw_reset, text: str, current_offset: int, current_clock=
     return (offset, None, None)
 
 
+def typed_instant(clock, old_clock, old_at, now: datetime):
+    """The instant a pending typed time names: fixed when it is typed (the next
+    HH:MM after then), and kept while the same time is committed again (each Start
+    re-reads the field), so it isn't moved to tomorrow once passed. Pure."""
+    if clock is None:
+        return None
+    if clock == old_clock and old_at is not None:
+        return old_at
+    return schedule.next_clock(now, clock[0], clock[1])
+
+
+def typed_time_expired(clock, clock_at, now: datetime) -> bool:
+    """Whether a pending typed time's moment has passed. Pure."""
+    return clock is not None and clock_at is not None and clock_at <= now
+
+
 def recheck_field(pending_before, pending_after, *, focused: bool) -> bool:
     """Whether the field's own text must be checked again: a pending time just
     settled (or was dropped for the estimate) while the cursor is in the field, so
     the text isn't repainted and may name a time the window no longer runs on. Pure."""
     return focused and pending_before is not None and pending_after is None
+
+
+def settled_field_text(typed: str, shown: str):
+    """The text to put in the field after a pending time settled under the cursor:
+    ``shown`` when the complete time typed names another wall time than the one in
+    use (a time in the hour the clocks skip), else None (leave the text). Pure."""
+    if not re.fullmatch(r"\d{1,2}:\d{2}", typed.strip()):
+        return None  # still being typed
+    try:
+        typed_hm = schedule.parse_hhmm(typed)
+        shown_hm = schedule.parse_hhmm(shown)
+    except ValueError:
+        return None
+    return shown if typed_hm != shown_hm else None
 
 
 def settle_field(raw_reset, offset: int, clock, entered: int,
@@ -1376,7 +1407,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         _seed_offset = 0
     # "clock": an (hour, minute) typed while there was no estimate (reset_commit_state)
     override: dict[str, Any] = {"offset": _seed_offset, "bad": False, "clock": None,
-                                "entered": _seed_offset}
+                                "entered": _seed_offset, "clock_at": None}
     # "seen": largest content size the window has been fitted to, None until the first
     # fit; "capped": see capped_in; "told"/"warned": the watch error, and whether the current run of warnings,
     # was already taken care of (see tell_if_hidden)
@@ -1836,6 +1867,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # is skipped only while an invalid value is pending: the red error stays up
         # until the user fixes or clears it.
         watching = controller.is_watching() or controller.is_stopping()
+        if not watching and str(root.tk.call("focus")) != str(reset_entry):
+            expire_typed_time()
         if not watching:
             # An estimate has arrived for a time typed before it: measure it now.
             pending = override["clock"]
@@ -1844,6 +1877,16 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             if recheck_field(pending, override["clock"],
                              focused=str(root.tk.call("focus")) == str(reset_entry)):
                 commit_reset_time()  # repaints, or shows why the time can't be taken
+                if not override["bad"]:
+                    shown = fire_view(poll["reset_at"], override["offset"],
+                                      clock=override["clock"], source=poll["source"])[0]
+                    text = settled_field_text(reset_entry.get(), shown)
+                    if text is not None:
+                        # The time in use isn't the one typed (03:30 in the hour the
+                        # clocks skip runs at 04:30): say so where it was typed.
+                        reset_entry.delete(0, "end")
+                        reset_entry.insert(0, text)
+                        render_reset_field()
                 return
         entry_text, left, hint_text = fire_view(
             poll["reset_at"], watch_mode["offset"] if watching else override["offset"],
@@ -1881,6 +1924,14 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         render_action(watching, controller.is_stopping(),
                       entry_text if left and not override["bad"] else "")
 
+    def expire_typed_time():
+        # A time typed with no estimate whose moment has passed (a watch stopped
+        # before it, started again after): kept, the loop would read it as the same
+        # time tomorrow. Gone, as the loop drops it at its moment.
+        if typed_time_expired(override["clock"], override["clock_at"],
+                              datetime.now(timezone.utc)):
+            override["offset"], override["clock"], override["entered"] = 0, None, 0
+
     def commit_reset_time(*_):
         # Resolve the typed time via the pure reset_commit_state. Invalid input flags
         # "bad" (the red error survives the next refresh); a valid value OR an emptied
@@ -1891,6 +1942,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                                                   override["offset"], override["clock"],
                                                   now=datetime.now(timezone.utc),
                                                   in_force=override["entered"])
+        override["clock_at"] = typed_instant(clock, override["clock"], override["clock_at"],
+                                             datetime.now(timezone.utc))
         override["offset"], override["clock"] = offset, clock
         override["bad"] = error is not None
         if error is not None:
@@ -2035,6 +2088,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # time and clicks the button (without tabbing/Enter) would start on the OLD
         # value. Re-parsing here makes the latest typed time always take effect.
         commit_reset_time()
+        expire_typed_time()
         if override["bad"]:
             # Invalid time typed: don't start on a stale value, and say why.
             reset_entry.focus_set()  # back to the field that needs fixing

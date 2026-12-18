@@ -58,7 +58,12 @@ way; an empty label takes no space (`grid_remove`).
   against. A typed time settles, in the window and in the loop alike, by
   `schedule.settle_typed_time`: never onto a moment already past, and not more than
   five hours from the estimate (then the estimate stands). The loop reports what it
-  settled on, and the window keeps that.
+  settled on, and the window keeps that. A typed time that no window settles before
+  its moment is used up then (it was the floor for the sessions' own continue): the
+  loop reports a correction of 0, and the window, which keeps the instant the time
+  named when typed, drops it too, so later windows use the estimate and a restart
+  doesn't read it as the same time tomorrow. In the hour the clocks skip, a typed
+  time runs at the later reading (03:30 at 04:30), and the field says so.
   A newly typed time already past is refused ("That time has passed"); a
   correction already in force is not, as the shown time is re-committed at Start.
   "In force" is the correction last settled by Return, Start, "Use estimate" or a
@@ -110,7 +115,8 @@ stops and has to be started again.
 
 - **A typed time while usage can't be read.** The loop measures a typed time against
   a usage window, so with ccusage unavailable it waits and sends nothing; the window
-  shows the time without a countdown and says it can't read usage. The alternative is
+  shows the time without a countdown and says it can't read usage, and once the time
+  has passed it is dropped for the estimate (see above). The alternative is
   to fire at the typed time like `--at`, gated as usual. Not built: it changes when
   the tool sends.
 - **`at` / `every_hours` in the config.** The loop follows the fixed schedule and the

@@ -1029,9 +1029,9 @@ class TestATypedTimeWithSessionsParked(unittest.TestCase):
         self.assertEqual(settled, [0])
 
     def test_a_typed_time_is_used_once_reached_whatever_the_send_does(self):
-        # Failed (or gated, below): kept, the typed 08:00 was read as 08:00 tomorrow —
+        # Sent to nobody, or failed (or gated, below): kept, the typed 08:00 was read as 08:00 tomorrow —
         # a retry held a day, or the next morning's window corrected to it.
-        for kw in (dict(fail=True),):  # gated: the test after the next one
+        for kw in (dict(sends=()), dict(fail=True)):  # gated: a test below
             fired, settled = self._typed_then_window(stop_at=utc(2026, 6, 14, 8, 1), **kw)
             self.assertEqual((fired[:1], settled), ([utc(2026, 6, 14, 8)], [0]), kw)
 
@@ -1095,9 +1095,24 @@ class TestATypedTimeWithSessionsParked(unittest.TestCase):
         fired, settled = self._watch(get_block=lambda now: None, snapshot=snapshot,
                                      perform=perform, stop_at=utc(2026, 6, 14, 9))
         self.assertEqual(settled, [0])
-        self.assertEqual(fired[0], utc(2026, 6, 14, 8))
-        self.assertEqual(len(fired), 2)
-        self.assertLess(fired[1], utc(2026, 6, 14, 9))  # today, not tomorrow
+        self.assertEqual(fired, [utc(2026, 6, 14, 8), utc(2026, 6, 14, 8, 20)])  # as told
+
+    def test_a_poll_wait_past_the_typed_time_uses_it_on_the_way(self):
+        # Polling every 5 min from 07:59:30, stopped at 08:01: 08:00 has come, and the
+        # window must hear so (a restart would read it as 08:00 tomorrow).
+        fc = FakeClock(utc(2026, 6, 14, 7, 59, 30))
+        logger = mock.Mock()
+        at = utc(2026, 6, 14, 8).astimezone()
+        with mock.patch("claude_continue.osenv.detect", return_value="windows"):
+            watch.run(cfg(keystroke_all=True, require_limit=True, poll_interval=300),
+                      logger=logger, clock=fc.now, sleep=fc.sleep, get_block=lambda t: None,
+                      perform=lambda c, dry_run=False: ["s"],
+                      snapshot=lambda: action_mod.Snapshot(known=True),
+                      stop=lambda: fc.now() >= utc(2026, 6, 14, 8, 1), use_lock=False,
+                      fire_clock=(at.hour, at.minute))
+        settled = [c.kwargs["extra"]["cc_settled_offset"] for c in logger.info.call_args_list
+                   if "cc_settled_offset" in (c.kwargs.get("extra") or {})]
+        self.assertEqual(settled, [0])
 
     def test_a_stop_before_the_typed_time_keeps_it(self):
         # Stopped at 07:00: the typed 08:00 hasn't been used, so it isn't reported as

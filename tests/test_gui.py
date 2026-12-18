@@ -37,6 +37,9 @@ from claude_continue.gui import (
     fire_view,
     how_it_works,
     primary_label,
+    typed_instant,
+    typed_time_expired,
+    settled_field_text,
     recheck_field,
     settle_field,
     can_start_watch,
@@ -1671,6 +1674,25 @@ class TestResetCommitState(unittest.TestCase):
         self.assertFalse(recheck_field((23, 0), None, focused=False))  # repainted
         self.assertFalse(recheck_field(None, None, focused=True))
         self.assertFalse(recheck_field((23, 0), (23, 0), focused=True))  # still pending
+
+    def test_a_typed_time_keeps_the_instant_it_named(self):
+        # 08:00 typed at 06:00 names 08:00 today; Start re-reads the field at 08:10
+        # and must not move it to tomorrow, so it is seen to have passed.
+        now = datetime(2026, 6, 14, 6, tzinfo=timezone.utc)
+        at = typed_instant((8, 0), None, None, now)
+        self.assertEqual(typed_instant((8, 0), (8, 0), at, now + timedelta(hours=2, minutes=10)), at)
+        self.assertTrue(typed_time_expired((8, 0), at, at + timedelta(minutes=10)))
+        self.assertFalse(typed_time_expired((8, 0), at, at - timedelta(minutes=1)))
+        # another time typed names its own next instant; none pending, none
+        self.assertNotEqual(typed_instant((9, 0), (8, 0), at, now), at)
+        self.assertIsNone(typed_instant(None, (8, 0), at, now))
+
+    def test_a_settled_time_shows_the_wall_time_it_runs_at(self):
+        # 03:30 typed on the night the clocks skip 03:00-04:00 runs at 04:30: the
+        # field says so; the same time, or text that isn't a time, is left alone.
+        self.assertEqual(settled_field_text("03:30", "04:30"), "04:30")
+        self.assertEqual(settled_field_text("3:30", "03:30"), None)
+        self.assertEqual(settled_field_text("03:3", "04:30"), None)  # still typing
 
     def test_a_time_the_window_settles_becomes_the_one_in_force(self):
         # -4 h in force, 16:00 typed before usage was read; at 14:00 a 17:00 estimate

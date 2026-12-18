@@ -468,11 +468,30 @@ def run(
         # after it isn't put off to the same time tomorrow.
         typed_floor = (schedule.next_clock(clock(), fire_clock[0], fire_clock[1])
                        if fire_clock is not None else None)
-        while not stop():
+
+        def use_typed_time_if_come():
+            # Passed (polling, planning, waiting): left, it would be measured against
+            # tomorrow's first window as a correction of it, or a restart would read
+            # it as the same time tomorrow.
+            nonlocal fire_clock, cfg
             if fire_clock is not None and typed_floor is not None and clock() >= typed_floor:
-                # Passed while polling (no window, nothing parked): left, it would be
-                # measured against tomorrow's first window as a correction of it.
                 fire_clock, cfg = _use_typed_time(fire_clock, cfg, logger)
+
+        def wait_until(target):
+            # Every wait of the loop: one that runs past a pending typed time is split
+            # at it, so it is used up on time even if the watch stops before target.
+            use_typed_time_if_come()
+            if fire_clock is not None and typed_floor is not None \
+                    and clock() < typed_floor < target:
+                if _sleep_until(typed_floor, clock=clock, sleep=sleep, stop=stop) == "stopped":
+                    return "stopped"
+                use_typed_time_if_come()
+            result = _sleep_until(target, clock=clock, sleep=sleep, stop=stop)
+            use_typed_time_if_come()  # also when stopped: the window must hear of it
+            return result
+
+        while not stop():
+            use_typed_time_if_come()
             if pending is not None:
                 plan = _Plan("fire", target=pending, block=pending_block,
                              reason="the sessions' own stated reset")
@@ -518,7 +537,7 @@ def run(
 
             if plan.kind == "poll":
                 logger.info("%s; polling in %ds", plan.reason, cfg.poll_interval)
-                if _sleep_until(clock() + timedelta(seconds=cfg.poll_interval), clock=clock, sleep=sleep, stop=stop) == "stopped":
+                if wait_until(clock() + timedelta(seconds=cfg.poll_interval)) == "stopped":
                     break
                 continue
 
@@ -528,17 +547,8 @@ def run(
             # instead of re-deriving one from the estimate.
             logger.info("armed: fire at %s (%s)", _fmt(plan.target), plan.reason,
                         extra={"cc_fire_at": plan.target})
-            if fire_clock is not None and typed_floor is not None \
-                    and clock() < typed_floor < plan.target:
-                # A wait past the typed time is split at it, so it is used up on time
-                # even if the watch is stopped before this target.
-                if _sleep_until(typed_floor, clock=clock, sleep=sleep, stop=stop) == "stopped":
-                    break
-                fire_clock, cfg = _use_typed_time(fire_clock, cfg, logger)
-            if _sleep_until(plan.target, clock=clock, sleep=sleep, stop=stop) == "stopped":
+            if wait_until(plan.target) == "stopped":
                 break
-            if fire_clock is not None and typed_floor is not None and clock() >= typed_floor:
-                fire_clock, cfg = _use_typed_time(fire_clock, cfg, logger)
 
             result = _fire(cfg, perform, logger)
             attempts += 1
@@ -570,8 +580,8 @@ def run(
                     # quota opened from idle but no window registered: back off at
                     # poll cadence instead of re-opening back-to-back forever.
                     if plan.block is None and not verdict.confirmed:
-                        if _sleep_until(clock() + timedelta(seconds=cfg.poll_interval),
-                                        clock=clock, sleep=sleep, stop=stop) == "stopped":
+                        if wait_until(clock() + timedelta(seconds=cfg.poll_interval)) \
+                                == "stopped":
                             break
             elif result.gated:
                 # Nothing was waiting on a spent limit. Come back when the sessions
@@ -580,8 +590,7 @@ def run(
                 pending, pending_block = _rearm(result.retry_at, plan.block, clock())
                 if pending is None:
                     logger.info("nothing fired; polling in %ds", cfg.poll_interval)
-                    if _sleep_until(clock() + timedelta(seconds=cfg.poll_interval),
-                                    clock=clock, sleep=sleep, stop=stop) == "stopped":
+                    if wait_until(clock() + timedelta(seconds=cfg.poll_interval)) == "stopped":
                         break
                 else:
                     logger.info("nothing fired; next attempt %s", _fmt(pending))
@@ -600,14 +609,13 @@ def run(
                     and not (cfg.at or cfg.every_hours):
                 # fired on the sessions' word: give the continue time to land before
                 # the transcripts are asked again
-                if _sleep_until(clock() + timedelta(seconds=cfg.retry_interval),
-                                clock=clock, sleep=sleep, stop=stop) == "stopped":
+                if wait_until(clock() + timedelta(seconds=cfg.retry_interval)) == "stopped":
                     break
 
             if not result.acted and not result.gated:
                 # Back off before re-arming, otherwise the (now past) target would
                 # re-fire in a tight loop.
-                if _sleep_until(clock() + timedelta(seconds=cfg.retry_interval), clock=clock, sleep=sleep, stop=stop) == "stopped":
+                if wait_until(clock() + timedelta(seconds=cfg.retry_interval)) == "stopped":
                     break
     finally:
         if lock is not None:
