@@ -1617,11 +1617,44 @@ class TestResetControlsState(unittest.TestCase):
 
     def test_watching_locks_everything(self):
         # settings apply at start, so the field + button are dead while watching
-        # an entry with an error: "Use estimate" is the way back (the estimate's own
-        # time, typed and passed, is refused, and offset 0 hid the button)
-        self.assertEqual(reset_controls_state(watching=False, offset=0, bad=True), (True, True))
         self.assertEqual(reset_controls_state(watching=True, offset=42 * 60, pending=True),
                          (False, False))
+        self.assertEqual(reset_controls_state(watching=True, offset=0, bad=True), (False, False))
+
+    def test_an_entry_with_an_error_offers_the_way_back_to_the_estimate(self):
+        # The estimate's own time, typed and passed, is refused, and offset 0 hid
+        # "Use estimate"; it shows with the error, when there is an estimate.
+        self.assertEqual(reset_controls_state(watching=False, offset=0, bad=True), (True, True))
+        # with no estimate, there is nothing to go back to
+        self.assertEqual(reset_controls_state(watching=False, offset=0, bad=True,
+                                              estimate=False), (True, False))
+        self.assertEqual(reset_controls_state(watching=False, offset=0), (True, False))
+
+
+class TestTheTickOnTheNightTheClocksGoBack(unittest.TestCase):
+    @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset to pin the timezone")
+    def test_a_passed_time_moves_to_its_second_reading(self):
+        # New York, 2026-11-01: 01:30 comes twice (EDT, then EST). Estimate 01:40
+        # EST; 01:30 typed (not in force) is shown at the first 01:30 EDT, which has
+        # just passed: the tick moves it to the second 01:30, as Start would.
+        old_tz = os.environ.get("TZ")
+        os.environ["TZ"] = "America/New_York"
+        time.tzset()
+        try:
+            raw = datetime(2026, 11, 1, 6, 40, tzinfo=timezone.utc)      # 01:40 EST
+            first = datetime(2026, 11, 1, 5, 30, tzinfo=timezone.utc)    # 01:30 EDT
+            second = datetime(2026, 11, 1, 6, 30, tzinfo=timezone.utc)   # 01:30 EST
+            offset = int((first - raw).total_seconds())
+            moved, error = refusal_on_tick(raw, "01:30", DUE_NOW, offset, 0,
+                                           first + timedelta(seconds=5))
+            self.assertIsNone(error)
+            self.assertEqual(moved, int((second - raw).total_seconds()))
+        finally:
+            if old_tz is None:
+                os.environ.pop("TZ", None)
+            else:
+                os.environ["TZ"] = old_tz
+            time.tzset()
 
 
 class TestSettleClock(unittest.TestCase):

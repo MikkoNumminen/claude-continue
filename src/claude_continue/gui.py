@@ -1181,18 +1181,18 @@ def settle_clock(raw_reset, offset: int, clock, now: datetime | None = None,
 
 
 def reset_controls_state(*, watching: bool, offset: int, pending: bool = False,
-                         bad: bool = False):
+                         bad: bool = False, estimate: bool = True):
     """``(entry_enabled, estimate_btn_enabled)`` for the "Fire at" controls. The field
     takes a time whenever no watch runs — with or without an estimate (it used to
     open only once ccusage had answered, so at every start it was locked for as long
     as that took, and for good when there was no window or no ccusage). It locks
     while a watch runs, because settings apply at start. "Use estimate" is live when
     there is something to go back from: a correction, a typed time still waiting
-    for an estimate, or an entry with an error (the estimate's own time typed and
-    passed is refused, and "Use estimate" is then the way back). Pure, so the lock
-    logic is unit-tested apart from Tk."""
+    for an estimate, or, when there is an estimate to go back to, an entry with an
+    error (the estimate's own time typed and passed is refused, and "Use estimate"
+    is then the way back). Pure, so the lock logic is unit-tested apart from Tk."""
     entry_enabled = not watching
-    btn_enabled = not watching and (offset != 0 or pending or bad)
+    btn_enabled = not watching and (offset != 0 or pending or (bad and estimate))
     return (entry_enabled, btn_enabled)
 
 
@@ -2067,19 +2067,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # Locked only while a watch runs (settings apply at start) — see
         # reset_controls_state. The lock applies with the cursor in the field too,
         # because clicking a button doesn't reliably move focus off a ttk.Entry.
-        entry_enabled, btn_enabled = reset_controls_state(
-            watching=watching, offset=override["offset"], pending=override["clock"] is not None,
-            bad=override["bad"])
-        if watching or not focused:
-            reset_entry.config(state="normal" if entry_enabled else "disabled")
-        reset_estimate_btn.config(state="normal" if btn_enabled else "disabled")
-        # Shown only when there is something to go back from.
-        if btn_enabled and not reset_estimate_btn.winfo_manager():
-            reset_estimate_btn.pack(side="right", before=time_left)
-        elif not btn_enabled and reset_estimate_btn.winfo_manager():
-            if str(root.tk.call("focus")) == str(reset_estimate_btn):
-                reset_entry.focus_set()  # don't strand the keyboard on a hidden control
-            reset_estimate_btn.pack_forget()
+        paint_field_controls(watching, focused)
         if not watching and not override["bad"]:
             # A time typed against the estimate, not yet in force, has come: Start
             # would refuse it ("That time has passed"), so say so now, not on the
@@ -2116,8 +2104,26 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             override["bad"] = True
             show_field_error(HINT_PAST_TIME)
 
+    def paint_field_controls(watching, focused):
+        entry_enabled, btn_enabled = reset_controls_state(
+            watching=watching, offset=override["offset"], pending=override["clock"] is not None,
+            bad=override["bad"], estimate=poll["reset_at"] is not None)
+        if watching or not focused:
+            reset_entry.config(state="normal" if entry_enabled else "disabled")
+        reset_estimate_btn.config(state="normal" if btn_enabled else "disabled")
+        # Shown only when there is something to go back from.
+        if btn_enabled and not reset_estimate_btn.winfo_manager():
+            reset_estimate_btn.pack(side="right", before=time_left)
+        elif not btn_enabled and reset_estimate_btn.winfo_manager():
+            if str(root.tk.call("focus")) == str(reset_estimate_btn):
+                reset_entry.focus_set()  # don't strand the keyboard on a hidden control
+            reset_estimate_btn.pack_forget()
+
     def show_field_error(error):
         hide_tip()  # it sits where the error goes
+        # The way back appears with the error, not a tick later.
+        paint_field_controls(controller.is_watching() or controller.is_stopping(),
+                             str(root.tk.call("focus")) == str(reset_entry))
         reset_hint.configure(text=error, foreground=_NOTE_WARN)
         time_left.configure(text="")
         render_action(False, False, "")

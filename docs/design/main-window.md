@@ -22,7 +22,7 @@ Top to bottom, left-aligned, one column:
 | --- | --- | --- |
 | header | status dot + status | yes (last) |
 | caption | "CONTINUE AT" | yes |
-| time row | entry · time left · "Use estimate" (while not watching, when there is something to go back from: a correction, a typed time waiting for an estimate, or an entry with an error) | no |
+| time row | entry · time left · "Use estimate" (while not watching, when there is something to go back from: a correction, a typed time waiting for an estimate, or an entry with an error while there is an estimate) | no |
 | hint | where the time comes from, or the input error | yes (last when it is an error) |
 | limit | "Only continue sessions that hit the limit" checkbox | no |
 | limit hint | only when the setting couldn't be saved | yes |
