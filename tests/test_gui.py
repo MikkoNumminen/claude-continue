@@ -37,9 +37,9 @@ from claude_continue.gui import (
     fire_view,
     how_it_works,
     primary_label,
-    key_edited,
     field_shows_clock,
     typed_instant,
+    typed_time_fate,
     typed_time_expired,
     settled_field_text,
     recheck_field,
@@ -1693,21 +1693,42 @@ class TestResetCommitState(unittest.TestCase):
         self.assertFalse(recheck_field(None, None, focused=True))
         self.assertFalse(recheck_field((23, 0), (23, 0), focused=True))  # still pending
 
-    def test_only_a_key_that_changes_the_text_is_an_edit(self):
-        # Shift or an arrow on a passed 08:00 mustn't move it to tomorrow.
-        self.assertFalse(key_edited("08:00", "08:00"))
-        self.assertTrue(key_edited("08:00", "08:0"))
-        self.assertFalse(key_edited("08:00", None))  # the key-down wasn't seen
-
-    def test_an_unedited_time_under_the_cursor_can_expire(self):
-        # Typed 08:00, cursor left in the field: at 08:10 it is dropped for the
-        # estimate, not re-read as "That time has passed" with Start disabled. An
-        # edit in progress is left alone.
+    def test_the_field_shows_the_time_the_parser_reads(self):
         self.assertTrue(field_shows_clock("08:00", (8, 0)))
         self.assertTrue(field_shows_clock("8:00", (8, 0)))
-        self.assertFalse(field_shows_clock("08:0", (8, 0)))
+        self.assertTrue(field_shows_clock("08:0", (8, 0)))  # taken in as 08:00
+        self.assertFalse(field_shows_clock("08:", (8, 0)))
         self.assertFalse(field_shows_clock("09:00", (8, 0)))
+        self.assertFalse(field_shows_clock("", (8, 0)))
         self.assertFalse(field_shows_clock("08:00", None))
+
+    def test_what_happens_to_a_typed_time_once_it_has_passed(self):
+        at = datetime(2026, 6, 14, 8, tzinfo=timezone.utc)
+        before, after = at - timedelta(minutes=1), at + timedelta(minutes=2)
+
+        def fate(now, *, bad=False, focused=False, shows=True):
+            return typed_time_fate(bad, (8, 0), at, now, focused=focused, shows_clock=shows)
+
+        self.assertEqual(fate(before), "keep")
+        self.assertEqual(fate(after), "drop")
+        # the cursor in the field showing it: gone, the field shows the estimate
+        self.assertEqual(fate(after, focused=True), "clear")
+        # the cursor in an emptied field: gone, the text left alone
+        self.assertEqual(fate(after, focused=True, shows=False), "drop")
+        # a typo in the field: its error and the disabled Start stay
+        self.assertEqual(fate(after, bad=True, focused=True, shows=False), "keep")
+        self.assertEqual(typed_time_fate(False, None, None, after, focused=False,
+                                         shows_clock=False), "keep")
+
+    def test_a_typo_fixed_after_the_time_passed_does_not_move_it_to_tomorrow(self):
+        # 08:00 typed at 07:50; "08:00x" at 07:55 (kept, error); Backspace at 08:02
+        # gives 08:00 again: the same time, so the same instant, now passed. Renewing
+        # it on that key made parked sessions wait a day.
+        at = typed_instant((8, 0), None, None, datetime(2026, 6, 14, tzinfo=timezone.utc))
+        fixed = at + timedelta(minutes=2)
+        self.assertEqual(typed_instant((8, 0), (8, 0), at, fixed), at)
+        self.assertEqual(typed_time_fate(False, (8, 0), at, fixed, focused=True,
+                                         shows_clock=True), "clear")
 
     def test_a_typed_time_keeps_the_instant_it_named(self):
         # 08:00 typed at 06:00 names 08:00 today; Start re-reads the field at 08:10
@@ -1717,13 +1738,12 @@ class TestResetCommitState(unittest.TestCase):
         self.assertEqual(typed_instant((8, 0), (8, 0), at, now + timedelta(hours=2, minutes=10)), at)
         self.assertTrue(typed_time_expired((8, 0), at, at + timedelta(minutes=10)))
         self.assertFalse(typed_time_expired((8, 0), at, at - timedelta(minutes=1)))
-        # typed again after it passed (meaning tomorrow): the next one, not the old
-        later = at + timedelta(minutes=5)
-        self.assertEqual(typed_instant((8, 0), (8, 0), at, later, edited=True),
+        # typed again, before it or after it: still today's, never moved a day on
+        for when in (at - timedelta(minutes=5), at + timedelta(minutes=5)):
+            self.assertEqual(typed_instant((8, 0), (8, 0), at, when), at)
+        # once dropped (none pending), the same time typed afresh names the next one
+        self.assertEqual(typed_instant((8, 0), None, None, at + timedelta(minutes=5)),
                          at + timedelta(days=1))
-        # typed again before it: still today's
-        self.assertEqual(typed_instant((8, 0), (8, 0), at, at - timedelta(minutes=5),
-                                       edited=True), at)
         # another time typed names its own next instant; none pending, none
         self.assertNotEqual(typed_instant((9, 0), (8, 0), at, now), at)
         self.assertIsNone(typed_instant(None, (8, 0), at, now))

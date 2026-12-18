@@ -64,15 +64,16 @@ way; an empty label takes no space (`grid_remove`).
   named when typed, drops it too, so later windows use the estimate and a restart
   doesn't read it as the same time tomorrow. In the hour the clocks skip, a typed
   time runs at the later reading (03:30 at 04:30), and the field says so.
-  The window keeps the instant a typed time named when typed and hands it to the
-  loop. Typed again after that instant (a key that changes the text to that time),
-  it names the next day's; an emptied field, a typo or a key that changes nothing
-  keeps the old one. With the cursor in the field, an edit in progress isn't
-  dropped when its time passes, but Start takes the field as it is and drops a
-  passed time; an invalid entry is never dropped, so its error and the disabled
-  Start stay.
-  A newly typed time already past is refused ("That time has passed"); a
-  correction already in force is not, as the shown time is re-committed at Start.
+  The window keeps the instant a typed time named when typed (the next time the
+  clock shows it) and hands it to the loop. While the same time stays pending it
+  keeps that instant, whatever is typed meanwhile: it never moves to tomorrow on a
+  key. Once the instant passes the time is used up (`typed_time_fate`): dropped,
+  and the field shows the estimate unless the cursor is in it on other text. A
+  field holding an invalid entry keeps it, with its error and the disabled Start.
+  Only a time typed afresh, after the old one was dropped, names a later day.
+  With an estimate, a newly typed time already past is refused ("That time has
+  passed"); a correction already in force is not, as the shown time is
+  re-committed at Start. Without one, a typed time names its next occurrence.
   "In force" is the correction last settled by Return, Start, "Use estimate" or a
   typed time settling (`field_anchor`); a key or the focus moving doesn't change it.
   *(Decision T12:)* a newly typed time more than five hours from the estimate is
