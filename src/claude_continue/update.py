@@ -800,18 +800,18 @@ def reclaim_stale_swap_lock(install: str) -> bool:
             return False
         # Empty: a helper killed between taking the lock and writing its note, or
         # between deleting the note and the lock. rmdir of an empty folder loses nothing.
-        if os.listdir(lock) not in ([], ["owner"]) or (os.path.lexists(owner)
-                                                         and _is_link(owner)):
+        held = os.listdir(lock)
+        if held not in ([], ["owner"]) or (held and _is_link(owner)):
             return False
-        if os.path.exists(owner):
+        if held:
             with open(owner, encoding="utf-8", errors="replace") as f:
                 if f.read().strip() != _SWAP_LOCK_OWNER:
                     return False
     except OSError:
         return False  # can't tell whose it is: leave it
-    if os.path.exists(owner):
-        os.remove(owner)
-    os.rmdir(lock)
+    if held:
+        os.remove(owner)  # the note read above, and only that
+    os.rmdir(lock)  # refuses, and keeps it, if anything appeared in it since
     return True
 
 

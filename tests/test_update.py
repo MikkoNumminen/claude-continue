@@ -888,6 +888,27 @@ class TestUpdateMovesOnlyTheAppsOwnFolder(unittest.TestCase):
                 update.assert_no_unresolved_backup(install)
         self.assertIn("couldn't remove the lock a stopped update left", str(caught.exception))
 
+    def test_a_note_that_appears_after_the_check_is_not_deleted(self):
+        # Empty when looked at; someone's "owner" file appears before the removal.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "app")
+        lock = self._lock_with(install, None, 7200)
+        real_listdir = os.listdir
+
+        def listdir_then_write(path):
+            out = real_listdir(path)
+            if path == lock:
+                with open(os.path.join(lock, "owner"), "w") as f:
+                    f.write("theirs\n")
+            return out
+
+        with mock.patch("claude_continue.update.os.listdir", listdir_then_write):
+            with self.assertRaises(OSError):
+                update.reclaim_stale_swap_lock(install)
+        with open(os.path.join(lock, "owner")) as f:
+            self.assertEqual(f.read(), "theirs\n")
+
     def test_an_empty_stale_lock_is_reclaimed(self):
         # a helper killed between mkdir and writing its note: rmdir loses nothing
         d = tempfile.mkdtemp()
