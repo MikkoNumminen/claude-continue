@@ -71,6 +71,7 @@ class WatchController:
         self._fires = 0
         self._last_fired = None
         self._last_warning = None  # (datetime, message) of the latest watch warning
+        self._next_fire = None  # tz-aware UTC instant the loop is armed for, or None
         # A per-instance Logger (not via getLogger) so multiple controllers don't
         # share handlers. propagate=False keeps watch logs out of the root logger.
         self._logger = logging.Logger("claude_continue.gui")
@@ -127,6 +128,15 @@ class WatchController:
         keystroke can't find its target window) doesn't just sit on 'WATCHING'."""
         return self._last_warning
 
+    @property
+    def next_fire(self):
+        """The instant the running loop is armed to fire at (tz-aware UTC), or None
+        while it is polling, between plans, or not running. Read from the loop's
+        own "armed" record, so it includes the buffer, a retry at the uncorrected
+        reset and a re-arm on the sessions' stated reset — none of which the
+        estimate-plus-offset arithmetic the window used to do could know."""
+        return self._next_fire if self.is_watching() else None
+
     # --- control ---
     def start(self, cfg) -> None:
         with self._lock:
@@ -136,6 +146,7 @@ class WatchController:
             self._stop_requested = False
             self._error = None
             self._last_warning = None  # a previous run's; this one has none yet
+            self._next_fire = None
             thread = threading.Thread(target=self._run, args=(cfg,), daemon=True)
             self._thread = thread
             thread.start()
@@ -181,6 +192,11 @@ class WatchController:
 
     def _on_log(self, record) -> None:
         message = record.getMessage()
+        armed = getattr(record, "cc_fire_at", None)
+        if armed is not None:
+            self._next_fire = armed
+        elif message.startswith(("fired ->", "re-fired ->")) or "polling in" in message:
+            self._next_fire = None  # that target is spent, or there is none right now
         if message.startswith("fired ->"):
             with self._lock:
                 self._fires += 1
@@ -1404,15 +1420,12 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     def countdown_text():
         if not controller.is_watching():
             return "stopped"
-        if poll["note"]:
-            return "watching · " + poll["note"]
-        reset_at = poll["reset_at"]
-        if reset_at is None:
-            return "watching…"
-        # show the CORRECTED reset (estimate + the offset this watch was STARTED with —
-        # watch_mode["offset"], a snapshot, not the live field), so the countdown always
-        # matches when the worker will actually fire even if the field is edited.
-        corrected = reset_at + timedelta(seconds=watch_mode["offset"])
+        # The time the loop itself is armed for (see WatchController.next_fire), not
+        # the estimate plus the offset: that missed the buffer, a retry at the
+        # uncorrected reset, a re-arm on the sessions' own reset, and a fixed --at.
+        corrected = controller.next_fire
+        if corrected is None:
+            return "watching · " + poll["note"] if poll["note"] else "watching…"
         secs = int((corrected - datetime.now(timezone.utc)).total_seconds())
         # Lead with the locked-in fire time — no "(corrected)" tag implying a hidden,
         # different (and likely wrong) estimate; this IS when it fires. The countdown

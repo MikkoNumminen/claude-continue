@@ -408,7 +408,11 @@ def run(
                 continue
 
             assert plan.target is not None  # a "fire" plan always carries a target
-            logger.info("armed: fire at %s (%s)", _fmt(plan.target), plan.reason)
+            # The instant rides along on the record, so a GUI can show the time the
+            # loop is really waiting for (buffer, retries and re-arms included)
+            # instead of re-deriving one from the estimate.
+            logger.info("armed: fire at %s (%s)", _fmt(plan.target), plan.reason,
+                        extra={"cc_fire_at": plan.target})
             if _sleep_until(plan.target, clock=clock, sleep=sleep, stop=stop) == "stopped":
                 break
 

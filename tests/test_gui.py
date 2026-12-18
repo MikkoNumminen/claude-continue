@@ -168,6 +168,46 @@ class TestWatchController(unittest.TestCase):
         self.assertIsNotNone(c.last_fired)
         c.stop(timeout=2)
 
+    def test_next_fire_is_the_time_the_loop_armed_not_the_estimate(self):
+        # The window's countdown used to add the GUI offset to the ccusage estimate,
+        # missing the buffer (and every retry/re-arm). It now reads the loop's own
+        # "armed" record. Real watch.run, fake world.
+        from claude_continue import watch as watch_mod
+        from claude_continue.config import Config
+        from claude_continue.model import Block
+        reset = utc(2026, 1, 2, 15)
+        block = Block(id="b", start=reset - timedelta(hours=5), end=reset,
+                      actual_end=None, is_active=True, is_gap=False)
+        cfg = Config(buffer=90, reset_offset=600)
+
+        def runner(cfg, *, logger, stop, sleep, use_lock, **kw):
+            watch_mod.run(cfg, logger=logger, stop=stop, sleep=sleep, use_lock=False,
+                          clock=lambda: utc(2026, 1, 2, 12), get_block=lambda t: block,
+                          perform=lambda c, dry_run=False: [], snapshot=lambda: None)
+
+        c = WatchController(runner=runner)
+        c.start(cfg)
+        self.assertTrue(_wait(lambda: c.next_fire is not None))
+        self.assertEqual(c.next_fire, reset + timedelta(seconds=600 + 90))
+        c.stop(timeout=2)
+        self.assertIsNone(c.next_fire)  # nothing is armed once it has stopped
+
+    def test_a_poll_clears_the_armed_time(self):
+        logged = threading.Event()
+
+        def runner(cfg, *, logger, stop, sleep, use_lock, **kw):
+            logger.info("armed: fire at x", extra={"cc_fire_at": utc(2026, 1, 2, 15)})
+            logger.info("idle (no active window); polling in 60s")
+            logged.set()
+            while not stop():
+                sleep(0.05)
+
+        c = WatchController(runner=runner)
+        c.start(object())
+        self.assertTrue(logged.wait(3))
+        self.assertIsNone(c.next_fire)
+        c.stop(timeout=2)
+
     def test_warning_is_surfaced(self):
         # a failed fire logs at WARNING; the controller must capture it so the UI
         # can show it (previously these went nowhere and the failure was silent).
