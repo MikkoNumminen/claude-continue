@@ -141,7 +141,7 @@ def process_start_time(pid: int):
             import ctypes
             from ctypes import wintypes
 
-            kernel32 = ctypes.WinDLL("kernel32")
+            kernel32 = ctypes.WinDLL("kernel32")  # type: ignore[attr-defined]  # Windows-only
             kernel32.OpenProcess.restype = wintypes.HANDLE
             kernel32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
             kernel32.GetProcessTimes.argtypes = [wintypes.HANDLE] + [ctypes.POINTER(wintypes.FILETIME)] * 4
