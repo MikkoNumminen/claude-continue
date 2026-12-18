@@ -80,6 +80,10 @@ class Snapshot:
     unknown: int = 0  # of those, how many transcripts could not be read
     soonest: Optional[datetime] = None  # earliest future reset among `waiting`
     detail: str = ""
+    # Which sessions are `ready` and which `unknown`, by label (working directory, or
+    # pid): lets the loop tell a parked session that went unreadable from another.
+    ready_labels: frozenset = frozenset()
+    unknown_labels: frozenset = frozenset()
 
     @property
     def blocked(self) -> int:
@@ -124,6 +128,7 @@ def snapshot(cfg: Config, now: Optional[datetime] = None) -> Snapshot:
     now = now or _utc_now()
     states = session_states(cfg, now)
     ready = [s for _l, s in states if s.resumable(now)]
+    ready_labels = frozenset(label for label, s in states if s.resumable(now))
     # `capped` first: a model cap is limited with a reset ahead, so the kind-blind
     # waiting() claims it, and the loop would then schedule around a reset it has no
     # business acting on.
@@ -147,6 +152,8 @@ def snapshot(cfg: Config, now: Optional[datetime] = None) -> Snapshot:
         unknown=sum(1 for _l, s in states if not s.known),
         soonest=min(resets) if resets else None,
         detail=limits.summarise(states, now),
+        ready_labels=ready_labels,
+        unknown_labels=frozenset(label for label, s in states if not s.known),
     )
 
 

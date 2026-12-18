@@ -321,7 +321,8 @@ class TestLimitGate(unittest.TestCase):
                                   reset_at=self.NOW - timedelta(minutes=1))
         waiting = limits.LimitState(known=True, limited=True, kind="session",
                                     reset_at=self.NOW + timedelta(hours=2))
-        states = {"D:\\a": ready, "D:\\b": waiting, "D:\\c": limits.NOT_LIMITED}
+        states = {"D:\\a": ready, "D:\\b": waiting, "D:\\c": limits.NOT_LIMITED,
+                  "D:\\d": limits.UNKNOWN}
         with _ForcePlatform("windows"), \
              mock.patch("claude_continue.action.winterm.list_claude_instances",
                         return_value=[self._inst("claude", str(n), cwd)
@@ -329,9 +330,12 @@ class TestLimitGate(unittest.TestCase):
              mock.patch("claude_continue.action.limits.state_for_cwd",
                         side_effect=self._states(states)):
             snap = action.snapshot(Config(keystroke_all=True), self.NOW)
-        self.assertEqual((snap.ready, snap.waiting, snap.idle), (1, 1, 1))
+        self.assertEqual((snap.ready, snap.waiting, snap.idle, snap.unknown), (1, 1, 2, 1))
         self.assertEqual(snap.soonest, self.NOW + timedelta(hours=2))
         self.assertTrue(snap.known)
+        # which ones, so the loop can tell a parked session gone unreadable
+        self.assertEqual((snap.ready_labels, snap.unknown_labels),
+                         (frozenset({"a"}), frozenset({"d"})))
 
     def test_a_model_cap_is_not_counted_as_a_session_we_are_waiting_on(self):
         # The bug this fixes: with an Opus cap in the list, `blocked` never reached 0,
