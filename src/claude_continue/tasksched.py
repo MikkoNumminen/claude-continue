@@ -166,18 +166,18 @@ def install(launch_argv, watch_flags, cfg) -> str:
     wrapper = str(path)
     tr = tr_value(wrapper, wsl=osenv.is_wsl(), distro=os.environ.get("WSL_DISTRO_NAME", ""))
     aside = None    # the name the old wrapper is moved to, once reserved
-    moved = False   # the old wrapper is there
-    placed = False  # the new one is in place
+    moving = False  # the old wrapper's move was begun
+    placing = False  # the new one's was begun
     asked = False   # /create ran (it may have made a task, even when it failed)
     try:
         if os.path.lexists(wrapper):
             fd, aside = tempfile.mkstemp(prefix=path.stem + "-", suffix=".old",
                                          dir=str(path.parent))
             os.close(fd)
+            moving = True  # set before: an interrupt as the move returns is seen
             os.replace(wrapper, aside)
-            moved = True
+        placing = True
         os.replace(staged, wrapper)
-        placed = True
         asked = True
         proc = _run([
             _schtasks(), "/create", "/tn", TASK_NAME, "/tr", tr,
@@ -188,6 +188,12 @@ def install(launch_argv, watch_flags, cfg) -> str:
                 "schtasks /create failed (%d): %s"
                 % (proc.returncode, (proc.stderr or proc.stdout or "").strip()))
     except BaseException as e:
+        # What happened is read from the files, not from flags set after each step
+        # (an interrupt can land between a move and its flag): the new wrapper is in
+        # place once its staged file is gone, and the old one was moved once the
+        # wrapper is gone or the new one is in its place.
+        placed = placing and not os.path.lexists(staged)
+        moved = moving and (placed or not os.path.lexists(wrapper))
         first = placed and not moved  # no wrapper was there before this install
         left = _put_back(wrapper, aside, moved, drop_new=first and not asked)
         if left and moved:

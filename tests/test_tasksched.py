@@ -278,6 +278,42 @@ class TestInstall(unittest.TestCase):
         with open(os.path.join(os.path.dirname(self.path), kept[0])) as f:
             self.assertEqual(f.read(), "old wrapper")
 
+    def test_an_interrupt_as_the_old_wrapper_is_moved_aside_loses_nothing(self):
+        # the move returned, then ^C before its flag was set: the copy aside was
+        # deleted as an empty reserved name
+        self._old_wrapper()
+        real = os.replace
+
+        def replace(src, dst):
+            real(src, dst)
+            if str(dst).endswith(".old"):
+                raise KeyboardInterrupt
+
+        with mock.patch("claude_continue.tasksched.os.replace", side_effect=replace), \
+             mock.patch("claude_continue.tasksched._run") as run:
+            with self.assertRaises(KeyboardInterrupt):
+                tasksched.install(["cc"], [], None)
+        run.assert_not_called()
+        self.assertEqual(self._read(), "old wrapper")
+        self.assertEqual(self._files(), ["run.cmd"])
+
+    def test_an_interrupt_as_the_new_wrapper_is_put_in_place_puts_back_the_old(self):
+        self._old_wrapper()
+        real = os.replace
+
+        def replace(src, dst):
+            real(src, dst)
+            if str(dst) == self.path and str(src).endswith(".tmp"):
+                raise KeyboardInterrupt
+
+        with mock.patch("claude_continue.tasksched.os.replace", side_effect=replace), \
+             mock.patch("claude_continue.tasksched._run") as run:
+            with self.assertRaises(KeyboardInterrupt):
+                tasksched.install(["cc"], [], None)
+        run.assert_not_called()  # no task asked for on a wrapper not in place
+        self.assertEqual(self._read(), "old wrapper")
+        self.assertEqual(self._files(), ["run.cmd"])
+
     def test_an_interrupt_puts_back_the_previous_wrapper(self):
         self._old_wrapper()
         with mock.patch("claude_continue.tasksched._run", side_effect=KeyboardInterrupt):
