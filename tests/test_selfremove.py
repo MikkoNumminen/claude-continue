@@ -6,7 +6,7 @@ from unittest import mock
 
 import _support  # noqa: F401
 
-from claude_continue import selfremove
+from claude_continue import selfremove, update
 
 
 class TestSelfDeleteScripts(unittest.TestCase):
@@ -121,6 +121,30 @@ class TestRemovalTarget(unittest.TestCase):
              mock.patch.object(selfremove.osenv, "is_macos", return_value=False), \
              mock.patch.object(selfremove.update, "_install_dir", return_value=r"C:\app"):
             self.assertEqual(selfremove.removal_target(), r"C:\app")
+
+
+class TestLeftoverPaths(unittest.TestCase):
+    def test_the_lock_guard_is_removed_with_the_rest(self):
+        from claude_continue.lock import DEFAULT_PIDFILE
+        self.assertIn(str(DEFAULT_PIDFILE) + ".lock", selfremove.leftover_paths())
+
+    def test_backup_notes_go_once_the_backup_is_gone_but_a_kept_backup_stays(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        exe = os.path.join(d, "app", "claude-continue.exe")
+        os.makedirs(os.path.dirname(exe))
+        old = os.path.join(d, "app.old")
+        with mock.patch.object(selfremove.update, "is_frozen", return_value=True), \
+             mock.patch.object(selfremove.osenv, "is_windows", return_value=True), \
+             mock.patch.object(selfremove.sys, "executable", exe):
+            gone = selfremove.leftover_paths()
+            os.makedirs(old)
+            kept = selfremove.leftover_paths()
+        notes = {os.path.realpath(old) + update._OLD_DONE_SUFFIX,
+                 os.path.realpath(old) + update._OLD_TOLD_SUFFIX}
+        self.assertTrue(notes <= set(gone))
+        self.assertFalse(notes & set(kept))
+        self.assertNotIn(os.path.realpath(old), kept)
 
 
 class TestRemove(unittest.TestCase):

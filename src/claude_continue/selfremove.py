@@ -13,6 +13,7 @@ import os
 import shlex
 import shutil
 import subprocess
+import sys
 import tempfile
 
 from . import osenv, scheduler, update
@@ -21,8 +22,18 @@ from .launchd import ERR_LOG_PATH, LOG_PATH
 
 
 def leftover_paths() -> list:
-    """User-data paths a complete removal deletes (besides the agent + bundle)."""
-    return [str(CONFIG_PATH.parent), str(LOG_PATH), str(ERR_LOG_PATH)]
+    """User-data paths a complete removal deletes (besides the agent + bundle):
+    config and logs, the watch lock's guard file (kept between runs by design),
+    and, beside a Windows install, the notes an update leaves about its backup once
+    that backup is gone. A kept backup itself is the user's to delete or restore."""
+    from .lock import DEFAULT_PIDFILE
+    paths = [str(CONFIG_PATH.parent), str(LOG_PATH), str(ERR_LOG_PATH),
+             str(DEFAULT_PIDFILE) + ".lock"]
+    if update.is_frozen() and osenv.is_windows():
+        old = os.path.dirname(os.path.realpath(sys.executable)) + ".old"
+        if not os.path.isdir(old):
+            paths += [old + update._OLD_DONE_SUFFIX, old + update._OLD_TOLD_SUFFIX]
+    return paths
 
 
 def removal_target() -> str | None:

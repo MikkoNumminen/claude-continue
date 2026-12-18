@@ -141,8 +141,8 @@ def _next_plan(cfg: Config, now: datetime, get_block: BlockGetter, logger,
 
 def _sessions_can_drive(cfg: Config) -> bool:
     """Whether the transcripts may start a fire when ccusage sees no window: only on
-    the path that checks every target against its OWN transcript (Windows
-    continue-all with the limit gate on). The other paths gate on "any recent
+    the path that checks every target against its own working directory's newest
+    transcript (Windows continue-all with the limit gate on). The other paths gate on "any recent
     transcript is resumable" — one the user has closed counts for 12 hours — and
     then type into every matching idle session, so there the transcripts would
     choose to send into sessions they say nothing about."""
