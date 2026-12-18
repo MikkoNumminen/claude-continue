@@ -181,12 +181,12 @@ def install(launch_argv, watch_flags, cfg) -> str:
                                          dir=str(path.parent))
             try:
                 reserved = os.fstat(fd)
-            except OSError:
-                os.close(fd)
+            except BaseException:
                 _unlink_quietly(aside)  # just made, empty: nothing was changed
                 aside = None
                 raise
-            os.close(fd)
+            finally:
+                os.close(fd)
             moving = True  # set before: an interrupt as the move returns is seen
             os.replace(wrapper, aside)
         step = "putting the new wrapper in place"
@@ -247,10 +247,23 @@ def _undo(wrapper, staged, aside, reserved, moving, placing, *, asked, rc) -> st
         moved = True
     else:
         moved = _gone(wrapper)
-    if placed is None or moved is None:
+    if moved is None:
         return ("what the failed install left couldn't be read; nothing more was "
                 "changed: the previous wrapper is at %s or %s, the new one at %s or %s"
                 % (aside, wrapper, staged, wrapper))
+    if placed is None:
+        # the old one surely moved (placing began after its move): put it back,
+        # whatever the new one did; the new one is left where it may be
+        if not moved:
+            return ("what the failed install left couldn't be read; nothing more was "
+                    "changed: the new wrapper is at %s or %s" % (staged, wrapper))
+        try:
+            os.replace(aside, wrapper)
+        except OSError as e:
+            return ("the previous wrapper couldn't be put back (%s): it is at %s; "
+                    "move it to %s" % (e, aside, wrapper))
+        return ("the previous wrapper is back at %s; the new one may be left at %s"
+                % (wrapper, staged))
     if moved:
         try:
             os.replace(aside, wrapper)  # the old one back, over the new one if placed
@@ -322,7 +335,7 @@ def _drop_if_no_task(wrapper) -> bool:
     listing = _run([_schtasks(), "/query", "/fo", "csv", "/nh"])
     if listing.returncode == 0 and not _listed(listing.stdout):
         _unlink_quietly(wrapper)
-        return not os.path.lexists(wrapper)
+        return _gone(wrapper) is True
     return False
 
 

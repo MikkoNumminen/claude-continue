@@ -428,14 +428,35 @@ class TestInstall(unittest.TestCase):
         self.assertEqual(self._read(), "old wrapper")
         self.assertEqual(self._files(), ["run.cmd"])
 
-    def test_what_cant_be_read_after_a_failure_is_left_and_named(self):
-        # lexists says False for "can't tell": the empty reservation was moved
-        # over the only previous wrapper
+    def test_a_move_aside_that_cant_be_read_back_keeps_the_wrapper_whole(self):
+        # lexists says False for "can't tell": the empty reservation was then put
+        # back over the only previous wrapper, as if the move had happened
+        self._old_wrapper()
+        real = os.replace
+
+        def replace(src, dst):
+            if str(dst).endswith(".old"):
+                raise PermissionError("in use")
+            return real(src, dst)
+
+        with mock.patch("claude_continue.tasksched.os.replace", side_effect=replace), \
+             mock.patch("claude_continue.tasksched._gone", return_value=None):
+            err, run = self._install(_cp(0))
+        run.assert_not_called()
+        self.assertIn("couldn't be read", str(err))
+        self.assertEqual(self._read(), "old wrapper")
+        old = [f for f in self._files() if f.endswith(".old")]
+        self.assertEqual(len(old), 1)
+        self.assertIn(old[0], str(err))
+
+    def test_a_new_wrapper_that_cant_be_read_back_still_gets_the_old_one_back(self):
+        # both moves done, /create failed, the staged name unreadable: the old
+        # one was left aside and the new one ran at logon
         self._old_wrapper()
         with mock.patch("claude_continue.tasksched._gone", return_value=None):
             err, _run = self._install(_cp(1, err="denied"))
-        self.assertIn("couldn't be read", str(err))
-        self.assertTrue(any(f.endswith(".old") for f in self._files()))
+        self.assertIn("previous wrapper is back", str(err))
+        self.assertEqual(self._read(), "old wrapper")
 
     def test_a_wrapper_that_cant_be_written_is_said(self):
         with mock.patch("claude_continue.tasksched._stage_wrapper",
