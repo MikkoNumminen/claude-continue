@@ -82,6 +82,7 @@ class WatchController:
         # The GUI watch otherwise logs nowhere (unlike the launchd/Task-Scheduler
         # agent, whose stdout is captured). Off by default so tests stay
         # side-effect-free; the real GUI passes _default_gui_log_path().
+        self._log_path = log_path
         if log_path is not None:
             self._add_file_handler(log_path)
 
@@ -174,6 +175,13 @@ class WatchController:
             if isinstance(handler, logging.FileHandler):
                 self._logger.removeHandler(handler)
                 handler.close()
+
+    def reopen_log(self) -> None:
+        """Write to the log file again after close_log, when Remove failed and the
+        window stays open."""
+        if self._log_path is not None and not any(
+                isinstance(h, logging.FileHandler) for h in self._logger.handlers):
+            self._add_file_handler(self._log_path)
 
     def record(self, message: str) -> None:
         """Write ``message`` to the GUI log without it counting as a watch event."""
@@ -851,6 +859,19 @@ def reset_controls_state(*, watching: bool, has_estimate: bool, offset: int):
     entry_enabled = not watching and has_estimate
     btn_enabled = not watching and offset != 0
     return (entry_enabled, btn_enabled)
+
+
+def stop_before_remove(controller, timeout: float = 30) -> str | None:
+    """Stop the window's watch and let go of its log before Remove deletes the
+    folder it is in. The reason Remove must not go on, or None: a watch still
+    running after ``timeout`` could fire, and holds what Remove would delete.
+    For a worker thread, not the UI thread (it waits)."""
+    controller.stop(timeout=timeout)
+    if controller.is_watching():
+        return ("The watch didn't stop in time, so nothing was removed. "
+                "Try Remove again in a moment.")
+    controller.close_log()
+    return None
 
 
 def remove_outcome(summary, errs):
@@ -1823,8 +1844,11 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                 from . import selfremove
                 # Off the UI thread: let the watch end (it logs to the settings
                 # folder), then let go of the log file, or Windows keeps the folder.
-                controller.stop(timeout=30)
-                controller.close_log()
+                refused = stop_before_remove(controller)
+                if refused:
+                    rem["error"] = refused
+                    rem["phase"] = "error"
+                    return
                 errs = []
                 summary = selfremove.remove(
                     purge_config=True,
@@ -1835,9 +1859,12 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                 # the agent are gone but the app survives — surface that, don't
                 # report a clean "done" and quit.
                 phase, error = remove_outcome(summary, errs)
+                if phase == "error":
+                    controller.reopen_log()  # the window stays: keep its trail
                 rem["error"] = error  # before the phase the poll acts on
                 rem["phase"] = phase
             except Exception as e:  # noqa: BLE001 - surfaced in the UI
+                controller.reopen_log()
                 rem["error"] = str(e)
                 rem["phase"] = "error"
 

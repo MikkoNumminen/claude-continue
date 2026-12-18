@@ -15,6 +15,7 @@ from claude_continue.config import Config
 from claude_continue.gui import (
     WatchController,
     remove_outcome,
+    stop_before_remove,
     begin_apply,
     capped_in,
     dialog_text,
@@ -102,6 +103,37 @@ class TestCloseLog(unittest.TestCase):
         self.assertFalse(os.path.exists(path))
         c.record("after")  # nothing reopens it
         self.assertFalse(os.path.exists(path))
+        c.reopen_log()  # Remove failed, the window stays: the trail goes on
+        c.record("again")
+        self.assertTrue(os.path.exists(path))
+        c.close_log()
+
+    def test_remove_does_not_go_on_while_the_watch_runs(self):
+        # stop() returns after its timeout with the watch alive: it could still
+        # fire, and holds what Remove deletes.
+        class Stuck:
+            closed = False
+
+            def stop(self, timeout):
+                pass
+
+            def is_watching(self):
+                return True
+
+            def close_log(self):
+                self.closed = True
+
+        c = Stuck()
+        self.assertIn("didn't stop in time", stop_before_remove(c, timeout=0))
+        self.assertFalse(c.closed)
+
+        class Stopped(Stuck):
+            def is_watching(self):
+                return False
+
+        c = Stopped()
+        self.assertIsNone(stop_before_remove(c, timeout=0))
+        self.assertTrue(c.closed)
 
 
 class TestRemoveOutcome(unittest.TestCase):

@@ -140,6 +140,29 @@ class TestInstall(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 tasksched.install(["cc"], [], None)
 
+    def test_a_failed_install_drops_its_wrapper_when_no_task_is_listed(self):
+        # a wrapper left by a failed install made every later uninstall refuse
+        wp = mock.Mock()
+        none = _cp(0, '"\\Other","N/A","Ready"\n')
+        with mock.patch("claude_continue.tasksched._write_wrapper", return_value="x"), \
+             mock.patch("claude_continue.tasksched.wrapper_path", return_value=wp), \
+             mock.patch("claude_continue.tasksched._run",
+                        side_effect=[_cp(1, err="denied"), none]):
+            with self.assertRaises(RuntimeError):
+                tasksched.install(["cc"], [], None)
+        wp.unlink.assert_called_once()
+
+    def test_a_failed_reinstall_keeps_the_wrapper_the_old_task_runs(self):
+        wp = mock.Mock()
+        old = _cp(0, '"\\claude-continue","N/A","Ready"\n')
+        with mock.patch("claude_continue.tasksched._write_wrapper", return_value="x"), \
+             mock.patch("claude_continue.tasksched.wrapper_path", return_value=wp), \
+             mock.patch("claude_continue.tasksched._run",
+                        side_effect=[_cp(1, err="denied"), old]):
+            with self.assertRaises(RuntimeError):
+                tasksched.install(["cc"], [], None)
+        wp.unlink.assert_not_called()
+
 
 class TestDescribe(unittest.TestCase):
     def test_absent_when_query_fails(self):
@@ -194,6 +217,7 @@ class TestUninstall(unittest.TestCase):
         wp.unlink.assert_not_called()
         # the way out when the task is in fact gone (deleted by hand)
         self.assertIn(r"delete C:\cfg\run.cmd and run this again", str(cm.exception))
+        self.assertNotIn("..", str(cm.exception))
 
     def test_output_in_another_code_page_is_read(self):
         # schtasks.exe under WSL answers in the console code page: not UTF-8

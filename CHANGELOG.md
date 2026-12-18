@@ -84,8 +84,10 @@ built as separate commits the owner may leave out.
   before it closes. On Windows a task that can't be deleted (access denied, a
   timeout) is now an error, not "nothing to uninstall": it counts as absent only
   when a listing of every task that ran lacks it and no wrapper of ours is left
-  (the error says which file to delete if you removed the task yourself). The
-  window lets go of its own log before Remove deletes the folder it is in. A settings folder left behind is
+  (the error says which file to delete if you removed the task yourself). An install
+  that fails drops its wrapper. The window stops its watch and lets go of its own
+  log before Remove deletes the folder it is in, and removes nothing if the watch
+  won't stop. A settings folder left behind is
   reported, not called deleted, and `uninstall --app` exits 1 when any step failed
   or the app stayed.
 - **Huge numbers in the config, a repeat interval under a minute and impossible clock

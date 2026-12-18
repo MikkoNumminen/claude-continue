@@ -146,6 +146,15 @@ def install(launch_argv, watch_flags, cfg) -> str:
         "/sc", "onlogon", "/rl", "highest", "/f",
     ])
     if proc.returncode != 0:
+        # The wrapper marks a task that may be there (see uninstall): drop it when a
+        # listing that ran shows none, or every later uninstall would refuse. Kept
+        # when a task is listed: a failed /f re-install leaves the old one on it.
+        listing = _run([_schtasks(), "/query", "/fo", "csv", "/nh"])
+        if listing.returncode == 0 and not _listed(listing.stdout):
+            try:
+                wrapper_path().unlink()
+            except OSError:
+                pass
         raise RuntimeError(
             "schtasks /create failed (%d): %s" % (proc.returncode, (proc.stderr or proc.stdout or "").strip())
         )
@@ -180,12 +189,14 @@ def uninstall(purge=False) -> bool:
         listed = listing.returncode != 0 or _listed(listing.stdout)
         if listed or wrapper_path().exists():
             why = "schtasks /delete failed (%d): %s" % (
-                proc.returncode, (proc.stderr or proc.stdout or "").strip())
+                proc.returncode, (proc.stderr or proc.stdout or "").strip() or "no message")
             if not listed:
                 # Not in a listing, but the wrapper is: a task we may not read, or
                 # one already gone (deleted by hand, or an install that failed).
-                why += (". If you removed the %s task yourself, delete %s and run "
-                        "this again." % (TASK_NAME, wrapper_path()))
+                why = why.rstrip(". ") + (
+                    ". If Task Scheduler shows no %s task (you deleted it, or it was "
+                    "never created), delete %s and run this again."
+                    % (TASK_NAME, wrapper_path()))
             raise RuntimeError(why)
     # also clean up the wrapper script we wrote at install time
     try:
