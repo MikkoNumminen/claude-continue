@@ -845,12 +845,22 @@ def reset_controls_state(*, watching: bool, has_estimate: bool, offset: int):
 
 
 def remove_outcome(summary, errs):
-    """``(phase, error)`` for the window after Remove: "done", or "error" with what
-    happened when the app itself survives (frozen, but its deletion not scheduled),
-    and why (the reasons Remove logged, which the window used to drop). Pure."""
+    """``(phase, error)`` for the window after Remove, with the reasons Remove
+    logged, which the window used to drop. Pure.
+
+    - "error": the app itself survives (frozen, its deletion not scheduled). "What
+      it could" when a step before the app's own deletion failed too.
+    - "done_warn": done, but steps failed, and nothing waits for the window to
+      close (no delete helper): the window shows them before it closes.
+    - "done": done, or the delete helper waits for the window, which then closes
+      at once (the helper's wait is capped; a dialog could outlast it)."""
+    from .selfremove import BUNDLE_NOT_SCHEDULED
     if not (summary["frozen"] and not summary["bundle_scheduled"]):
+        if errs and not summary["bundle_scheduled"]:
+            return ("done_warn", "Removed what it could; these steps failed:\n\n"
+                    + "\n".join(errs))
         return ("done", None)
-    if errs:
+    if [e for e in errs if not e.startswith(BUNDLE_NOT_SCHEDULED)]:
         text = ("Removed what it could, but couldn't delete the app itself — "
                 "please delete it manually.")
     else:
@@ -1822,6 +1832,12 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         if rem["phase"] == "done":
             # config/agent already gone; the detached helper deletes the bundle
             # once we exit. Quit promptly so it can run.
+            root.destroy()
+            return
+        if rem["phase"] == "done_warn":
+            # done, with steps that failed, and no helper waiting on our exit
+            rem["phase"] = "closing"
+            dialog(messagebox.showwarning, "Removed, with problems", rem["error"])
             root.destroy()
             return
         if dialogs["open"] and (rem["phase"] == "error" or upd["phase"] in ("checked", "error")):

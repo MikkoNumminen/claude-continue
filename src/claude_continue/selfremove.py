@@ -120,6 +120,11 @@ def windows_self_delete_script(target: str, *, pid: int, wait_s: int = 30) -> st
     ]) + "\r\n"
 
 
+# How remove() logs a bundle it couldn't schedule for deletion: the window tells
+# this reason apart from the steps before it (gui.remove_outcome).
+BUNDLE_NOT_SCHEDULED = "couldn't schedule bundle deletion"
+
+
 def _spawn_self_delete(target: str) -> None:
     if osenv.is_macos():
         script = macos_self_delete_script(target, os.getpid())
@@ -205,5 +210,5 @@ def remove(*, purge_config: bool = True, logger=None) -> dict:
         except (OSError, subprocess.SubprocessError, update.UpdateError) as e:
             # UpdateError = the bundle path is cmd-unsafe (e.g. has a '%'); leave the
             # bundle in place rather than emit a corrupt delete helper.
-            log("couldn't schedule bundle deletion: %s", e)
+            log("%s: %s", BUNDLE_NOT_SCHEDULED, e)
     return summary

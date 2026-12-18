@@ -1683,12 +1683,24 @@ class TestRemoveOutcome(unittest.TestCase):
         self.assertTrue(text.startswith("Removed what it could"))
         phase, text = remove_outcome(summary, [])
         self.assertTrue(text.startswith("Removed your settings and the background agent"))
+        # the app's own deletion failing is not a step before it: those went
+        phase, text = remove_outcome(summary, ["couldn't schedule bundle deletion: x"])
+        self.assertTrue(text.startswith("Removed your settings and the background agent"))
+        self.assertIn("couldn't schedule bundle deletion: x", text)
 
     def test_done_when_the_app_goes_or_isnt_frozen(self):
+        # the delete helper waits for the window: it closes at once
         self.assertEqual(remove_outcome({"frozen": True, "bundle_scheduled": True}, ["x"]),
                          ("done", None))
         self.assertEqual(remove_outcome({"frozen": False, "bundle_scheduled": False}, []),
                          ("done", None))
+
+    def test_steps_that_failed_are_shown_when_nothing_waits(self):
+        # from source no helper waits: the failures are said before the window goes
+        phase, text = remove_outcome({"frozen": False, "bundle_scheduled": False},
+                                     ["agent removal failed: denied"])
+        self.assertEqual(phase, "done_warn")
+        self.assertIn("agent removal failed: denied", text)
 
 
 class TestBeginApply(unittest.TestCase):
