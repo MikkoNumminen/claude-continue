@@ -37,6 +37,7 @@ from claude_continue.gui import (
     fire_view,
     how_it_works,
     primary_label,
+    UPDATE_RESTARTING,
     UPDATE_LINE_READY,
     UPDATE_LINE_WAITS,
     SESSIONS_NOT_LISTED,
@@ -1326,6 +1327,11 @@ class TestUpdateWaitsForTheWatch(unittest.TestCase):
     def test_a_background_check_or_no_install_only_reports(self):
         self.assertEqual(update_action("prompt", auto=True, watching=False), "report")
         self.assertEqual(update_action("none", auto=False, watching=True), "report")
+
+    def test_no_watch_starts_once_the_update_is_installed(self):
+        # "done" is set by the worker and handled on the next poll, half a second
+        # later; a Start in between was stopped again by the restart.
+        self.assertEqual(set(UPDATE_RESTARTING), {"applying", "done", "quitting"})
 
     def test_it_says_what_to_do(self):
         self.assertIn("Stop watching", UPDATE_WAITS_FOR_WATCH % "v0.16.0")

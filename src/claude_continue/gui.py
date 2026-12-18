@@ -1065,6 +1065,10 @@ UPDATE_WAITS_FOR_WATCH = ("%s is ready, but updating restarts the app, which wou
                           "first, or update after it has continued.")
 
 
+# The update phases after which the app restarts: no watch may start in them.
+UPDATE_RESTARTING = ("applying", "done", "quitting")
+
+
 def update_action(kind: str, *, auto: bool, watching: bool) -> str:
     """What an Update check leads to: "ask" (the install question), "wait" (a watch
     runs: say to stop it first) or "report" (status only). Pure."""
@@ -1977,7 +1981,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     def start_watch(quota):
         if controller.is_watching() or controller.is_stopping():
             return
-        if upd["phase"] in ("applying", "quitting"):
+        if upd["phase"] in UPDATE_RESTARTING:
             # DECISION U3: the app restarts when this update lands, ending any watch.
             note.configure(text="Updating: start after the restart", foreground=_NOTE_WARN)
             return
