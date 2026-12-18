@@ -1416,7 +1416,9 @@ class TestWindowWords(unittest.TestCase):
         self.assertTrue(due_in_force(left, bad=False))
         self.assertFalse(due_in_force(left, bad=True))  # an error: nothing to start on
         self.assertEqual(primary_label(shown, due=True), "Continue in a moment")
-        self.assertEqual(NOTE_NOW, "The time shown has passed.")  # not "Sends at once."
+        # a pin of the wording (it said "Sends at once.", which the loop's buffer
+        # made untrue)
+        self.assertEqual(NOTE_NOW, "The time shown has passed.")
         self.assertFalse(due_in_force(left, bad=False, in_force=False))
         # ahead of now, it still waits
         later = fire_view(now + timedelta(hours=1), 0, now=now, source="ccusage")
@@ -1430,16 +1432,21 @@ class TestWindowWords(unittest.TestCase):
         at = raw - timedelta(minutes=10)
         shown = at.astimezone().strftime("%H:%M")
         self.assertEqual(refusal_on_tick(raw, shown, DUE_NOW, -600, 0, at + timedelta(seconds=5)),
-                         HINT_PAST_TIME)
+                         (-600, HINT_PAST_TIME))
         # in the second before its minute the countdown already reads "due now", but
         # the moment hasn't come: nothing to refuse
-        self.assertIsNone(refusal_on_tick(raw, shown, DUE_NOW, -600, 0,
-                                          at - timedelta(milliseconds=400)))
+        self.assertEqual(refusal_on_tick(raw, shown, DUE_NOW, -600, 0,
+                                         at - timedelta(milliseconds=400)), (-600, None))
         # in force (Return, Start): its own rule, not refused
-        self.assertIsNone(refusal_on_tick(raw, shown, DUE_NOW, -600, -600, at + timedelta(seconds=5)))
+        self.assertEqual(refusal_on_tick(raw, shown, DUE_NOW, -600, -600,
+                                         at + timedelta(seconds=5)), (-600, None))
         # not due, or no estimate: nothing
-        self.assertIsNone(refusal_on_tick(raw, shown, "in 5m", -600, 0, at))
-        self.assertIsNone(refusal_on_tick(None, shown, DUE_NOW, -600, 0, at))
+        self.assertEqual(refusal_on_tick(raw, shown, "in 5m", -600, 0, at), (-600, None))
+        self.assertEqual(refusal_on_tick(None, shown, DUE_NOW, -600, 0, at), (-600, None))
+        # a passed time with a later reading Start would move to: the move, no error
+        with mock.patch.object(gui, "reset_commit_state", return_value=(3000, None, None)):
+            self.assertEqual(refusal_on_tick(raw, shown, DUE_NOW, -600, 0,
+                                             at + timedelta(seconds=5)), (3000, None))
 
     def test_while_watching_a_pending_typed_time_shows_where_it_settles(self):
         # 21:00 typed with no window, Start at 19:00; at 19:05 a window resetting at
@@ -1610,6 +1617,9 @@ class TestResetControlsState(unittest.TestCase):
 
     def test_watching_locks_everything(self):
         # settings apply at start, so the field + button are dead while watching
+        # an entry with an error: "Use estimate" is the way back (the estimate's own
+        # time, typed and passed, is refused, and offset 0 hid the button)
+        self.assertEqual(reset_controls_state(watching=False, offset=0, bad=True), (True, True))
         self.assertEqual(reset_controls_state(watching=True, offset=42 * 60, pending=True),
                          (False, False))
 

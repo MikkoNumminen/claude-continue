@@ -10,7 +10,7 @@ rules; each has a test or a reason.
 2. **When it continues.** "CONTINUE AT" and the time, the largest text in the window
    (28 pt bold), with the time left beside it ("in 2h 13m").
 3. **What happens then.** The main button says it: "Wait until 19:42, then continue".
-   The line under it says it sends nothing now, or, when the time shown has
+   The line under it says it sends nothing now, or, when the time in force has
    passed, that it has ("The time shown has passed."; the button then reads
    "Continue in a moment").
 
@@ -22,12 +22,12 @@ Top to bottom, left-aligned, one column:
 | --- | --- | --- |
 | header | status dot + status | yes (last) |
 | caption | "CONTINUE AT" | yes |
-| time row | entry · time left · "Use estimate" (while not watching, when there is something to go back from: a correction, or a typed time waiting for an estimate) | no |
+| time row | entry · time left · "Use estimate" (while not watching, when there is something to go back from: a correction, a typed time waiting for an estimate, or an entry with an error) | no |
 | hint | where the time comes from, or the input error | yes (last when it is an error) |
 | limit | "Only continue sessions that hit the limit" checkbox | no |
 | limit hint | only when the setting couldn't be saved | yes |
 | action | the main button, or while watching: "Watching · continues at HH:MM" + "Stop watching" | no |
-| note | "Sends nothing until then." ("The time shown has passed." when it has, and the button reads "Continue in a moment") | yes |
+| note | "Sends nothing until then." ("The time shown has passed." when the time in force has, and the button reads "Continue in a moment") | yes |
 | sessions card | the Claude instances list | yes (first) |
 | quota | "Keep a usage window open" | no |
 | update status | version line | yes |
@@ -109,8 +109,9 @@ way; an empty label takes no space (`grid_remove`).
   settles on a window that appeared since.
   When a time in force has passed, the main button reads "Continue in a moment" and
   the note "The time shown has passed.": pressing it starts the watch, which
-  continues after the buffer. A typed time not yet in force that passes is refused
-  at once ("That time has passed"), as Start would refuse it.
+  continues after the buffer. A typed time not yet in force that passes is judged
+  at once as Start would judge it (`refusal_on_tick`): refused ("That time has
+  passed"), or, on the night the clocks go back, moved to its second reading.
 - **Spacing**: one scale for the gaps between rows and groups (4, 8, 16, 24 px at 100 %;
   4 inside a group, 16 between groups, 24 before the sessions card), multiplied by the display scale
   (`ui_scale` from `winfo_fpixels("1i") / 96`, at least 1). Wrap lengths, the status dot

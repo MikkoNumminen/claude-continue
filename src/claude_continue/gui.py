@@ -855,13 +855,17 @@ def due_in_force(left: str, *, bad: bool, in_force: bool = True) -> bool:
 
 def refusal_on_tick(raw_reset, shown: str, left: str, offset: int, entered: int,
                     now: datetime):
-    """The error Start would give the time shown, when it is a correction not yet
-    in force whose moment has come, else None: judged by ``reset_commit_state`` on
-    the shown HH:MM (not the field's text, which may be empty or half typed) with
-    the same ``now`` as the countdown. Pure."""
+    """``(offset, error)``: what Start would make of the time shown, when it is a
+    correction not yet in force whose moment has come, judged by
+    ``reset_commit_state`` on the shown HH:MM (not the field's text, which may be
+    empty or half typed) with the same ``now`` as the countdown. Its error, or the
+    offset it moves to (on the night the clocks go back, the second 03:30); else
+    ``(offset, None)`` unchanged. Pure."""
     if left != DUE_NOW or raw_reset is None or offset == entered or not shown:
-        return None
-    return reset_commit_state(raw_reset, shown, offset, None, now=now, in_force=entered)[2]
+        return (offset, None)
+    new_offset, _clock, error = reset_commit_state(raw_reset, shown, offset, None,
+                                                   now=now, in_force=entered)
+    return (offset, error) if error is not None else (new_offset, None)
 
 
 def primary_label(time_text: str, due: bool = False) -> str:
@@ -1176,16 +1180,19 @@ def settle_clock(raw_reset, offset: int, clock, now: datetime | None = None,
     return (0 if settled is None else settled, None)  # 0: the estimate itself
 
 
-def reset_controls_state(*, watching: bool, offset: int, pending: bool = False):
+def reset_controls_state(*, watching: bool, offset: int, pending: bool = False,
+                         bad: bool = False):
     """``(entry_enabled, estimate_btn_enabled)`` for the "Fire at" controls. The field
     takes a time whenever no watch runs — with or without an estimate (it used to
     open only once ccusage had answered, so at every start it was locked for as long
     as that took, and for good when there was no window or no ccusage). It locks
     while a watch runs, because settings apply at start. "Use estimate" is live when
-    there is something to go back from: a correction, or a typed time still
-    waiting for an estimate. Pure, so the lock logic is unit-tested apart from Tk."""
+    there is something to go back from: a correction, a typed time still waiting
+    for an estimate, or an entry with an error (the estimate's own time typed and
+    passed is refused, and "Use estimate" is then the way back). Pure, so the lock
+    logic is unit-tested apart from Tk."""
     entry_enabled = not watching
-    btn_enabled = not watching and (offset != 0 or pending)
+    btn_enabled = not watching and (offset != 0 or pending or bad)
     return (entry_enabled, btn_enabled)
 
 
@@ -2061,7 +2068,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # reset_controls_state. The lock applies with the cursor in the field too,
         # because clicking a button doesn't reliably move focus off a ttk.Entry.
         entry_enabled, btn_enabled = reset_controls_state(
-            watching=watching, offset=override["offset"], pending=override["clock"] is not None)
+            watching=watching, offset=override["offset"], pending=override["clock"] is not None,
+            bad=override["bad"])
         if watching or not focused:
             reset_entry.config(state="normal" if entry_enabled else "disabled")
         reset_estimate_btn.config(state="normal" if btn_enabled else "disabled")
@@ -2076,11 +2084,17 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             # A time typed against the estimate, not yet in force, has come: Start
             # would refuse it ("That time has passed"), so say so now, not on the
             # press. Decided, not committed: nothing here calls back into this render.
-            error = refusal_on_tick(poll["reset_at"], entry_text, left, override["offset"],
-                                    override["entered"], now)
+            moved, error = refusal_on_tick(poll["reset_at"], entry_text, left,
+                                           override["offset"], override["entered"], now)
             if error is not None:
                 override["bad"] = True
                 show_field_error(error)
+                return
+            if moved != override["offset"]:
+                # Its next reading, still ahead (so this repaint can't move it again):
+                # taken as Start would take it.
+                override["offset"] = moved
+                render_reset_field()
                 return
         render_action(watching, controller.is_stopping(),
                       entry_text if left and not override["bad"] else "",
