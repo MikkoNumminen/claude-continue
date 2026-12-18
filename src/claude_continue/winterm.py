@@ -248,12 +248,30 @@ def _is_terminal_session(cmdline: str) -> bool:
     "-p" and is kept; a real print-mode ``-p`` always precedes any ``--``)."""
     if not (cmdline or "").strip():
         return True
-    for tok in _argv_from_cmdline(cmdline)[1:]:
+    argv = _argv_from_cmdline(cmdline)
+    if argv and _is_desktop_app(argv[0]):
+        return False
+    for tok in argv[1:]:
         if tok == "--":
             return True
-        if tok in _NON_SESSION_ARGS:
+        if tok in _NON_SESSION_ARGS or tok.startswith("--type="):
             return False
     return True
+
+
+# Where the Claude DESKTOP app (Electron) lives. Its executable is also named
+# claude.exe, so the image name alone listed it as a terminal session; started
+# through Windows app activation its working directory is C:\Windows\system32,
+# which is how it showed up as "claude · system32". It has no console, so a
+# continue could never land there: every fire logged a failure for it, and with it
+# as the only row a fire raised and was retried every two minutes. Its helper
+# processes carry Electron's --type=<role> flag, which no Claude Code CLI uses.
+_DESKTOP_APP_DIRS = ("\\windowsapps\\claude_", "\\anthropicclaude\\")
+
+
+def _is_desktop_app(program: str) -> bool:
+    path = (program or "").replace("/", "\\").lower()
+    return any(marker in path for marker in _DESKTOP_APP_DIRS)
 
 
 def build_instances_script() -> str:

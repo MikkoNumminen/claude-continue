@@ -168,6 +168,29 @@ class TestKindClassification(unittest.TestCase):
             '200\t2\t1000\tclaude.exe\t"C:\\bin\\claude.exe"\n')
         self.assertEqual(out, [("claude", "200", "")])
 
+    def test_claude_desktop_app_and_its_helpers_not_listed(self):
+        # The desktop app's executable is also claude.exe. It showed up as
+        # "claude · system32" (app activation gives it that working directory), has
+        # no console to write into, and its Electron helpers carry --type=<role>.
+        app = '"C:\\Program Files\\WindowsApps\\Claude_1.2.3_x64__ab\\app\\claude.exe"'
+        out = winterm.parse_instances(
+            '500\t1\t1000\tclaude.exe\t%s\n' % app
+            + '501\t500\t1001\tclaude.exe\t%s --type=renderer --lang=en\n' % app
+            + '502\t500\t1001\tclaude.exe\t%s --type=gpu-process\n' % app
+            + '503\t9\t1001\tclaude.exe\t%s --type=crashpad-handler\n' % app  # orphan
+            + '600\t2\t1000\tclaude.exe\t"C:\\Users\\u\\.local\\bin\\claude.exe"\n')
+        self.assertEqual(out, [("claude", "600", "")])
+
+    def test_per_user_desktop_install_not_listed(self):
+        out = winterm.parse_instances(
+            '500\t1\t1000\tclaude.exe\t"C:\\Users\\u\\AppData\\Local\\AnthropicClaude'
+            '\\app-1.0.0\\claude.exe"\n')
+        self.assertEqual(out, [])
+
+    def test_a_cli_session_with_no_readable_path_is_kept(self):
+        out = winterm.parse_instances('600\t2\t1000\tclaude.exe\tclaude\n')
+        self.assertEqual(out, [("claude", "600", "")])
+
     def test_headless_print_one_shot_not_listed(self):
         # `claude -p "..."` / `--print` is a one-shot some other app owns
         out = winterm.parse_instances(
