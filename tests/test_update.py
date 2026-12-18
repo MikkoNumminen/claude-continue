@@ -877,6 +877,17 @@ class TestUpdateMovesOnlyTheAppsOwnFolder(unittest.TestCase):
             update.cleanup_stale_update()
         self.assertTrue(os.path.isdir(lock))
 
+    def test_a_lock_of_ours_that_cant_be_removed_is_said_so(self):
+        # not "isn't one this app left": it is, and it is held (an antivirus scan)
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "app")
+        self._lock_with(install, update._SWAP_LOCK_OWNER, 7200)
+        with mock.patch("claude_continue.update.os.remove", side_effect=PermissionError("held")):
+            with self.assertRaises(update.UpdateError) as caught:
+                update.assert_no_unresolved_backup(install)
+        self.assertIn("couldn't remove the lock a stopped update left", str(caught.exception))
+
     def test_an_empty_stale_lock_is_reclaimed(self):
         # a helper killed between mkdir and writing its note: rmdir loses nothing
         d = tempfile.mkdtemp()

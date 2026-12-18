@@ -456,7 +456,7 @@ def run(
                 if snap is not None and snap.known:
                     # Those parked now, and those parked before that can't be read
                     # now (they may still be parked); one read as not parked drops out.
-                    last_parked = snap.ready_labels | (last_parked & snap.unknown_labels)
+                    last_parked = snap.ready_keys | (last_parked & snap.unknown_keys)
                     if not snap.ready and not last_parked:
                         # Nothing parked, and every session seen parked has been read as not parked: a
                         # fresh start. One that can't be read may still be parked, and

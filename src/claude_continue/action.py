@@ -83,8 +83,8 @@ class Snapshot:
     # Which sessions are `ready` and which `unknown`, by a key that stays with the
     # session (its process on Windows, else its working directory): lets the loop
     # tell a parked session that went unreadable from another.
-    ready_labels: frozenset = frozenset()
-    unknown_labels: frozenset = frozenset()
+    ready_keys: frozenset = frozenset()
+    unknown_keys: frozenset = frozenset()
 
     @property
     def blocked(self) -> int:
@@ -140,7 +140,8 @@ def _keyed_states(cfg: Config, now: Optional[datetime] = None) -> list:
 
 
 def snapshot(cfg: Config, now: Optional[datetime] = None) -> Snapshot:
-    """Aggregate ``session_states`` into the counts the watch loop reasons about."""
+    """Aggregate ``_keyed_states`` into the counts the watch loop reasons about,
+    with the keys of the ready and the unreadable sessions."""
     now = now or _utc_now()
     keyed = _keyed_states(cfg, now)
     states = [(label, state) for _key, label, state in keyed]
@@ -168,8 +169,8 @@ def snapshot(cfg: Config, now: Optional[datetime] = None) -> Snapshot:
         unknown=sum(1 for _l, s in states if not s.known),
         soonest=min(resets) if resets else None,
         detail=limits.summarise(states, now),
-        ready_labels=frozenset(key for key, _l, s in keyed if s.resumable(now)),
-        unknown_labels=frozenset(key for key, _l, s in keyed if not s.known),
+        ready_keys=frozenset(key for key, _l, s in keyed if s.resumable(now)),
+        unknown_keys=frozenset(key for key, _l, s in keyed if not s.known),
     )
 
 

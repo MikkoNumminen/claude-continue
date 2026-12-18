@@ -786,9 +786,11 @@ _SWAP_LOCK_OWNER = "claude-continue update"
 def reclaim_stale_swap_lock(install: str) -> bool:
     """True when no swap lock stands in the way of ``install``'s next update. A lock
     over an hour old that holds nothing but our owner note, or nothing at all, was
-    left by a helper that was killed (a swap takes seconds): it is removed. A fresh lock, a link, or a
-    folder of that name with anything else in it is left alone, and False."""
+    left by a helper that was killed (a swap takes seconds): it is removed. A fresh
+    lock, a link, or a folder of that name with anything else in it is left alone,
+    and False. Raises OSError when it is ours to remove but can't be removed."""
     lock = install + _SWAP_LOCK_SUFFIX
+    owner = os.path.join(lock, "owner")
     try:
         if not os.path.lexists(lock):
             return True
@@ -796,7 +798,6 @@ def reclaim_stale_swap_lock(install: str) -> bool:
             return False
         if time.time() - os.path.getmtime(lock) < _SWAP_LOCK_STALE_S:
             return False
-        owner = os.path.join(lock, "owner")
         # Empty: a helper killed between taking the lock and writing its note, or
         # between deleting the note and the lock. rmdir of an empty folder loses nothing.
         if os.listdir(lock) not in ([], ["owner"]) or (os.path.lexists(owner)
@@ -806,11 +807,12 @@ def reclaim_stale_swap_lock(install: str) -> bool:
             with open(owner, encoding="utf-8", errors="replace") as f:
                 if f.read().strip() != _SWAP_LOCK_OWNER:
                     return False
-            os.remove(owner)
-        os.rmdir(lock)
-        return True
     except OSError:
-        return False
+        return False  # can't tell whose it is: leave it
+    if os.path.exists(owner):
+        os.remove(owner)
+    os.rmdir(lock)
+    return True
 
 
 def assert_no_unresolved_backup(install: str) -> None:
@@ -818,7 +820,12 @@ def assert_no_unresolved_backup(install: str) -> None:
     swap clears ``<install>.old`` to make room for the new backup, and one without
     a completion marker may be the only intact copy of the app."""
     lock = install + _SWAP_LOCK_SUFFIX
-    if not reclaim_stale_swap_lock(install):
+    try:
+        reclaimed = reclaim_stale_swap_lock(install)
+    except OSError as e:
+        raise UpdateError("couldn't remove the lock a stopped update left at %s (%s); "
+                          "try again in a moment" % (lock, e)) from e
+    if not reclaimed:
         # The helper would find it taken and quietly do nothing.
         try:
             fresh = time.time() - os.path.getmtime(lock) < _SWAP_LOCK_STALE_S

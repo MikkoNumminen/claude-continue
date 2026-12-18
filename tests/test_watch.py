@@ -810,9 +810,9 @@ class TestNoWindowButSessionsParked(unittest.TestCase):
             calls["n"] += 1
             if calls["n"] % 2 == 0:
                 return action_mod.Snapshot(known=True, ready=0, idle=2, unknown=1,
-                                           unknown_labels=frozenset({"a"}))
+                                           unknown_keys=frozenset({"a"}))
             return action_mod.Snapshot(known=True, ready=1, idle=1,
-                                       ready_labels=frozenset({"a"}))
+                                       ready_keys=frozenset({"a"}))
 
         T0, fired = self._run(snap, stops_after=900, retry_cap=2, retry_interval=120,
                               poll_interval=600)
@@ -827,8 +827,8 @@ class TestNoWindowButSessionsParked(unittest.TestCase):
             mins = (now - T0).total_seconds() / 60
             parked = mins < 30 or mins >= 60
             return action_mod.Snapshot(known=True, ready=1 if parked else 0, unknown=1,
-                                       ready_labels=frozenset({"a"} if parked else ()),
-                                       unknown_labels=frozenset({"blank"}))
+                                       ready_keys=frozenset({"a"} if parked else ()),
+                                       unknown_keys=frozenset({"blank"}))
 
         T0, fired = self._run(snap, stops_after=600, retry_cap=2, retry_interval=120)
         late = [f for f in fired if f >= T0 + timedelta(minutes=60)]
@@ -843,10 +843,10 @@ class TestNoWindowButSessionsParked(unittest.TestCase):
             calls["n"] += 1
             if calls["n"] % 2 == 0:
                 return action_mod.Snapshot(known=True, ready=0, idle=2, unknown=1,
-                                           unknown_labels=frozenset({"a"}))
+                                           unknown_keys=frozenset({"a"}))
             return action_mod.Snapshot(known=True, ready=1, idle=1, unknown=1,
-                                       ready_labels=frozenset({"a"}),
-                                       unknown_labels=frozenset({"b"}))
+                                       ready_keys=frozenset({"a"}),
+                                       unknown_keys=frozenset({"b"}))
 
         T0, fired = self._run(snap, stops_after=900, retry_cap=2, retry_interval=120,
                               poll_interval=600)
@@ -856,10 +856,10 @@ class TestNoWindowButSessionsParked(unittest.TestCase):
         # A is tried to the cap, then can't be read while B parks; B is resumed by
         # hand with A still unreadable. A may still be parked: no new count.
         seq = [
-            dict(ready=1, ready_labels={"a"}),
-            dict(ready=1, unknown=1, ready_labels={"b"}, unknown_labels={"a"}),
-            dict(ready=0, unknown=1, unknown_labels={"a"}),
-            dict(ready=1, ready_labels={"a"}),
+            dict(ready=1, ready_keys={"a"}),
+            dict(ready=1, unknown=1, ready_keys={"b"}, unknown_keys={"a"}),
+            dict(ready=0, unknown=1, unknown_keys={"a"}),
+            dict(ready=1, ready_keys={"a"}),
         ]
         calls = {"n": 0}
 
@@ -867,8 +867,8 @@ class TestNoWindowButSessionsParked(unittest.TestCase):
             step = seq[min(calls["n"] // 3, 3)]
             calls["n"] += 1
             kw = dict(step)
-            kw["ready_labels"] = frozenset(kw.get("ready_labels", ()))
-            kw["unknown_labels"] = frozenset(kw.get("unknown_labels", ()))
+            kw["ready_keys"] = frozenset(kw.get("ready_keys", ()))
+            kw["unknown_keys"] = frozenset(kw.get("unknown_keys", ()))
             return action_mod.Snapshot(known=True, **kw)
 
         T0, fired = self._run(snap, stops_after=900, retry_cap=2, retry_interval=120,
@@ -880,11 +880,11 @@ class TestNoWindowButSessionsParked(unittest.TestCase):
         # unreadable); then A is read idle while B can't be read. Each one seen
         # parked has been read as not parked, so a later park gets its attempts.
         seq = [
-            dict(ready=1, ready_labels={"a"}),
-            dict(ready=1, unknown=1, ready_labels={"b"}, unknown_labels={"a"}),
-            dict(ready=0, unknown=1, unknown_labels={"a"}),
-            dict(ready=0, unknown=1, unknown_labels={"b"}),
-            dict(ready=1, ready_labels={"c"}),
+            dict(ready=1, ready_keys={"a"}),
+            dict(ready=1, unknown=1, ready_keys={"b"}, unknown_keys={"a"}),
+            dict(ready=0, unknown=1, unknown_keys={"a"}),
+            dict(ready=0, unknown=1, unknown_keys={"b"}),
+            dict(ready=1, ready_keys={"c"}),
         ]
         calls = {"n": 0}
 
@@ -892,8 +892,8 @@ class TestNoWindowButSessionsParked(unittest.TestCase):
             step = seq[min(calls["n"] // 3, 4)]
             calls["n"] += 1
             kw = dict(step)
-            kw["ready_labels"] = frozenset(kw.get("ready_labels", ()))
-            kw["unknown_labels"] = frozenset(kw.get("unknown_labels", ()))
+            kw["ready_keys"] = frozenset(kw.get("ready_keys", ()))
+            kw["unknown_keys"] = frozenset(kw.get("unknown_keys", ()))
             return action_mod.Snapshot(known=True, **kw)
 
         T0, fired = self._run(snap, stops_after=1500, retry_cap=2, retry_interval=120,
@@ -903,7 +903,7 @@ class TestNoWindowButSessionsParked(unittest.TestCase):
     def test_the_give_up_is_logged_once(self):
         logger = mock.Mock()
         self._run(lambda now: action_mod.Snapshot(known=True, ready=1,
-                                                  ready_labels=frozenset({"a"})),
+                                                  ready_keys=frozenset({"a"})),
                   stops_after=600, retry_cap=2, retry_interval=120, logger=logger)
         told = [c for c in logger.warning.call_args_list if "still parked" in str(c)]
         self.assertEqual(len(told), 1)

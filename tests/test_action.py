@@ -334,7 +334,7 @@ class TestLimitGate(unittest.TestCase):
         self.assertEqual(snap.soonest, self.NOW + timedelta(hours=2))
         self.assertTrue(snap.known)
         # which ones, so the loop can tell a parked session gone unreadable
-        self.assertEqual((snap.ready_labels, snap.unknown_labels),
+        self.assertEqual((snap.ready_keys, snap.unknown_keys),
                          (frozenset({"pid 0"}), frozenset({"pid 3"})))
 
     def test_a_recycled_pid_is_another_session(self):
@@ -347,7 +347,7 @@ class TestLimitGate(unittest.TestCase):
                             return_value=[inst]), \
                  mock.patch("claude_continue.action.limits.state_for_cwd",
                             return_value=limits.UNKNOWN):
-                keys.append(action.snapshot(Config(keystroke_all=True), self.NOW).unknown_labels)
+                keys.append(action.snapshot(Config(keystroke_all=True), self.NOW).unknown_keys)
         self.assertNotEqual(keys[0], keys[1])
 
     def test_a_session_keeps_its_key_when_its_folder_cant_be_read(self):
@@ -363,7 +363,7 @@ class TestLimitGate(unittest.TestCase):
                  mock.patch("claude_continue.action.limits.state_for_cwd",
                             return_value=parked):
                 snap = action.snapshot(Config(keystroke_all=True), self.NOW)
-            keys.append(snap.ready_labels | snap.unknown_labels)
+            keys.append(snap.ready_keys | snap.unknown_keys)
         self.assertEqual(keys, [frozenset({"pid 7"}), frozenset({"pid 7"})])
 
     def test_a_model_cap_is_not_counted_as_a_session_we_are_waiting_on(self):
