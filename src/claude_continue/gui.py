@@ -480,7 +480,8 @@ LIMIT_MODE_LABEL = "Only continue sessions that hit the limit"
 
 
 def limit_mode_hint(require_limit: bool, text: str = "continue",
-                    save_failed: bool = False, in_help: bool = False) -> str:
+                    save_failed: bool = False, in_help: bool = False,
+                    exec_cmd=None) -> str:
     """Plain-language consequence of the limit-mode switch. Pure.
 
     Both modes are legitimate, so neither is described as the wrong one. What the
@@ -492,7 +493,9 @@ def limit_mode_hint(require_limit: bool, text: str = "continue",
     for under a second and be gone before it could be read.
     """
     text = short_message(text, _MAX_PROMPT_CHARS)  # a whole prompt is a valid setting
-    if require_limit:
+    if exec_cmd:  # exec runs before any gate (action.perform)
+        hint = "changes nothing that is sent: your settings run a command at each reset."
+    elif require_limit:
         hint = ("“%s” goes out only while a session Claude has cut off is waiting; "
                 "which sessions get it depends on the mode%s."
                 % (text, "" if in_help else " (How it works)"))
@@ -1122,16 +1125,42 @@ def gate_explanation(cfg) -> str:
     """The "How it works" paragraph on the limit switch, for the main button's mode
     (``cfg``). Pure."""
     if cfg.exec_cmd:
-        return ("Only continue sessions that hit the limit: has no effect here. Your "
-                "settings run a command at each reset (exec), which types into no "
-                "terminal.")
+        return ("Only continue sessions that hit the limit: changes nothing that is "
+                "sent here. Your settings name a command (exec) that runs at each reset "
+                "without any check of the limits; what it does, typing into a terminal "
+                "included, is up to that command.")
     return ("Only continue sessions that hit the limit: when on, "
             + limit_mode_hint(True, cfg.text, in_help=True).rstrip(".") + ". "
             + gate_detail(cfg)
             + "A session counts as cut off by Claude's last reply or error in its "
               "transcript, so one resumed by hand reads as cut off until Claude "
-              "answers, and a limit message whose reset time can't be read counts as "
-              "reset. When off, " + limit_mode_hint(False, cfg.text))
+              "answers, and a session or weekly limit whose reset time can't be read "
+              "counts as reset (a model's cap never does). When off, " + limit_mode_hint(False, cfg.text))
+
+
+def help_text_height(lines: int, screen_h: int, line_h: int, reserve: int):
+    """``(rows, scrolls)`` for the "How it works" text: all ``lines`` when they fit
+    in the screen's height less ``reserve`` (padding, Close, title bar), else as many
+    as fit (at least 5) and a scroll bar, so no paragraph is out of reach. Pure."""
+    fit = max(5, (screen_h - reserve) // max(1, line_h))
+    return (lines, False) if lines <= fit else (fit, True)
+
+
+def wrapped_lines(text: str, width: int, measure) -> int:
+    """How many lines ``text`` takes wrapped at word breaks into ``width`` (as
+    ``measure`` sizes a string; a blank line counts as one). Pure: Tk's own count of
+    display lines needs the widget on screen, and the window must be sized first."""
+    total = 0
+    for para in text.split("\n"):
+        line, count = "", 1
+        for word in para.split(" "):
+            candidate = word if not line else line + " " + word
+            if line and measure(candidate) > width:
+                count, line = count + 1, word
+            else:
+                line = candidate
+        total += count
+    return total
 
 
 def gate_detail(cfg) -> str:
@@ -2008,7 +2037,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     def render_limit_mode():
         limit_hint.config(text=LIMIT_NOT_SAVED
                           if limit_state["save_failed"] else "")
-        tips[limit_check] = limit_mode_hint(limit_state["on"], app_cfg.text)
+        tips[limit_check] = limit_mode_hint(limit_state["on"], app_cfg.text,
+                                            exec_cmd=app_cfg.exec_cmd)
         watching = controller.is_watching() or controller.is_stopping()
         limit_check.config(
             state="normal" if limit_mode_enabled(watching=watching) else "disabled")
@@ -2146,13 +2176,37 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         win.transient(root)
         body = ttk.Frame(win, style="App.TFrame", padding=24)
         body.pack(fill="both", expand=True)
-        # Close is packed first, at the bottom: text too tall for the screen gives
-        # way, the way out stays (Escape too)
+        # Close is packed first, at the bottom, outside the text: the text scrolls
+        # when the screen is too short for it, the way out stays (Escape too)
         close = ttk.Button(body, text="Close", style="Secondary.TButton",
                            command=win.destroy)
         close.pack(side="bottom", anchor="w", pady=(16, 0))
-        ttk.Label(body, text=how_it_works(app_cfg, limit_state["on"]), style="Body.TLabel",
-                  wraplength=px(440), justify="left").pack(anchor="w")
+        frame = ttk.Frame(body, style="App.TFrame")
+        frame.pack(fill="both", expand=True)
+        body_font = fonts["body"]
+        text = tk.Text(frame, wrap="word", width=max(20, px(440) // body_font.measure("0")),
+                       height=1, relief="flat", borderwidth=0, padx=0, pady=0,
+                       background=palette["bg"], foreground=palette["text"],
+                       font=body_font, cursor="arrow", takefocus=1,
+                       highlightthickness=px(2), highlightcolor=palette["text"],
+                       highlightbackground=palette["bg"])
+        text.insert("1.0", how_it_works(app_cfg, limit_state["on"]))
+        text.config(state="disabled")  # read-only; PageUp/PageDown and arrows scroll it
+        text.pack(side="left", fill="both", expand=True)
+        # Sized to the work area (as the main window is), and placed at its top, so
+        # Close never sits under the task bar or below the screen
+        area = work_area((root.winfo_x(), root.winfo_y()), _BASE_SIZE[0])
+        lines = wrapped_lines(how_it_works(app_cfg, limit_state["on"]),
+                              int(text.cget("width")) * body_font.measure("0"),
+                              body_font.measure)
+        rows, scrolls = help_text_height(lines, area[3] - area[1],
+                                         body_font.metrics("linespace"), px(200))
+        text.config(height=rows)
+        win.geometry("+%d+%d" % (max(area[0], root.winfo_x()), area[1]))
+        if scrolls:
+            bar = ttk.Scrollbar(frame, orient="vertical", command=text.yview)
+            bar.pack(side="right", fill="y")
+            text.config(yscrollcommand=bar.set)
         win.bind("<Escape>", lambda _e: win.destroy())
         close.focus_set()
 

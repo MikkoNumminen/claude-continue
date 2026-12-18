@@ -36,7 +36,8 @@ limit more than 12 hours stale is an abandoned session, not one waiting to be
 nudged). This is the **limit gate**, on by default (`--no-require-limit` turns it
 off). A session's state is read from Claude's last reply or error in its
 transcript, so one resumed by hand still reads as parked until Claude answers, and
-a limit message whose reset time can't be read counts as reset. How finely it tells
+a session or weekly limit whose reset time can't be read counts as reset (a
+model's cap never does). How finely it tells
 sessions apart depends on the mode: on native Windows in continue-all mode
 (`--keystroke-all`, the GUI's default there) each session is judged by the newest
 Claude Code transcript recorded for its working folder, so a session that simply

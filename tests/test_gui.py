@@ -48,6 +48,8 @@ from claude_continue.gui import (
     typed_time_expired,
     settled_field_text,
     dropped_field_text,
+    help_text_height,
+    wrapped_lines,
     timing_explanation,
     recheck_field,
     settle_field,
@@ -1146,7 +1148,8 @@ class TestLimitModeSwitch(unittest.TestCase):
             self.assertIn("recorded for its working folder", text)
             self.assertIn("give the same transcript folder name", text)
             self.assertIn("resumed by hand reads as cut off", text)
-            self.assertIn("reset time can't be read counts as reset", text)
+            self.assertIn("reset time can't be read counts as reset (a model's cap never "
+                          "does)", text)
             # tmux runs first, with the gate for any session (action._resume)
             self.assertIn("can't tell sessions apart",
                           how_it_works(Config(keystroke_all=True, tmux=True), True))
@@ -1163,7 +1166,14 @@ class TestLimitModeSwitch(unittest.TestCase):
         # exec runs before any gate: the switch does nothing there
         text = how_it_works(Config(exec_cmd="x"), True)
         self.assertNotIn("tell sessions apart", text)
-        self.assertIn("has no effect here", text)
+        self.assertIn("changes nothing that is sent here", text)
+        # the switch's tooltip says the same, not a gate that isn't asked
+        for on in (True, False):
+            tip = limit_mode_hint(on, exec_cmd="x")
+            self.assertIn("changes nothing that is sent", tip)
+            self.assertNotIn("session", tip)
+        self.assertIn("up to that command", text)  # it may type into a terminal itself
+        self.assertNotIn("types into no terminal", text.split("\n\n")[1])
         self.assertNotIn("When off", text)
 
     def test_a_failed_save_is_reported_in_the_hint_not_the_shared_note(self):
@@ -1601,6 +1611,24 @@ class TestUpdateWaitsForTheWatch(unittest.TestCase):
 
     def test_it_says_what_to_do(self):
         self.assertIn("Stop watching", UPDATE_WAITS_FOR_WATCH % "v0.16.0")
+
+
+class TestWrappedLines(unittest.TestCase):
+    def test_words_wrap_at_the_width_and_blank_lines_count(self):
+        self.assertEqual(wrapped_lines("aaa bbb ccc", 7, len), 2)  # "aaa bbb" / "ccc"
+        self.assertEqual(wrapped_lines("aaa\n\nbbb", 7, len), 3)
+        self.assertEqual(wrapped_lines("averylongword", 4, len), 1)  # never split
+
+
+class TestHelpTextHeight(unittest.TestCase):
+    def test_text_that_fits_shows_whole(self):
+        self.assertEqual(help_text_height(30, 1080, 20, 200), (30, False))
+
+    def test_text_taller_than_the_screen_scrolls(self):
+        # one label packed whole: on a short screen the last paragraphs, the safety
+        # ones among them, were out of reach
+        self.assertEqual(help_text_height(60, 720, 20, 200), (26, True))
+        self.assertEqual(help_text_height(60, 200, 20, 200), (5, True))  # never under 5
 
 
 class TestDroppedFieldText(unittest.TestCase):
