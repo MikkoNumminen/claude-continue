@@ -80,8 +80,9 @@ class Snapshot:
     unknown: int = 0  # of those, how many transcripts could not be read
     soonest: Optional[datetime] = None  # earliest future reset among `waiting`
     detail: str = ""
-    # Which sessions are `ready` and which `unknown`, by label (working directory, or
-    # pid): lets the loop tell a parked session that went unreadable from another.
+    # Which sessions are `ready` and which `unknown`, by a key that stays with the
+    # session (its process on Windows, else its working directory): lets the loop
+    # tell a parked session that went unreadable from another.
     ready_labels: frozenset = frozenset()
     unknown_labels: frozenset = frozenset()
 
@@ -98,6 +99,11 @@ class Snapshot:
 
 
 def session_states(cfg: Config, now: Optional[datetime] = None) -> list:
+    """``[(label, LimitState)]`` per session (see ``_keyed_states``)."""
+    return [(label, state) for _key, label, state in _keyed_states(cfg, now)]
+
+
+def _keyed_states(cfg: Config, now: Optional[datetime] = None) -> list:
     """``[(label, LimitState)]`` for every session this config would resume.
 
     Windows continue-all can enumerate live Claude processes and read each one's
@@ -117,18 +123,21 @@ def session_states(cfg: Config, now: Optional[datetime] = None) -> list:
             if winterm.dir_skipped(cwd, cfg.skip_dirs):
                 continue  # user-excluded: never counted, never fired at
             label = winterm.dir_label(cwd) or ("pid %s" % inst[1])
-            out.append((label, limits.state_for_cwd(cwd) if cwd else limits.UNKNOWN))
+            # Keyed by process: the label falls back to the pid exactly when the
+            # working directory can't be read, so it can't name a session.
+            out.append(("pid %s" % inst[1], label,
+                        limits.state_for_cwd(cwd) if cwd else limits.UNKNOWN))
         return out
-    return [(winterm.dir_label(cwd) or cwd, state)
+    return [(cwd, winterm.dir_label(cwd) or cwd, state)
             for cwd, state in limits.recent_states(now=now)]
 
 
 def snapshot(cfg: Config, now: Optional[datetime] = None) -> Snapshot:
     """Aggregate ``session_states`` into the counts the watch loop reasons about."""
     now = now or _utc_now()
-    states = session_states(cfg, now)
+    keyed = _keyed_states(cfg, now)
+    states = [(label, state) for _key, label, state in keyed]
     ready = [s for _l, s in states if s.resumable(now)]
-    ready_labels = frozenset(label for label, s in states if s.resumable(now))
     # `capped` first: a model cap is limited with a reset ahead, so the kind-blind
     # waiting() claims it, and the loop would then schedule around a reset it has no
     # business acting on.
@@ -152,8 +161,8 @@ def snapshot(cfg: Config, now: Optional[datetime] = None) -> Snapshot:
         unknown=sum(1 for _l, s in states if not s.known),
         soonest=min(resets) if resets else None,
         detail=limits.summarise(states, now),
-        ready_labels=ready_labels,
-        unknown_labels=frozenset(label for label, s in states if not s.known),
+        ready_labels=frozenset(key for key, _l, s in keyed if s.resumable(now)),
+        unknown_labels=frozenset(key for key, _l, s in keyed if not s.known),
     )
 
 

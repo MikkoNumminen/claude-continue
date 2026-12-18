@@ -335,7 +335,23 @@ class TestLimitGate(unittest.TestCase):
         self.assertTrue(snap.known)
         # which ones, so the loop can tell a parked session gone unreadable
         self.assertEqual((snap.ready_labels, snap.unknown_labels),
-                         (frozenset({"a"}), frozenset({"d"})))
+                         (frozenset({"pid 0"}), frozenset({"pid 3"})))
+
+    def test_a_session_keeps_its_key_when_its_folder_cant_be_read(self):
+        # Its label falls back to "pid N" exactly when the working directory can't be
+        # read; keyed by label, a parked session going unreadable looked like another.
+        parked = limits.LimitState(known=True, limited=True, kind="session",
+                                   reset_at=self.NOW - timedelta(minutes=1))
+        keys = []
+        for cwd in ("D:\\a", ""):
+            with _ForcePlatform("windows"), \
+                 mock.patch("claude_continue.action.winterm.list_claude_instances",
+                            return_value=[self._inst("claude", "7", cwd)]), \
+                 mock.patch("claude_continue.action.limits.state_for_cwd",
+                            return_value=parked):
+                snap = action.snapshot(Config(keystroke_all=True), self.NOW)
+            keys.append(snap.ready_labels | snap.unknown_labels)
+        self.assertEqual(keys, [frozenset({"pid 7"}), frozenset({"pid 7"})])
 
     def test_a_model_cap_is_not_counted_as_a_session_we_are_waiting_on(self):
         # The bug this fixes: with an Opus cap in the list, `blocked` never reached 0,
@@ -382,8 +398,8 @@ class TestLimitGate(unittest.TestCase):
         # re-fire that used to work and call the still-stopped session a success.
         cap = limits.LimitState(known=True, limited=True, kind="model",
                                 reset_at=self.NOW + timedelta(hours=2))
-        with mock.patch("claude_continue.action.session_states",
-                        return_value=[("opus", cap)]):
+        with mock.patch("claude_continue.action._keyed_states",
+                        return_value=[("opus", "opus", cap)]):
             gated = action.snapshot(Config(require_limit=True), self.NOW)
             blind = action.snapshot(Config(require_limit=False), self.NOW)
         self.assertEqual((gated.capped, gated.waiting, gated.blocked), (1, 0, 0))
@@ -396,8 +412,8 @@ class TestLimitGate(unittest.TestCase):
         # makes, so a Snapshot can't contradict the detail string it carries.
         old = limits.LimitState(known=True, limited=True, kind="model",
                                 reset_at=self.NOW - limits.RESUME_WINDOW - timedelta(hours=1))
-        with mock.patch("claude_continue.action.session_states",
-                        return_value=[("opus", old)]):
+        with mock.patch("claude_continue.action._keyed_states",
+                        return_value=[("opus", "opus", old)]):
             snap = action.snapshot(Config(require_limit=True), self.NOW)
         self.assertEqual((snap.capped, snap.waiting, snap.ready), (0, 0, 0))
         self.assertEqual(snap.idle, 1)     # bucketed exactly like an aged-out session cap

@@ -529,7 +529,8 @@ class TestWatchLoop(unittest.TestCase):
                                                  reset_at=cap_reset)),
                   ("web", limits_mod.NOT_LIMITED)]
 
-        with mock.patch("claude_continue.action.session_states", return_value=states):
+        with mock.patch("claude_continue.action._keyed_states",
+                        return_value=[(label, label, st) for label, st in states]):
             watch.run(cfg_obj, clock=fc.now, sleep=fc.sleep, get_block=gb, perform=perform,
                       snapshot=lambda: action_mod.snapshot(cfg_obj, fc.now()),
                       stop=lambda: fc.now() > cap_reset + timedelta(hours=1),
