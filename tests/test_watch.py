@@ -1309,6 +1309,34 @@ class TestATypedTimeWithSessionsParked(unittest.TestCase):
         self.assertEqual(watch.session_floor(None, typed, shown), shown)
         self.assertIsNone(watch.session_floor(None, None, None))
 
+    def test_a_far_typed_time_is_used_up_then_fired_a_buffer_after_it(self):
+        # the wait is split at the typed time (used up, settled 0 reported), then the
+        # fire comes a buffer later on the same plan, not at the estimate's passed time
+        T0, reset, typed_at = utc(2026, 6, 14, 20), utc(2026, 6, 15, 1), utc(2026, 6, 15, 7)
+        local = typed_at.astimezone()
+        fc, fired, events = FakeClock(T0), [], []
+        logger = mock.Mock()
+        logger.info.side_effect = lambda *a, **k: events.append(
+            ("settled", (k.get("extra") or {})["cc_settled_offset"], fc.now()))\
+            if "cc_settled_offset" in (k.get("extra") or {}) else None
+        watch.run(cfg(buffer=90), logger=logger, clock=fc.now, sleep=fc.sleep,
+                  get_block=lambda t: block(1, reset),
+                  perform=lambda c, dry_run=False: fired.append(fc.now())
+                  or events.append(("fired", None, fc.now())) or ["s"],
+                  snapshot=lambda: action_mod.Snapshot(known=False),
+                  stop=lambda: len(fired) >= 1, use_lock=False, max_fires=1,
+                  fire_clock=(local.hour, local.minute), fire_at=typed_at)
+        self.assertEqual(fired, [typed_at + timedelta(seconds=90)])
+        self.assertEqual(events, [("settled", 0, typed_at),
+                                  ("fired", None, typed_at + timedelta(seconds=90))])
+
+    def test_a_negative_buffer_never_continues_before_a_far_typed_time(self):
+        T0, reset, typed_at = utc(2026, 6, 14, 20), utc(2026, 6, 15, 1), utc(2026, 6, 15, 7)
+        local = typed_at.astimezone()
+        plan = watch._next_plan(cfg(buffer=-300), T0, lambda t: block(1, reset), mock.Mock(),
+                                fire_clock=(local.hour, local.minute), fire_at=typed_at)
+        self.assertEqual(plan.target, typed_at)
+
     def test_a_stop_before_the_typed_time_keeps_it(self):
         # Stopped at 07:00: the typed 08:00 hasn't been used, so it isn't reported as
         # settled (the window would drop it, and a restart would continue at once).

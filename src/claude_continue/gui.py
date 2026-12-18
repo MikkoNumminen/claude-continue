@@ -858,7 +858,11 @@ def fire_view(raw_reset, offset_seconds: int, *, watching: bool = False,
     elif clock is not None:
         corrected = _next_local(clock, now)
     mins = int(round(offset_seconds / 60.0))
-    by_user = clock is not None or mins != 0
+    by_user = clock is not None or mins != 0 or (
+        # armed further from the estimate than any correction: a typed time the loop
+        # waits for (still so in its buffer, after the typed time itself is used up)
+        watching and armed is not None and raw_reset is not None
+        and abs((armed - raw_reset).total_seconds()) > schedule.MAX_CORRECTION_S)
     if corrected is not None:
         shown = corrected.strftime("%H:%M")
         # No countdown where nothing is scheduled for that time: a watch that isn't

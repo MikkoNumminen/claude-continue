@@ -2436,6 +2436,15 @@ class TestAFarTypedTimeIsNotDroppedSilently(unittest.TestCase):
         self.assertTrue(gui.recheck_field(clock, None, focused=False, dropped=True))
         self.assertFalse(gui.recheck_field(clock, None, focused=False))
 
+    def test_a_far_typed_time_armed_is_still_set_by_you_in_its_buffer(self):
+        # the typed time is used up at its moment (settled 0), a buffer before the
+        # fire: the hint said "Estimated from your usage" for that buffer
+        raw, armed = utc(2026, 6, 15, 1), utc(2026, 6, 15, 7, 1, 30)
+        hint = fire_view(raw, 0, watching=True, armed=armed, now=utc(2026, 6, 15, 7))[2]
+        self.assertEqual(hint, gui.HINT_SET)
+        self.assertEqual(fire_view(raw, 0, watching=True, armed=raw + timedelta(seconds=90),
+                                   now=utc(2026, 6, 15, 0))[2], gui.HINT_ESTIMATE)
+
     def test_a_watch_shows_a_far_typed_time_it_waits_for(self):
         # it showed the estimate, hours before the time it now waits for
         now, raw, at = utc(2026, 6, 14, 20), utc(2026, 6, 15, 1), utc(2026, 6, 15, 7)

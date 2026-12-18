@@ -148,7 +148,8 @@ def _next_plan(cfg: Config, now: datetime, get_block: BlockGetter, logger,
             _fmt(block.reset_at), _fmt(corrected), round(cfg.reset_offset / 60))
     else:
         reason = "reset %s" % _fmt(block.reset_at)
-    late = fire_at + timedelta(seconds=cfg.buffer) if fire_at is not None else None
+    # (a negative buffer would continue before the typed time: never earlier than it)
+    late = fire_at + timedelta(seconds=max(cfg.buffer, 0)) if fire_at is not None else None
     if far and late is not None and target < late and late not in already:
         # A typed time is a promise not to continue before it (as on the sessions'
         # path): the estimate is waited past, and the typed time stays pending until
