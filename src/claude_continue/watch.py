@@ -29,8 +29,7 @@ from typing import Callable, Optional
 
 from . import action as action_mod
 from . import ccusage as ccusage_mod
-from . import osenv
-from . import schedule
+from . import osenv, schedule
 from .config import Config, clamp_timing
 from .lock import PidLock
 from .log import get_logger

@@ -7,8 +7,10 @@ broadcasting. Stale pidfiles (holder process gone) are reclaimed automatically.
 from __future__ import annotations
 
 import os
+import sys
 import time
 from pathlib import Path
+from typing import IO, Optional
 
 from .osenv import pid_alive as _alive
 from .osenv import process_start_time as _started
@@ -39,28 +41,30 @@ class _Guard:
         self.path = Path(str(path) + ".lock")
         self._clock = clock
         self._nap = nap
-        self._f = None
+        self._f: Optional[IO[str]] = None
 
     def __enter__(self):
-        self._f = open(self.path, "a+")
+        f = open(self.path, "a+")
         deadline = self._clock() + _GUARD_WAIT_S
-        while not _try_lock(self._f):
+        while not _try_lock(f):
             if self._clock() >= deadline:
-                self._f.close()
-                self._f = None
+                f.close()
                 raise OSError("timed out waiting for %s" % self.path)
             self._nap(0.05)
+        self._f = f
         return self
 
     def __exit__(self, *exc):
+        f, self._f = self._f, None
+        if f is None:
+            return
         try:
-            _unlock(self._f)
+            _unlock(f)
         finally:
-            self._f.close()
-            self._f = None
+            f.close()
 
 
-if os.name == "nt":
+if sys.platform == "win32":  # spelled so the type checker picks the branch
     import msvcrt
 
     def _try_lock(f) -> bool:

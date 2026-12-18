@@ -19,8 +19,8 @@ import json
 import os
 import shlex
 import shutil
-import stat
 import ssl
+import stat
 import subprocess
 import sys
 import tempfile
