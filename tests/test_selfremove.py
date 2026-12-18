@@ -126,7 +126,7 @@ class TestRemovalTarget(unittest.TestCase):
 class TestLeftoverPaths(unittest.TestCase):
     def test_the_lock_guard_is_removed_with_the_rest(self):
         from claude_continue.lock import DEFAULT_PIDFILE
-        self.assertIn(str(DEFAULT_PIDFILE) + ".lock", selfremove.leftover_paths())
+        self.assertIn(str(DEFAULT_PIDFILE) + ".lock", selfremove.leftover_files())
 
     def test_backup_notes_go_once_the_backup_is_gone_but_a_kept_backup_stays(self):
         d = tempfile.mkdtemp()
@@ -137,14 +137,34 @@ class TestLeftoverPaths(unittest.TestCase):
         with mock.patch.object(selfremove.update, "is_frozen", return_value=True), \
              mock.patch.object(selfremove.osenv, "is_windows", return_value=True), \
              mock.patch.object(selfremove.sys, "executable", exe):
-            gone = selfremove.leftover_paths()
+            gone = selfremove.leftover_files()
             os.makedirs(old)
-            kept = selfremove.leftover_paths()
+            kept = selfremove.leftover_files()
         notes = {os.path.realpath(old) + update._OLD_DONE_SUFFIX,
                  os.path.realpath(old) + update._OLD_TOLD_SUFFIX}
         self.assertTrue(notes <= set(gone))
         self.assertFalse(notes & set(kept))
         self.assertNotIn(os.path.realpath(old), kept)
+
+
+class TestOnlyPlainFilesGoByName(unittest.TestCase):
+    def test_a_folder_named_like_a_note_is_left_alone(self):
+        # C:\\Tools\\app.old.done could be anyone's folder; it was rmtree'd.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        theirs = os.path.join(d, "app.old.done")
+        os.makedirs(os.path.join(theirs, "keep"))
+        note = os.path.join(d, "watch.pid.lock")
+        open(note, "w").close()
+        with mock.patch.object(selfremove.scheduler, "uninstall", return_value=True), \
+             mock.patch.object(selfremove, "leftover_paths", return_value=[]), \
+             mock.patch.object(selfremove, "leftover_files", return_value=[theirs, note]), \
+             mock.patch.object(selfremove.update, "is_frozen", return_value=False), \
+             mock.patch("claude_continue.winshortcut.unregister"):
+            summary = selfremove.remove(purge_config=True)
+        self.assertTrue(os.path.isdir(os.path.join(theirs, "keep")))
+        self.assertFalse(os.path.exists(note))
+        self.assertEqual(summary["deleted"], [note])
 
 
 class TestRemove(unittest.TestCase):

@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -22,18 +23,34 @@ from .launchd import ERR_LOG_PATH, LOG_PATH
 
 
 def leftover_paths() -> list:
-    """User-data paths a complete removal deletes (besides the agent + bundle):
-    config and logs, the watch lock's guard file (kept between runs by design),
-    and, beside a Windows install, the notes an update leaves about its backup once
-    that backup is gone. A kept backup itself is the user's to delete or restore."""
+    """User-data paths a complete removal deletes (besides the agent + bundle)."""
+    return [str(CONFIG_PATH.parent), str(LOG_PATH), str(ERR_LOG_PATH)]
+
+
+def leftover_files() -> list:
+    """Single files a complete removal deletes, only if each is a plain file (a
+    folder or a link of that name is someone else's): the watch lock's guard file
+    (kept between runs by design) and, beside a Windows install, the notes an
+    update leaves about its backup once that backup is gone. A kept backup itself
+    is the user's to delete or restore."""
     from .lock import DEFAULT_PIDFILE
-    paths = [str(CONFIG_PATH.parent), str(LOG_PATH), str(ERR_LOG_PATH),
-             str(DEFAULT_PIDFILE) + ".lock"]
+    paths = [str(DEFAULT_PIDFILE) + ".lock"]
     if update.is_frozen() and osenv.is_windows():
         old = os.path.dirname(os.path.realpath(sys.executable)) + ".old"
         if not os.path.isdir(old):
             paths += [old + update._OLD_DONE_SUFFIX, old + update._OLD_TOLD_SUFFIX]
     return paths
+
+
+def _remove_plain_file(path: str) -> bool:
+    try:
+        st = os.lstat(path)
+    except OSError:
+        return False
+    if not stat.S_ISREG(st.st_mode) or update._is_link(path):
+        return False
+    os.remove(path)
+    return True
 
 
 def removal_target() -> str | None:
@@ -155,6 +172,12 @@ def remove(*, purge_config: bool = True, logger=None) -> dict:
                     summary["deleted"].append(path)
                 elif os.path.exists(path):
                     os.remove(path)
+                    summary["deleted"].append(path)
+            except OSError as e:
+                log("couldn't delete %s: %s", path, e)
+        for path in leftover_files():
+            try:
+                if _remove_plain_file(path):
                     summary["deleted"].append(path)
             except OSError as e:
                 log("couldn't delete %s: %s", path, e)
