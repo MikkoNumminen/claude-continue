@@ -592,6 +592,31 @@ class TestInstall(unittest.TestCase):
         self.assertIn("or at %s while" % self.path, said)  # only while the name aside is there
         self.assertNotIn("new one at %s" % self.path, said)
 
+    def test_a_cut_off_before_the_old_wrapper_went_back_names_it_aside(self):
+        # cut off as the old one goes back: run.cmd is the new one, the .old the
+        # previous one, and the note must say so (not the other way round)
+        self._old_wrapper()
+        real = os.replace
+
+        def replace(src, dst):
+            if str(src).endswith(".old"):
+                raise KeyboardInterrupt
+            return real(src, dst)
+        with mock.patch("claude_continue.tasksched._run", return_value=_cp(1, err="no")), \
+             mock.patch("claude_continue.tasksched.os.replace", side_effect=replace), \
+             mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            with self.assertRaises(KeyboardInterrupt):
+                tasksched.install(["cc"], [], None)
+        self.assertNotEqual(self._read(), "old wrapper")  # run.cmd holds the new one
+        old = [f for f in self._files() if f.endswith(".old")]
+        self.assertEqual(len(old), 1)
+        aside = os.path.join(os.path.dirname(self.path), old[0])
+        with open(aside) as f:
+            self.assertEqual(f.read(), "old wrapper")
+        said = err.getvalue()
+        self.assertIn("previous wrapper is at %s" % aside, said)
+        self.assertIn("or at %s while %s is there" % (self.path, aside), said)
+
     def test_an_unreadable_first_install_after_create_worked_says_the_task_was_made(self):
         class CutOff(int):  # 0, and an interrupt as it is first tested
             cut = []
