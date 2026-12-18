@@ -688,6 +688,10 @@ def windows_dir_swap_script(install_dir: str, new_tree: str, relaunch: bool, *,
         'del "%s" >NUL 2>&1' % (old + _OLD_TOLD_SUFFIX),
         # clear any stale backup, then move the live install dir aside.
         'rmdir /S /Q "%s" >NUL 2>&1' % old,
+        # A backup that wouldn't go (a file in it held open) must stop the swap:
+        # `move` onto a folder that exists puts the install INSIDE it, where a later
+        # cleanup of the backup would delete it.
+        'if exist "%s" goto ccrelaunch' % old,
         'move /Y "%s" "%s" >NUL 2>&1' % (install_dir, old),
         # move-aside didn't free the path (the dir is held open) -> in-place fallback
         # instead of bailing un-updated.
@@ -919,6 +923,29 @@ def _apply_windows_dir(zip_path: str, tmp: str, relaunch: bool, target_version: 
     return exe
 
 
+def _reap_backup_under_swap_lock(install: str, old: str, done: str) -> None:
+    """Delete a marked backup while holding the swap helper's own lock: unlocked, a
+    helper starting meanwhile could clear the marker and make a NEW backup at the
+    same path, the swap's only intact copy, and this would delete that. Skipped
+    while another holds the lock (a swap under way); the next launch tries again."""
+    lock = install + _SWAP_LOCK_SUFFIX
+    try:
+        os.mkdir(lock)
+    except OSError:
+        return
+    try:
+        with open(os.path.join(lock, "owner"), "w") as f:
+            f.write(_SWAP_LOCK_OWNER + "\n")
+        if os.path.isfile(done):  # re-read under the lock
+            shutil.rmtree(old, ignore_errors=True)
+    finally:
+        try:
+            os.remove(os.path.join(lock, "owner"))
+            os.rmdir(lock)
+        except OSError:
+            pass  # left with our owner note: Update says what it is
+
+
 def cleanup_stale_update() -> str | None:
     """Tidy up after a previous Windows self-update; return a one-line warning if
     the last update silently failed, else None. Best-effort; never raises.
@@ -945,7 +972,7 @@ def cleanup_stale_update() -> str | None:
         # cases <install>.old is the only intact copy.
         if os.path.isdir(old):
             if os.path.isfile(exe) and os.path.isfile(done):
-                shutil.rmtree(old, ignore_errors=True)
+                _reap_backup_under_swap_lock(install, old, done)
             elif not os.path.exists(told):
                 # Once: a backup left by an older build's swap (which wrote no marker)
                 # is kept for good, and saying so at every launch helps no one. No

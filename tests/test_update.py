@@ -549,6 +549,21 @@ class TestWindowsDirSwapScriptLive(unittest.TestCase):
         swap = [i for i, ln in enumerate(lines) if ln.startswith('move /Y "C:\\app" ')]
         self.assertTrue(swap and note[0] < swap[0], swap)
 
+    def test_a_backup_that_will_not_go_stops_the_swap(self):
+        # A file in the old backup held open: rmdir leaves the folder, and `move`
+        # put the live install inside it, where the next cleanup deleted it.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install, new = self._make_trees(d)
+        old = install + ".old"
+        os.makedirs(old)
+        open(old + update._OLD_DONE_SUFFIX, "w").close()
+        held = open(os.path.join(old, "held.dll"), "w")
+        self.addCleanup(held.close)
+        self._run_script(d, install, new)
+        self.assertEqual(self._read(install, "claude-continue.exe"), "OLD")  # untouched
+        self.assertFalse(os.path.exists(os.path.join(old, "app")))           # not moved in
+
     def test_a_swap_removes_its_own_lock(self):
         d = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, d, True)
@@ -787,6 +802,33 @@ class TestPrivateHelperScripts(unittest.TestCase):
             self.assertIn("%~dp0cc-", script)
 
     def test_spawned_update_helper_is_not_at_the_old_fixed_path(self):
+        # The update itself, end to end up to the spawn: each launch gets a script
+        # in a private folder of its own.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "app")
+        os.makedirs(install)
+        exe = os.path.join(install, "claude-continue.exe")
+        open(exe, "w").close()
+        zp = os.path.join(d, "release.zip")
+        with zipfile.ZipFile(zp, "w") as zf:
+            zf.writestr("claude-continue/claude-continue.exe", "NEW")
+        scripts = []
+        with mock.patch("claude_continue.update.sys.executable", exe), \
+             mock.patch.object(update, "assert_app_only_folder"), \
+             mock.patch.object(update.osenv, "no_window_kwargs", return_value={}), \
+             mock.patch("claude_continue.update.subprocess.Popen") as popen:
+            for run in ("one", "two"):
+                tmp = os.path.join(d, run)
+                os.makedirs(tmp)
+                update._apply_windows_dir(zp, tmp, relaunch=False)
+                scripts.append(popen.call_args[0][0][2])
+        self.assertNotEqual(scripts[0], scripts[1])
+        for s in scripts:
+            self.assertTrue(os.path.isfile(s))
+            self.assertNotEqual(os.path.dirname(s), tempfile.gettempdir())
+
+    def test_spawned_remove_helper_is_not_at_the_old_fixed_path(self):
         from claude_continue import selfremove
         with mock.patch.object(selfremove.osenv, "is_macos", return_value=False), \
              mock.patch.object(selfremove.osenv, "no_window_kwargs", return_value={}), \
@@ -1079,6 +1121,38 @@ class TestCleanupStaleUpdate(unittest.TestCase):
         self.assertFalse(os.path.exists(old))  # leftover dir removed
         self.assertFalse(os.path.exists(old + update._OLD_DONE_SUFFIX))  # and its marker
         self.assertTrue(os.path.exists(exe))   # the live exe untouched
+
+    def _cleanup_frozen(self, exe):
+        with mock.patch("claude_continue.update.is_frozen", return_value=True), \
+             mock.patch("claude_continue.update.sys.executable", exe), \
+             mock.patch("claude_continue.update.osenv.detect", return_value="windows"):
+            return update.cleanup_stale_update()
+
+    def _marked_backup(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "install")
+        os.makedirs(install)
+        exe = os.path.join(install, "claude-continue.exe")
+        open(exe, "w").close()
+        old = install + ".old"
+        os.makedirs(old)
+        open(old + update._OLD_DONE_SUFFIX, "w").close()
+        return install, exe, old
+
+    def test_a_marked_backup_is_kept_while_a_swap_holds_the_lock(self):
+        # The swap under way may have just made that very path its new backup.
+        install, exe, old = self._marked_backup()
+        os.mkdir(install + update._SWAP_LOCK_SUFFIX)
+        self._cleanup_frozen(exe)
+        self.assertTrue(os.path.isdir(old))
+        self.assertTrue(os.path.isdir(install + update._SWAP_LOCK_SUFFIX))  # not ours
+
+    def test_reaping_a_backup_leaves_no_lock_behind(self):
+        install, exe, old = self._marked_backup()
+        self._cleanup_frozen(exe)
+        self.assertFalse(os.path.exists(old))
+        self.assertFalse(os.path.exists(install + update._SWAP_LOCK_SUFFIX))
 
     def test_keeps_old_dir_without_the_done_marker(self):
         # A robocopy that failed partway leaves the new exe without its _internal folder
