@@ -51,7 +51,9 @@ one-dir install **folder** (the exe's parent). On Windows that folder is deleted
 — and, by Update, moved aside — only when it holds the app and nothing else
 (`claude-continue.exe`, `_internal\`, the update stamp); a folder shared with
 other files is refused, and so is a `%`-bearing (cmd-unsafe) path. A failed
-self-delete is surfaced, not hidden.
+self-delete is surfaced, not hidden. When a step before it fails (the agent, the
+settings), the app is kept, so an agent that is still there doesn't point at a
+missing app.
 
 ## Supported versions
 

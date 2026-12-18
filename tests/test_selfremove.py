@@ -153,7 +153,8 @@ class TestOnlyTheAppsOwnFolderIsDeleted(unittest.TestCase):
         spawn.assert_not_called()
         self.assertFalse(summary["bundle_scheduled"])
         self.assertTrue(summary["kept"])
-        self.assertTrue(logged[-1].startswith(selfremove.BUNDLE_NOT_SCHEDULED))
+        # the keep is said by the front ends, not logged as another failure
+        self.assertEqual(logged, ["agent removal failed: access denied"])
 
 
 class TestRemovalTarget(unittest.TestCase):

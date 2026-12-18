@@ -218,9 +218,7 @@ def remove(*, purge_config: bool = True, logger=None) -> dict:
     if target and failed:
         # DECISION U28: a step above failed (the agent may still point at this
         # app): keep the app, so the agent still runs and Remove can run again.
-        summary["kept"] = True
-        log("%s: a step above failed, so the app is kept; run Remove again",
-            BUNDLE_NOT_SCHEDULED)
+        summary["kept"] = True  # each front end says so
     elif target:
         try:
             _spawn_self_delete(target)

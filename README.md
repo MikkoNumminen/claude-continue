@@ -258,7 +258,8 @@ The **Remove app…** button removes claude-continue **completely** — after a
 confirmation it stops watching, removes the background agent, deletes your
 settings + logs, and deletes the app bundle itself (a detached helper removes
 the bundle once the app quits). The CLI equivalent is `claude-continue uninstall
---app`.
+--app`. If a step before that fails (the agent can't be removed, say), the app is
+kept and Remove can run again.
 
 ### Standalone macOS app (no Python required)
 
