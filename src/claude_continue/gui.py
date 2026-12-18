@@ -1144,8 +1144,9 @@ def timing_explanation(cfg) -> str:
              else "%s after it (the buffer)" % _span(cfg.buffer))
     return ("Nothing is typed into a terminal before the time shown. Before you start, the "
             "time is the reset; the app continues %s, at once if that has passed, and "
-            "while watching the time shown is that moment. When usage shows no window "
-            "and the sessions report their reset, it continues at the time shown. A time "
+            "while watching the time shown is that moment. On Windows, with “Only "
+            "continue sessions that hit the limit” on, when usage shows no window and "
+            "the sessions report their reset, it continues at the time shown. A time "
             "you typed is never continued before." % after)
 
 

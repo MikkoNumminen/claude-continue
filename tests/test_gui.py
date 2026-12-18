@@ -1744,6 +1744,9 @@ class TestWindowWords(unittest.TestCase):
         self.assertIn("continues at the reset", timing_explanation(Config(buffer=0)))
         self.assertIn("sessions report their reset, it continues at the time shown",
                       timing_explanation(Config(buffer=90)))
+        # only there do the sessions start a continue (watch._sessions_can_drive)
+        self.assertIn("On Windows, with “Only continue sessions that hit the limit” on, "
+                      "when usage shows no window", timing_explanation(Config(buffer=90)))
 
     def test_how_it_works_carries_what_moved_out_of_the_window(self):
         text = how_it_works(Config(keystroke_all=True), True)
