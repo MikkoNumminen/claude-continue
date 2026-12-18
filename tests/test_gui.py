@@ -1370,11 +1370,15 @@ class TestResumeAfterUpdate(unittest.TestCase):
                 "clock": [9, 5], "require_limit": True, "written": 1000.0}
         bad = [{"require_limit": None}, {"require_limit": 0}, {"quota": 0},
                {"clock": [25, 0]}, {"clock": [9]}, {"offset": True}, {"offset": 10 ** 9},
-               {"written": float("nan")}, {"written": "1000"}]
+               {"written": float("nan")}, {"written": "1000"}, {"written": 10 ** 400}]
         for change in bad:
             self.path.write_text(json.dumps(dict(good, **change)), encoding="utf-8")
             self.assertIsNone(self._take(), change)
             self.assertFalse(self.path.exists(), change)
+        for key in good:  # each field missing in turn
+            self.path.write_text(json.dumps({k: v for k, v in good.items() if k != key}),
+                                 encoding="utf-8")
+            self.assertIsNone(self._take(), key)
         for raw in (b"{not json", b"\xff\xfe\x00", b"[]"):
             self.path.write_bytes(raw)
             self.assertIsNone(self._take(), raw)

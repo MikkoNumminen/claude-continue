@@ -1052,6 +1052,8 @@ def update_prompt_text(info, *, watching: bool) -> str:
 # DECISION U3: a watch an update interrupted is started again by the new version.
 RESUME_NOTE = CONFIG_PATH.parent / "resume-watch.json"
 _RESUME_WITHIN_S = 15 * 60
+_RESUME_KEYS = {"version", "fingerprint", "quota", "offset", "clock", "require_limit",
+                "written"}
 
 
 def config_fingerprint(cfg) -> str:
@@ -1113,8 +1115,8 @@ def take_resume_note(path, *, now: float, version: str, fingerprint: str):
     def is_int(v):
         return isinstance(v, int) and not isinstance(v, bool)
 
-    if not isinstance(note, dict):
-        return None
+    if not isinstance(note, dict) or set(note) != _RESUME_KEYS:
+        return None  # a missing field must not read as its default
     written: Any = note.get("written")
     offset: Any = note.get("offset")
     clock: Any = note.get("clock")
@@ -1123,8 +1125,13 @@ def take_resume_note(path, *, now: float, version: str, fingerprint: str):
             and isinstance(note.get("quota"), bool)
             and isinstance(note.get("require_limit"), bool)
             and is_int(offset) and abs(offset) <= 24 * 3600
-            and (is_int(written) or isinstance(written, float)) and math.isfinite(written)
-            and 0 <= now - written <= _RESUME_WITHIN_S):
+            and (is_int(written) or isinstance(written, float))):
+        return None
+    try:
+        written = float(written)  # a huge integer raises here, not below
+    except OverflowError:
+        return None
+    if not (math.isfinite(written) and 0 <= now - written <= _RESUME_WITHIN_S):
         return None
     if clock is not None:
         if not (isinstance(clock, list) and len(clock) == 2 and all(map(is_int, clock))
@@ -1132,7 +1139,7 @@ def take_resume_note(path, *, now: float, version: str, fingerprint: str):
             return None
         clock = (clock[0], clock[1])
     return {"quota": note["quota"], "offset": offset, "clock": clock,
-            "require_limit": note["require_limit"], "written": float(written)}
+            "require_limit": note["require_limit"], "written": written}
 
 
 def drop_resume_note(path) -> None:
@@ -2034,7 +2041,14 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             root.after(0, show_notice, "Watch warning", warning[1])
         root.after(1000, refresh)
 
+    resume_job: dict[str, Any] = {"id": None}
+
     def start_watch(quota, not_before=None):
+        if not_before is None and resume_job["id"] is not None:
+            # A start by hand overrides the resume still waiting to run: after a
+            # Start and a Stop, it would otherwise start a watch nobody asked for.
+            root.after_cancel(resume_job["id"])
+        resume_job["id"] = None
         if controller.is_watching() or controller.is_stopping():
             return
         # Commit whatever is currently typed in the "Fire at" field FIRST. The offset
@@ -2216,7 +2230,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                                   fingerprint=config_fingerprint(app_cfg),
                                   quota=watch_mode["quota"], offset=watch_mode["offset"],
                                   clock=watch_mode["clock"],
-                                  require_limit=limit_state["on"], now=time.time())
+                                  require_limit=watch_mode["require_limit"], now=time.time())
             upd["msg"] = "updated — restarting…"
             upd["phase"] = "quitting"
             controller.request_stop()
@@ -2321,7 +2335,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         limit_var.set(resumed["require_limit"])
         controller.record("resuming the watch an update interrupted")
         handed_over = datetime.fromtimestamp(resumed["written"], timezone.utc)
-        root.after(3000, lambda: start_watch(resumed["quota"], not_before=handed_over))
+        resume_job["id"] = root.after(
+            3000, lambda: start_watch(resumed["quota"], not_before=handed_over))
     root.after(30000, poll_loop)
     root.after(_SESSION_POLL_IDLE_MS, sessions_loop)
     root.after(500, update_poll)
