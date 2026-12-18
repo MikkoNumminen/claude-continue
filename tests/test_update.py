@@ -916,6 +916,36 @@ class TestUpdateMovesOnlyTheAppsOwnFolder(unittest.TestCase):
         self.assertGreater(os.path.getmtime(lock), time.time() - 600)  # still fresh
         self.assertEqual([n for n in os.listdir(d) if ".reclaim-" in n], [])
 
+    def test_an_empty_lock_is_stale_after_a_minute(self):
+        # its time may say new after a failed removal; a helper never leaves its
+        # lock empty for longer than it takes to write the note
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "app")
+        self._lock_with(install, None, 120)
+        self.assertTrue(update.reclaim_stale_swap_lock(install))
+        install2 = os.path.join(d, "app2")
+        lock2 = self._lock_with(install2, None, 5)
+        self.assertFalse(update.reclaim_stale_swap_lock(install2))
+        self.assertTrue(os.path.isdir(lock2))
+
+    def test_a_file_appearing_during_removal_is_not_ours(self):
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        install = os.path.join(d, "app")
+        self._lock_with(install, None, 7200)
+        real_rmdir = os.rmdir
+
+        def write_then_fail(path):
+            with open(os.path.join(path, "theirs.txt"), "w") as f:
+                f.write("x")
+            return real_rmdir(path)
+
+        with mock.patch("claude_continue.update.os.rmdir", write_then_fail):
+            self.assertFalse(update.reclaim_stale_swap_lock(install))
+        lock = install + update._SWAP_LOCK_SUFFIX
+        self.assertTrue(os.path.isfile(os.path.join(lock, "theirs.txt")))
+
     def test_an_empty_stale_lock_is_reclaimed(self):
         # a helper killed between mkdir and writing its note: rmdir loses nothing
         d = tempfile.mkdtemp()

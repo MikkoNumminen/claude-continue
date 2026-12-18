@@ -781,6 +781,7 @@ _OLD_TOLD_SUFFIX = ".told"  # the "kept the backup" warning was shown
 # <install>.swap: a folder a swap helper holds while it works (see the script).
 _SWAP_LOCK_SUFFIX = ".swap"
 _SWAP_LOCK_STALE_S = 3600
+_EMPTY_LOCK_STALE_S = 60
 _SWAP_LOCK_OWNER = "claude-continue update"
 
 
@@ -789,11 +790,15 @@ def _ours_and_stale(lock: str) -> bool:
     hour old holding nothing, or only our owner note. Raises OSError if unreadable."""
     if _is_link(lock) or not os.path.isdir(lock):
         return False
-    if time.time() - os.path.getmtime(lock) < _SWAP_LOCK_STALE_S:
-        return False
+    age = time.time() - os.path.getmtime(lock)
     held = os.listdir(lock)
     if held == []:
-        return True
+        # A helper writes its note right after taking the lock and deletes it right
+        # before letting go, so one empty for a minute was left by a killed helper,
+        # whatever its time says (a failed removal can leave it looking new).
+        return age > _EMPTY_LOCK_STALE_S
+    if age < _SWAP_LOCK_STALE_S:
+        return False
     owner = os.path.join(lock, "owner")
     if held != ["owner"] or _is_link(owner):
         return False
@@ -806,7 +811,8 @@ def reclaim_stale_swap_lock(install: str) -> bool:
     over an hour old that holds nothing but our owner note, or nothing at all, was
     left by a helper that was killed (a swap takes seconds): it is removed. A fresh
     lock, a link, or a folder of that name with anything else in it is left alone,
-    and False. Raises OSError when it is ours to remove but can't be removed.
+    and False, as is one where something of someone else's appeared while it was
+    being removed. Raises OSError when it is ours to remove but can't be removed.
 
     It is first renamed to a name only this call knows (atomic), and checked and
     removed there: nothing another process does to ``<install>.swap`` meanwhile, a
@@ -839,12 +845,24 @@ def reclaim_stale_swap_lock(install: str) -> bool:
             os.remove(owner)
         os.rmdir(claimed)
     except OSError:
-        # Put it back as it was found, still stale, so the next click tries again.
+        # Put it back as it was found, still stale, so the next click tries again
+        # (and if the time can't be set, it is empty now: stale after a minute).
+        back = claimed
         try:
             os.utime(claimed, (stamp, stamp))
+        except OSError:
+            pass
+        try:
             os.rename(claimed, lock)
+            back = lock
         except OSError:
             pass  # stays under its claimed name, out of the next update's way
+        try:
+            theirs = os.listdir(back) not in ([], ["owner"])
+        except OSError:
+            theirs = False
+        if theirs:
+            return False  # something of someone else's appeared in it: not ours now
         raise
     return True
 
