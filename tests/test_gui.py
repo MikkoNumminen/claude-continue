@@ -152,6 +152,22 @@ class TestWatchController(unittest.TestCase):
         self.assertTrue(_wait(lambda: not c.is_watching()))
         self.assertFalse(c.is_stopping())
 
+    def test_a_typed_time_and_its_instant_reach_the_loop_together(self):
+        # Without the instant, the loop took the next HH:MM after Start: a Start a
+        # moment after it made parked sessions wait a day.
+        seen = []
+
+        def runner(cfg, *, logger, stop, sleep, use_lock, **kw):
+            seen.append(kw)
+
+        at = datetime(2026, 6, 14, 8, tzinfo=timezone.utc)
+        c = WatchController(runner=runner)
+        c.start(object(), fire_clock=(8, 0), fire_at=at)
+        self.assertTrue(_wait(lambda: seen and not c.is_watching()))
+        c.start(object())
+        self.assertTrue(_wait(lambda: len(seen) == 2 and not c.is_watching()))
+        self.assertEqual(seen, [{"fire_clock": (8, 0), "fire_at": at}, {}])
+
     def test_double_start_is_noop(self):
         calls = []
 
@@ -1681,7 +1697,7 @@ class TestResetCommitState(unittest.TestCase):
         # Shift or an arrow on a passed 08:00 mustn't move it to tomorrow.
         self.assertFalse(key_edited("08:00", "08:00"))
         self.assertTrue(key_edited("08:00", "08:0"))
-        self.assertFalse(key_edited("08:00", None))
+        self.assertFalse(key_edited("08:00", None))  # the key-down wasn't seen
 
     def test_an_unedited_time_under_the_cursor_can_expire(self):
         # Typed 08:00, cursor left in the field: at 08:10 it is dropped for the

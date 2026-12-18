@@ -466,9 +466,10 @@ def run(
         else:
             action_label = "send %r" % cfg.text
         logger.info("watch started (action: %s)", action_label)
-        # A typed time, as the instant it named when the watch started: the floor for
-        # a fire the sessions start with no window. Fixed once, so a retry a minute
-        # after it isn't put off to the same time tomorrow.
+        # A typed time, as the instant it named when it was typed (``fire_at``, from
+        # the window), else the next HH:MM after the start: the floor for a fire the
+        # sessions start with no window. Fixed once, so a retry a minute after it
+        # isn't put off to the same time tomorrow.
         typed_floor = (fire_at if fire_at is not None
                        else schedule.next_clock(clock(), fire_clock[0], fire_clock[1])
                        if fire_clock is not None else None)

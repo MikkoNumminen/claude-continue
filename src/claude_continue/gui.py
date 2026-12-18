@@ -1012,10 +1012,10 @@ def typed_instant(clock, old_clock, old_at, now: datetime, *, edited: bool = Fal
     return schedule.next_clock(now, clock[0], clock[1])
 
 
-def key_edited(text: str, last_text) -> bool:
-    """Whether a key changed the field's text since the last key (``last_text``,
-    None before any key: the first key read isn't taken as an edit). Pure."""
-    return last_text is not None and text != last_text
+def key_edited(text: str, text_before) -> bool:
+    """Whether a key changed the field's text (``text_before``: as it was when the
+    key went down; None when that wasn't seen, which isn't taken as an edit). Pure."""
+    return text_before is not None and text != text_before
 
 
 def field_shows_clock(text: str, clock) -> bool:
@@ -1427,7 +1427,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     # "clock": an (hour, minute) typed while there was no estimate (reset_commit_state)
     override: dict[str, Any] = {"offset": _seed_offset, "bad": False, "clock": None,
                                 "entered": _seed_offset, "clock_at": None,
-                                "last_text": None}
+                                "text_before_key": None}
     # "seen": largest content size the window has been fitted to, None until the first
     # fit; "capped": see capped_in; "told"/"warned": the watch error, and whether the current run of warnings,
     # was already taken care of (see tell_if_hidden)
@@ -1974,8 +1974,11 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                                                   override["offset"], override["clock"],
                                                   now=datetime.now(timezone.utc),
                                                   in_force=override["entered"])
-        override["clock_at"] = typed_instant(clock, override["clock"], override["clock_at"],
-                                             datetime.now(timezone.utc), edited=edited)
+        # Renewed only when the text names that very time: an emptied field or a
+        # typo keeps the pending clock, and must not move it to tomorrow.
+        override["clock_at"] = typed_instant(
+            clock, override["clock"], override["clock_at"], datetime.now(timezone.utc),
+            edited=edited and error is None and field_shows_clock(reset_entry.get(), clock))
         override["offset"], override["clock"] = offset, clock
         override["bad"] = error is not None
         if error is not None:
@@ -2012,14 +2015,17 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     reset_entry.bind("<FocusOut>", commit_reset_time)
     # Checked as it is typed: the error, the countdown and the button's time follow
     # the field, not the last time it was left.
-    def commit_on_key(_e):
-        # An edit only when the text changed: Shift or an arrow key on a time whose
-        # moment has passed mustn't move it to tomorrow.
-        text = reset_entry.get()
-        changed = key_edited(text, override["last_text"])
-        override["last_text"] = text
-        commit_reset_time(edited=changed)
+    def note_text_before_key(_e):
+        override["text_before_key"] = reset_entry.get()
 
+    def commit_on_key(_e):
+        # An edit only when this key changed the text: Shift or an arrow key on a
+        # time whose moment has passed mustn't move it to tomorrow (nor the field
+        # having been repainted since the last key).
+        commit_reset_time(edited=key_edited(reset_entry.get(), override["text_before_key"]))
+        override["text_before_key"] = None
+
+    reset_entry.bind("<KeyPress>", note_text_before_key, add="+")
     reset_entry.bind("<KeyRelease>", commit_on_key)
     reset_estimate_btn.config(command=use_estimate)
 

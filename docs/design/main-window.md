@@ -64,6 +64,13 @@ way; an empty label takes no space (`grid_remove`).
   named when typed, drops it too, so later windows use the estimate and a restart
   doesn't read it as the same time tomorrow. In the hour the clocks skip, a typed
   time runs at the later reading (03:30 at 04:30), and the field says so.
+  The window keeps the instant a typed time named when typed and hands it to the
+  loop. Typed again after that instant (a key that changes the text to that time),
+  it names the next day's; an emptied field, a typo or a key that changes nothing
+  keeps the old one. With the cursor in the field, an edit in progress isn't
+  dropped when its time passes, but Start takes the field as it is and drops a
+  passed time; an invalid entry is never dropped, so its error and the disabled
+  Start stay.
   A newly typed time already past is refused ("That time has passed"); a
   correction already in force is not, as the shown time is re-committed at Start.
   "In force" is the correction last settled by Return, Start, "Use estimate" or a
