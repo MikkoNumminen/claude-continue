@@ -185,12 +185,15 @@ class TestUninstall(unittest.TestCase):
         # a task made elevated can be missing from a listing the user may run
         wp = mock.Mock()
         wp.exists.return_value = True
+        wp.__str__ = lambda _self: r"C:\cfg\run.cmd"
         with mock.patch("claude_continue.tasksched._run",
                         side_effect=[_cp(1, "", "denied"), _cp(0, '"\\Other","N/A","Ready"\n')]), \
              mock.patch("claude_continue.tasksched.wrapper_path", return_value=wp):
-            with self.assertRaises(RuntimeError):
+            with self.assertRaises(RuntimeError) as cm:
                 tasksched.uninstall()
         wp.unlink.assert_not_called()
+        # the way out when the task is in fact gone (deleted by hand)
+        self.assertIn(r"delete C:\cfg\run.cmd and run this again", str(cm.exception))
 
     def test_output_in_another_code_page_is_read(self):
         # schtasks.exe under WSL answers in the console code page: not UTF-8

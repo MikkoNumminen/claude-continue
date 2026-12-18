@@ -177,10 +177,16 @@ def uninstall(purge=False) -> bool:
         # deleted only after a delete that worked, so it marks a task that may be
         # there. (Messages are localized: no text is matched.)
         listing = _run([_schtasks(), "/query", "/fo", "csv", "/nh"])
-        if (listing.returncode != 0 or _listed(listing.stdout)
-                or wrapper_path().exists()):
-            raise RuntimeError("schtasks /delete failed (%d): %s" % (
-                proc.returncode, (proc.stderr or proc.stdout or "").strip()))
+        listed = listing.returncode != 0 or _listed(listing.stdout)
+        if listed or wrapper_path().exists():
+            why = "schtasks /delete failed (%d): %s" % (
+                proc.returncode, (proc.stderr or proc.stdout or "").strip())
+            if not listed:
+                # Not in a listing, but the wrapper is: a task we may not read, or
+                # one already gone (deleted by hand, or an install that failed).
+                why += (". If you removed the %s task yourself, delete %s and run "
+                        "this again." % (TASK_NAME, wrapper_path()))
+            raise RuntimeError(why)
     # also clean up the wrapper script we wrote at install time
     try:
         wrapper_path().unlink()

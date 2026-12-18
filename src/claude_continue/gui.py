@@ -166,6 +166,15 @@ class WatchController:
         if thread is not None:
             thread.join(timeout)
 
+    def close_log(self) -> None:
+        """Close the log file and stop writing to it. Remove calls this before it
+        deletes the settings folder the log lives in: on Windows a file held open
+        can't be deleted, and the folder stayed."""
+        for handler in list(self._logger.handlers):
+            if isinstance(handler, logging.FileHandler):
+                self._logger.removeHandler(handler)
+                handler.close()
+
     def record(self, message: str) -> None:
         """Write ``message`` to the GUI log without it counting as a watch event."""
         self._logger.info("%s", message)
@@ -1812,6 +1821,10 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         def work():
             try:
                 from . import selfremove
+                # Off the UI thread: let the watch end (it logs to the settings
+                # folder), then let go of the log file, or Windows keeps the folder.
+                controller.stop(timeout=30)
+                controller.close_log()
                 errs = []
                 summary = selfremove.remove(
                     purge_config=True,

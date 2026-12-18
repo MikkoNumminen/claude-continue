@@ -1,4 +1,6 @@
 import os
+import shutil
+import tempfile
 import threading
 import time
 import unittest
@@ -84,6 +86,22 @@ class _ForcePlatform:
             os.environ.pop(osenv.PLATFORM_ENV, None)
         else:
             os.environ[osenv.PLATFORM_ENV] = self._old
+
+
+class TestCloseLog(unittest.TestCase):
+    def test_the_log_file_can_be_deleted_after(self):
+        # The window held gui.log open in the settings folder: on Windows Remove
+        # could never delete the folder, and (U28) kept the app every time.
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        path = os.path.join(d, "gui.log")
+        c = WatchController(runner=lambda *a, **k: None, log_path=path)
+        c.record("hello")
+        c.close_log()
+        os.remove(path)  # raises on Windows while the file is open
+        self.assertFalse(os.path.exists(path))
+        c.record("after")  # nothing reopens it
+        self.assertFalse(os.path.exists(path))
 
 
 class TestWatchController(unittest.TestCase):

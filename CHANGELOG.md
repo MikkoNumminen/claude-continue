@@ -83,7 +83,9 @@ built as separate commits the owner may leave out.
   and the settings went when a step failed; run from source, it shows the failures
   before it closes. On Windows a task that can't be deleted (access denied, a
   timeout) is now an error, not "nothing to uninstall": it counts as absent only
-  when a listing of every task that ran lacks it and no wrapper of ours is left. A settings folder left behind is
+  when a listing of every task that ran lacks it and no wrapper of ours is left
+  (the error says which file to delete if you removed the task yourself). The
+  window lets go of its own log before Remove deletes the folder it is in. A settings folder left behind is
   reported, not called deleted, and `uninstall --app` exits 1 when any step failed
   or the app stayed.
 - **Huge numbers in the config, a repeat interval under a minute and impossible clock
