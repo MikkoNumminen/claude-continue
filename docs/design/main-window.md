@@ -1,0 +1,91 @@
+# The main window — design rules
+
+For an AI or a person changing `gui.py`. The window was rebuilt in December 2026
+(audit `docs/audits/audit-2026-12-18.md`, finding T1 and the window redesign). Keep these
+rules; each has a test or a reason.
+
+## What it must show at a glance
+
+1. **Whether it is watching.** The header: a dot and "Not watching" / "Watching".
+2. **When it continues.** "CONTINUE AT" and the time, the largest text in the window
+   (28 pt bold), with the time left beside it ("in 2h 13m").
+3. **What happens then.** The main button says it: "Wait until 19:42, then continue".
+   The line under it says it sends nothing now.
+
+## Layout
+
+Top to bottom, left-aligned, one column:
+
+| Row | Content | Gives way when short? |
+| --- | --- | --- |
+| header | status dot + status | yes (last) |
+| caption | "CONTINUE AT" | yes |
+| time row | entry · time left · "Use estimate" (only when a time was typed) | no |
+| hint | where the time comes from, or the input error | yes (last when it is an error) |
+| limit | "Only continue sessions that hit the limit" checkbox | no |
+| limit hint | only when the setting couldn't be saved | yes |
+| action | the main button, or while watching: "Watching · continues at HH:MM" + "Stop watching" | no |
+| note | "Sends nothing until then." | yes |
+| sessions card | the Claude instances list | yes (first) |
+| quota | "Keep a usage window open" | no |
+| update status | version line | yes |
+| footer | "How it works" link · Update · "Remove app…" | no |
+
+The order in which text gives way is `giving_order` in `gui.run`. Controls never give
+way; an empty label takes no space (`grid_remove`).
+
+## Rules
+
+- **One primary action**, the only element in the accent colour. Secondary buttons are
+  quiet (no fill); the footer link has no colour until hovered (then the text colour).
+- **Text budget**: at most 25 words of helper text in the main view
+  (`TestWindowWords`). No paragraph. At most one short line per control. The rest is
+  behind "How it works" (`how_it_works`) or in tooltips (shown on hover and on
+  keyboard focus).
+- **The time field is editable whenever not watching** (`reset_controls_state`), with
+  or without an estimate. A time typed before the estimate arrives is kept and turned
+  into the correction when it does (`reset_commit_state`, `settle_clock`).
+- **A typed time is checked as you type.** The error replaces the hint, in the warning
+  colour; the time left is blanked and the main button is disabled until it is fixed.
+  *(Decision T12:)* a time more than five hours from the estimate is refused.
+- **Contrast** at least 4.5:1 for every text colour on the background it is drawn on
+  (`test_every_text_colour_clears_aa_where_it_is_drawn`).
+- **Keyboard**: every control is reachable with Tab and has a visible focus ring
+  (text colour, 1 px; the accent foreground on the main button). Escape closes
+  "How it works".
+- **Spacing**: one scale for the gaps between rows and groups (4, 8, 16, 24 px at 100 %;
+  4 inside a group, 16 between groups, 24 before the sessions card), multiplied by the display scale
+  (`ui_scale` from `winfo_fpixels("1i") / 96`, at least 1). Wrap lengths, the status dot
+  and the checkbox indicator scale with it, so rows don't wrap at 150–200 %.
+- **Fitting** (kept from 0.15.2): the window opens tall enough for every control and is
+  measured before it is shown (`opening_size`); on a short work area, text gives way
+  before controls.
+- **Kept**: the app's name and its accent colour. No new brand element.
+
+## Renames (December 2026)
+
+| Before | After |
+| --- | --- |
+| ▶ Continue terminals | Wait until HH:MM, then continue (or "Wait for the reset, then continue" with no time) |
+| ＋ Start quota | Keep a usage window open |
+| ⏹ Stop | Stop watching |
+| Fire at | CONTINUE AT (caption) |
+| use estimate | Use estimate |
+| Idle | Not watching |
+| WATCHING, WATCHING · quota | Watching |
+| (the explanation paragraph) | How it works (a link that opens it) |
+
+## Updates and the watch
+
+An update restarts the app. While a watch runs, the update question says the watch
+stops. *(Decision U3:)* the app notes the watch in `resume-watch.json` in its config
+folder, and the new version starts the same watch again if the note is under 15
+minutes old. Like any start, it waits for the time shown; nothing is sent at launch.
+
+## What the tests prove and don't
+
+The pure helpers (`fire_view`, `primary_label`, `status_text`, `reset_controls_state`,
+`reset_commit_state`, `how_it_works`, the word budget, contrast, `opening_size`) are
+unit-tested. The layout itself was checked by eye on Windows 11 at 100 %, 150 % and
+200 % and on a short work area, in a sandboxed instance that could not send. macOS and
+Linux rendering were not seen.
