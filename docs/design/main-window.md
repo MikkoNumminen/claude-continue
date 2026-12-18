@@ -151,6 +151,13 @@ way; an empty label takes no space (`grid_remove`).
   before controls.
 - **Kept**: the app's name and its accent colour. No new brand element.
 
+## Screenshots
+
+`screenshots/before/` (0.15.2) and `screenshots/after/` (this design), Windows 11,
+taken in a sandboxed instance that could not send, with made-up sessions: idle
+(`default.png` after), watching, an input error, the smallest work area (683×336) and
+150 % scaling.
+
 ## Renames (December 2026)
 
 | Before | After |
