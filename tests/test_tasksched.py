@@ -1,6 +1,8 @@
 import os
 import shlex
+import shutil
 import subprocess
+import tempfile
 import unittest
 from unittest import mock
 
@@ -127,7 +129,7 @@ class TestInstall(unittest.TestCase):
     def _no_wrapper(self):
         # never the machine's own wrapper: install reads (and may restore or drop) it
         wp = mock.Mock()
-        wp.read_bytes.side_effect = FileNotFoundError
+        wp.__str__ = lambda _self: "/no/such/run.cmd"  # lexists: not there
         return mock.patch("claude_continue.tasksched.wrapper_path", return_value=wp), wp
 
     def test_calls_schtasks_create(self):
@@ -155,7 +157,7 @@ class TestInstall(unittest.TestCase):
     def test_a_failed_install_drops_its_wrapper_when_no_task_is_listed(self):
         # a wrapper left by a failed install made every later uninstall refuse
         wp = mock.Mock()
-        wp.read_bytes.side_effect = FileNotFoundError  # none before this attempt
+        wp.__str__ = lambda _self: "/no/such/run.cmd"  # none before this attempt
         none = _cp(0, '"\\Other","N/A","Ready"\n')
         with mock.patch("claude_continue.tasksched._write_wrapper", return_value="x"), \
              mock.patch("claude_continue.tasksched.wrapper_path", return_value=wp), \
@@ -165,19 +167,22 @@ class TestInstall(unittest.TestCase):
                 tasksched.install(["cc"], [], None)
         wp.unlink.assert_called_once()
 
-    def test_a_failed_reinstall_puts_back_the_wrapper_the_old_task_runs(self):
-        # an elevated task a listing doesn't show may run it: never dropped, and
-        # put back as it was (the attempt had overwritten it)
+    def test_a_failed_reinstall_never_drops_the_wrapper_that_was_there(self):
+        # an elevated task a listing doesn't show may run it
+        d = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, d, True)
+        there = os.path.join(d, "run.cmd")
+        open(there, "w").close()
         wp = mock.Mock()
-        wp.read_bytes.return_value = b"old wrapper"
+        wp.__str__ = lambda _self: there
         with mock.patch("claude_continue.tasksched._write_wrapper", return_value="x"), \
              mock.patch("claude_continue.tasksched.wrapper_path", return_value=wp), \
              mock.patch("claude_continue.tasksched._run",
-                        side_effect=[_cp(1, err="denied"), _cp(0, "")]):
+                        side_effect=[_cp(1, err="denied"), _cp(0, "")]) as run:
             with self.assertRaises(RuntimeError):
                 tasksched.install(["cc"], [], None)
         wp.unlink.assert_not_called()
-        wp.write_bytes.assert_called_once_with(b"old wrapper")
+        self.assertEqual(run.call_count, 1)  # no listing even asked
 
 
 class TestDescribe(unittest.TestCase):

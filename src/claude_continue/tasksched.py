@@ -139,10 +139,9 @@ def _write_wrapper(launch_argv, watch_flags) -> str:
 
 
 def install(launch_argv, watch_flags, cfg) -> str:
-    try:  # a task may run the wrapper there now: put it back if the create fails
-        before = wrapper_path().read_bytes()
-    except OSError:
-        before = None
+    # A wrapper already there may be run by a task now (one a listing may not show):
+    # whatever happens below, it is never dropped.
+    existed = os.path.lexists(str(wrapper_path()))
     wrapper = _write_wrapper(launch_argv, watch_flags)
     tr = tr_value(wrapper, wsl=osenv.is_wsl(), distro=os.environ.get("WSL_DISTRO_NAME", ""))
     proc = _run([
@@ -150,20 +149,17 @@ def install(launch_argv, watch_flags, cfg) -> str:
         "/sc", "onlogon", "/rl", "highest", "/f",
     ])
     if proc.returncode != 0:
-        # The wrapper marks a task that may be there (see uninstall). One that was
-        # there before is put back as it was (a failed /f re-install leaves the old
-        # task on it, which a listing may not show). One this attempt wrote is
-        # dropped when a listing that ran shows no task, or every later uninstall
-        # would refuse.
-        try:
-            if before is not None:
-                wrapper_path().write_bytes(before)
-            else:
-                listing = _run([_schtasks(), "/query", "/fo", "csv", "/nh"])
-                if listing.returncode == 0 and not _listed(listing.stdout):
+        # The wrapper marks a task that may be there (see uninstall). One this
+        # attempt made is dropped when a listing that ran shows no task, or every
+        # later uninstall would refuse. One that was there is left (with what this
+        # attempt wrote into it, as a failed re-install always left it).
+        if not existed:
+            listing = _run([_schtasks(), "/query", "/fo", "csv", "/nh"])
+            if listing.returncode == 0 and not _listed(listing.stdout):
+                try:
                     wrapper_path().unlink()
-        except OSError:
-            pass
+                except OSError:
+                    pass
         raise RuntimeError(
             "schtasks /create failed (%d): %s" % (proc.returncode, (proc.stderr or proc.stdout or "").strip())
         )
