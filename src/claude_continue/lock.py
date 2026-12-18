@@ -22,6 +22,71 @@ DEFAULT_PIDFILE = Path.home() / ".local" / "state" / "claude-continue" / "watch.
 _EMPTY_GRACE_S = 5.0
 
 
+# How long acquire() waits for another process to finish its own check-and-claim.
+_GUARD_WAIT_S = 10.0
+
+
+class _Guard:
+    """An OS file lock on ``<pidfile>.lock``, held only while one process looks at the
+    pidfile and claims it. Two processes could both read the same stale pidfile; the
+    first removed it and created its own, then the second removed THAT and created
+    another, and two watches fired. Under the guard the second one reads the first
+    one's live pid instead. The kernel drops the lock when its holder dies, so it can
+    never go stale itself. The file is never deleted: a new file would be a new lock."""
+
+    def __init__(self, path: Path, *, clock, nap):
+        self.path = Path(str(path) + ".lock")
+        self._clock = clock
+        self._nap = nap
+        self._f = None
+
+    def __enter__(self):
+        self._f = open(self.path, "a+")
+        deadline = self._clock() + _GUARD_WAIT_S
+        while not _try_lock(self._f):
+            if self._clock() >= deadline:
+                self._f.close()
+                self._f = None
+                raise OSError("timed out waiting for %s" % self.path)
+            self._nap(0.05)
+        return self
+
+    def __exit__(self, *exc):
+        try:
+            _unlock(self._f)
+        finally:
+            self._f.close()
+            self._f = None
+
+
+if os.name == "nt":
+    import msvcrt
+
+    def _try_lock(f) -> bool:
+        f.seek(0)
+        try:
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            return False
+        return True
+
+    def _unlock(f) -> None:
+        f.seek(0)
+        msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+else:
+    import fcntl
+
+    def _try_lock(f) -> bool:
+        try:
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except OSError:
+            return False
+        return True
+
+    def _unlock(f) -> None:
+        fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+
+
 class AlreadyRunning(Exception):
     def __init__(self, pid: int):
         self.pid = pid
@@ -71,6 +136,10 @@ class PidLock:
 
     def acquire(self) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        with _Guard(self.path, clock=self._clock, nap=self._nap):
+            self._claim()
+
+    def _claim(self) -> None:
         while True:
             try:
                 # Atomic create: only one process can win the O_EXCL race.
@@ -79,7 +148,7 @@ class PidLock:
                 try:
                     text = self.path.read_text()
                     age = self._clock() - self.path.stat().st_mtime
-                except OSError:
+                except FileNotFoundError:
                     continue  # vanished in between: try the create again
                 pid, start = _parse(text)
                 if pid is None and not text.strip() and age < _EMPTY_GRACE_S:

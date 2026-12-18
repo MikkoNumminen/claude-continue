@@ -15,8 +15,9 @@ class TestPidLock(unittest.TestCase):
 
     def tearDown(self):
         try:
-            if self.path.exists():
-                self.path.unlink()
+            for leftover in (self.path, Path(str(self.path) + ".lock")):
+                if leftover.exists():
+                    leftover.unlink()
             os.rmdir(self.dir)
         except OSError:
             pass
@@ -91,6 +92,73 @@ class TestPidLock(unittest.TestCase):
         self.path.write_text("4242")
         with self.assertRaises(AlreadyRunning):
             PidLock(self.path, alive=lambda pid: True, started=lambda pid: 2000).acquire()
+
+    def _hold_guard(self):
+        f = open(str(self.path) + ".lock", "a+")
+        self.addCleanup(f.close)
+        if os.name == "nt":
+            import msvcrt
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+
+            def let_go():
+                f.seek(0)
+                msvcrt.locking(f.fileno(), msvcrt.LK_UNLCK, 1)
+        else:
+            import fcntl
+            fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+
+            def let_go():
+                fcntl.flock(f.fileno(), fcntl.LOCK_UN)
+        return let_go
+
+    def test_waits_while_another_process_is_claiming(self):
+        # Two contenders could read the same stale pidfile; the second then deleted the
+        # first one's fresh lock and both watches fired. The check-and-claim now runs
+        # under an OS lock, so a contender waits for the other to finish.
+        self.path.write_text("4242 7")  # stale: 4242 is not alive
+        let_go = self._hold_guard()
+        naps = []
+
+        def nap(s):
+            naps.append(s)
+            self.assertEqual(self.path.read_text(), "4242 7")  # untouched while held
+            if len(naps) == 2:
+                let_go()
+
+        lock = PidLock(self.path, alive=lambda pid: False, nap=nap)
+        lock.acquire()
+        self.addCleanup(lock.release)
+        self.assertEqual(len(naps), 2)
+        self.assertEqual(int(self.path.read_text().split()[0]), os.getpid())
+
+    def test_gives_up_on_a_guard_that_never_comes_free(self):
+        self._hold_guard()
+        clock = [0.0]
+
+        def nap(s):
+            clock[0] += 1.0
+
+        with self.assertRaises(OSError):
+            PidLock(self.path, alive=lambda pid: False, clock=lambda: clock[0],
+                    nap=nap).acquire()
+        self.assertFalse(self.path.exists())
+
+    def test_an_unreadable_pidfile_is_an_error_not_a_spin(self):
+        self.path.write_text("4242 7")
+        from unittest import mock
+        reads = []
+
+        def denied(*a, **k):
+            reads.append(1)
+            if len(reads) > 50:
+                raise AssertionError("spinning")
+            raise PermissionError("denied")
+
+        with mock.patch.object(Path, "read_text", denied):
+            with self.assertRaises(PermissionError):
+                PidLock(self.path, alive=lambda pid: True).acquire()
+        self.assertEqual(len(reads), 1)
 
     def test_context_manager(self):
         with PidLock(self.path):
