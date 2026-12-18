@@ -68,12 +68,16 @@ way; an empty label takes no space (`grid_remove`).
   one that came less than twelve hours ago on the clock has passed, and is refused
   like a past time with an estimate ("That time has passed", the text kept, Start
   disabled, and the time pending before it, with its correction, kept too). It is
-  never read as the same time tomorrow, which the field could not show. The window
-  keeps the instant the time named and hands it to the loop; while the same time
-  stays pending a re-read keeps that instant. Once it passes, the time is used up
-  (`typed_time_fate`): with the cursor elsewhere it is dropped and the field is
-  repainted (empty until an estimate arrives); with the cursor in the field the
-  text stays and is refused as above. A field holding an invalid entry keeps it, with its error and the disabled
+  never read as the same time tomorrow, which the field could not show. "Twelve
+  hours" is counted on the clock to the reading typed (`came_on_the_clock`), so it
+  holds the evening before the clocks change and for a time in a skipped hour. The
+  window keeps the instant the time named and hands it to the loop; while the same
+  time stays pending a re-read keeps that instant. Once it passes, the time is used
+  up (`typed_time_fate`), with its correction and the one in force: with the cursor
+  elsewhere it is dropped and the field is repainted (empty until an estimate
+  arrives); with the cursor in the field the text stays and is refused as above;
+  behind an entry with an error, the entry and its error stay and only the time
+  goes. A field holding an invalid entry keeps it, with its error and the disabled
   Start. With an estimate, a newly typed time already past is refused too; a
   correction already in force is not, as the shown time is re-committed at Start.
   "In force" is the correction last settled by Return, Start, "Use estimate" or a

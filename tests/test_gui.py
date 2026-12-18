@@ -1701,9 +1701,13 @@ class TestResetCommitState(unittest.TestCase):
             return typed_time_fate(bad, (8, 0), at, now, focused=focused)
 
         self.assertEqual(fate(before), "keep")
+        self.assertEqual(fate(before, bad=True, focused=True), "keep")
         self.assertEqual(fate(after), "drop")                    # repainted
         self.assertEqual(fate(after, focused=True), "refuse")    # text kept, error
-        self.assertEqual(fate(after, bad=True, focused=True), "keep")  # a typo stays
+        # a time kept behind an entry with an error still goes once it passes (its
+        # text and error stay); kept, it became tomorrow's correction
+        self.assertEqual(fate(after, bad=True, focused=True), "drop")
+        self.assertEqual(fate(after, bad=True), "drop")
         self.assertEqual(typed_time_fate(False, None, None, after, focused=False), "keep")
 
     def test_a_typed_time_means_its_nearest_occurrence(self):
@@ -1712,42 +1716,57 @@ class TestResetCommitState(unittest.TestCase):
         # and parked sessions would wait a day for).
         at = typed_instant((8, 0), None, None, datetime(2026, 6, 14, tzinfo=timezone.utc))
         self.assertEqual(commit_typed(0, (8, 0), None, None, at - timedelta(hours=2)),
-                         (0, (8, 0), at, None))
-        for came in (timedelta(seconds=5), timedelta(hours=11),
+                         (0, (8, 0), at, None, 0))
+        for came in (timedelta(0), timedelta(seconds=5), timedelta(hours=11),
                      timedelta(hours=12) - timedelta(seconds=1)):
             self.assertEqual(commit_typed(0, (8, 0), None, None, at + came),
-                             (0, None, None, HINT_PAST_TIME), came)
+                             (0, None, None, HINT_PAST_TIME, 0), came)
         # twelve hours or more after it, 08:00 is as near ahead as behind: tomorrow's
         for came in (timedelta(hours=12), timedelta(hours=13)):
             self.assertEqual(commit_typed(0, (8, 0), None, None, at + came),
-                             (0, (8, 0), at + timedelta(days=1), None), came)
-        self.assertEqual(commit_typed(5, None, None, None, at), (5, None, None, None))
+                             (0, (8, 0), at + timedelta(days=1), None, 0), came)
+        self.assertEqual(commit_typed(5, None, None, None, at, 5), (5, None, None, None, 5))
 
     def test_a_refused_new_time_keeps_the_pending_one(self):
         # 11:00 pending; at 10:05 a half-typed 10:3 (10:03, passed) is refused: the
-        # 11:00, its instant and the correction stay, as for any refusal. Wiping
+        # 11:00, its instant and the corrections stay, as for any refusal. Wiping
         # them let an emptied field start at once, before 11:00.
         eleven = typed_instant((11, 0), None, None, datetime(2026, 6, 14, tzinfo=timezone.utc))
         now = eleven - timedelta(minutes=55)
-        self.assertEqual(commit_typed(1200, (10, 3), (11, 0), eleven, now),
-                         (1200, (11, 0), eleven, HINT_PAST_TIME))
+        self.assertEqual(commit_typed(1200, (10, 3), (11, 0), eleven, now, 1200),
+                         (1200, (11, 0), eleven, HINT_PAST_TIME, 1200))
+
+    def test_the_pending_time_passing_drops_it_and_the_correction_in_force(self):
+        # Read again once its instant has passed: gone, with the correction and the
+        # one in force, as the tick drops it (a kept anchor exempted a past time
+        # typed later from refusal once an estimate came).
+        at = typed_instant((11, 0), None, None, datetime(2026, 6, 14, tzinfo=timezone.utc))
+        self.assertEqual(commit_typed(-7200, (11, 0), (11, 0), at,
+                                      at + timedelta(seconds=1), -7200),
+                         (0, None, None, HINT_PAST_TIME, 0))
+        # not yet passed: kept, whatever the clock says of the reading
+        self.assertEqual(commit_typed(-7200, (11, 0), (11, 0), at,
+                                      at - timedelta(seconds=1), -7200),
+                         (-7200, (11, 0), at, None, -7200))
 
     def test_retyping_a_time_after_it_passed_never_names_tomorrow(self):
         at = typed_instant((8, 0), None, None, datetime(2026, 6, 14, tzinfo=timezone.utc))
         # a typo fixed after it passed: the pending time's own instant is gone
         self.assertEqual(commit_typed(0, (8, 0), (8, 0), at, at + timedelta(minutes=2)),
-                         (0, None, None, HINT_PAST_TIME))
+                         (0, None, None, HINT_PAST_TIME, 0))
         # 08:00, then 08:01 before it, then 08:0 again just after 08:00
         typo = commit_typed(0, (8, 1), (8, 0), at, at - timedelta(seconds=2))
-        self.assertEqual(typo, (0, (8, 1), at + timedelta(minutes=1), None))
+        self.assertEqual(typo, (0, (8, 1), at + timedelta(minutes=1), None, 0))
         self.assertEqual(commit_typed(0, (8, 0), (8, 1), typo[2], at + timedelta(seconds=5)),
-                         (0, (8, 1), typo[2], HINT_PAST_TIME))
+                         (0, (8, 1), typo[2], HINT_PAST_TIME, 0))
 
     @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset to pin the timezone")
     def test_the_twelve_hours_are_counted_on_the_clock_across_a_change(self):
         # Helsinki, 2027. The evening before summer time (20:30 on 27 March), 08:45
         # came 11 h 45 min ago on the clock: refused, though tomorrow's is only
-        # 11 h 15 min of real time away. The evening before winter time (21:30 on 30
+        # 11 h 15 min of real time away. At 15:40 that day 03:30 came 12 h 10 min
+        # ago: tomorrow's (04:30, the hour skipped), though the wall reading of that
+        # is 12 h 50 min ahead. The evening before winter time (21:30 on 30
         # October), 09:00 came 12 h 30 min ago: tomorrow's, though 12 h 30 min of
         # real time away.
         old_tz = os.environ.get("TZ")
@@ -1756,6 +1775,9 @@ class TestResetCommitState(unittest.TestCase):
         try:
             spring = datetime(2027, 3, 27, 18, 30, tzinfo=timezone.utc)   # 20:30 EET
             self.assertEqual(commit_typed(0, (8, 45), None, None, spring)[3], HINT_PAST_TIME)
+            skip = datetime(2027, 3, 27, 13, 40, tzinfo=timezone.utc)     # 15:40 EET
+            self.assertEqual(commit_typed(0, (3, 30), None, None, skip)[2],
+                             datetime(2027, 3, 28, 1, 30, tzinfo=timezone.utc))
             autumn = datetime(2027, 10, 30, 18, 30, tzinfo=timezone.utc)  # 21:30 EEST
             self.assertIsNone(commit_typed(0, (9, 0), None, None, autumn)[3])
         finally:

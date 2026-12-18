@@ -1017,37 +1017,49 @@ def typed_instant(clock, old_clock, old_at, now: datetime):
     return schedule.next_clock(now, clock[0], clock[1])
 
 
-def commit_typed(offset, clock, old_clock, old_at, now: datetime):
-    """``(offset, clock, clock_at, error)`` for a typed time read with no estimate:
-    the correction, the pending time, the instant it names, and ``HINT_PAST_TIME``
-    when that instant has passed or the time came less than twelve hours ago by the
-    clock (its next occurrence more than twelve hours of clock time ahead).
+def came_on_the_clock(hh: int, mm: int, now: datetime) -> timedelta:
+    """How long ago, on the local clock, it last showed HH:MM: measured to the
+    reading typed, so a time in an hour the clocks skip counts from where it would
+    have been. Pure."""
+    wall = now.astimezone().replace(tzinfo=None)
+    last = wall.replace(hour=hh, minute=mm, second=0, microsecond=0)
+    if last > wall:
+        last -= timedelta(days=1)
+    return wall - last
 
-    Refused like every other refusal: a newly typed time that has passed leaves the
-    pending time and the correction as they were (a half-typed 10:3 on the way to
-    another time mustn't wipe a good 11:00). Only the pending time's own instant
-    passing drops it, and its correction with it, as the loop drops it then. Pure."""
-    at = typed_instant(clock, old_clock, old_at, now)
-    if at is None:
-        return (offset, None, None, None)
-    ahead = (at.astimezone().replace(tzinfo=None)
-             - now.astimezone().replace(tzinfo=None))
-    if at <= now or ahead > _TYPED_NEAREST:
-        if clock == old_clock:
-            return (0, None, None, HINT_PAST_TIME)
-        return (offset, old_clock, old_at, HINT_PAST_TIME)
-    return (offset, clock, at, None)
+
+def commit_typed(offset, clock, old_clock, old_at, now: datetime, in_force: int = 0):
+    """``(offset, clock, clock_at, error, in_force)`` for a typed time read with no
+    estimate: the correction, the pending time, the instant it names, the error and
+    the correction in force (``field_anchor``).
+
+    The time pending already keeps its instant; once that has passed it is dropped
+    with its correction and the one in force, as the loop drops it then, and
+    ``HINT_PAST_TIME`` says so. A newly typed time means its nearest occurrence: one
+    that came less than twelve hours ago on the clock has passed and is refused like
+    every other refusal, leaving the pending time and the corrections as they were
+    (a half-typed 10:3 on the way to another time mustn't wipe a good 11:00). Pure."""
+    if clock is None:
+        return (offset, None, None, None, in_force)
+    if clock == old_clock and old_at is not None:
+        if old_at <= now:
+            return (0, None, None, HINT_PAST_TIME, 0)
+        return (offset, clock, old_at, None, in_force)
+    if came_on_the_clock(clock[0], clock[1], now) < _TYPED_NEAREST:
+        return (offset, old_clock, old_at, HINT_PAST_TIME, in_force)
+    return (offset, clock, typed_instant(clock, old_clock, old_at, now), None, in_force)
 
 
 def typed_time_fate(bad: bool, clock, clock_at, now: datetime, *, focused: bool) -> str:
-    """What to do with a pending typed time on a tick or at Start: ``"keep"`` it (not
-    passed, or the field holds an invalid entry, whose error stays); once passed,
-    ``"drop"`` it (no cursor in the field: it is repainted with the estimate) or
-    ``"refuse"`` it (the cursor in the field: the text stays, with "That time has
-    passed" and Start disabled, as for a passed time typed afresh). Pure."""
-    if bad or not typed_time_expired(clock, clock_at, now):
+    """What to do with a pending typed time on a tick or at Start: ``"keep"`` it
+    while its moment hasn't passed. Once it has, ``"drop"`` it (the field is
+    repainted, unless it holds an entry with an error, which keeps its text and its
+    error: only the time behind it goes), or with the cursor in a field showing no
+    error ``"refuse"`` it (the text stays, with "That time has passed" and Start
+    disabled, as for a passed time typed afresh). Pure."""
+    if not typed_time_expired(clock, clock_at, now):
         return "keep"
-    return "refuse" if focused else "drop"
+    return "refuse" if focused and not bad else "drop"
 
 
 def typed_time_expired(clock, clock_at, now: datetime) -> bool:
@@ -1997,9 +2009,10 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                                                   now=datetime.now(timezone.utc),
                                                   in_force=override["entered"])
         if error is None and clock is not None:
-            offset, clock, override["clock_at"], error = commit_typed(
+            (offset, clock, override["clock_at"], error,
+             override["entered"]) = commit_typed(
                 offset, clock, override["clock"], override["clock_at"],
-                datetime.now(timezone.utc))
+                datetime.now(timezone.utc), override["entered"])
         elif error is None:
             override["clock_at"] = None
         override["offset"], override["clock"] = offset, clock
