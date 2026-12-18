@@ -1634,14 +1634,15 @@ class TestResetControlsState(unittest.TestCase):
 class TestTheTickOnTheNightTheClocksGoBack(unittest.TestCase):
     @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset to pin the timezone")
     def test_a_passed_time_moves_to_its_second_reading(self):
-        # New York, 2026-11-01: 01:30 comes twice (EDT, then EST). Estimate 01:40
-        # EST; 01:30 typed (not in force) is shown at the first 01:30 EDT, which has
-        # just passed: the tick moves it to the second 01:30, as Start would.
+        # New York, 2026-11-01: 01:30 comes twice (EDT, then EST). Estimate 01:10
+        # EDT; 01:30 typed (not in force) is +20 min, the first 01:30, which has
+        # just passed: the tick moves it to the second 01:30, as Start would
+        # (through reset_commit_state's passed-time branch, settle_typed_time).
         old_tz = os.environ.get("TZ")
         os.environ["TZ"] = "America/New_York"
         time.tzset()
         try:
-            raw = datetime(2026, 11, 1, 6, 40, tzinfo=timezone.utc)      # 01:40 EST
+            raw = datetime(2026, 11, 1, 5, 10, tzinfo=timezone.utc)      # 01:10 EDT
             first = datetime(2026, 11, 1, 5, 30, tzinfo=timezone.utc)    # 01:30 EDT
             second = datetime(2026, 11, 1, 6, 30, tzinfo=timezone.utc)   # 01:30 EST
             offset = int((first - raw).total_seconds())

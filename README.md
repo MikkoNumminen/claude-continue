@@ -162,8 +162,8 @@ instead.
   same gap on **every** later window. A typed time is checked as you go, and the
   error shows under the field. **Use estimate** (shown while not watching, when you
   have a correction or a typed time waiting for an estimate, or an entry with an
-  error while there is an estimate) goes back to it. An edit here is not saved: it lasts until the app
-  closes. Set `reset_offset` in the config file, or `--reset-offset SECONDS` on the
+  error while there is an estimate) goes back to it. An edit here is not saved: it
+  lasts until the app closes. Set `reset_offset` in the config file, or `--reset-offset SECONDS` on the
   CLI, for an unattended `watch`/`install`.
 - **Wait until 19:42, then continue** — the one main button. It starts waiting and
   sends nothing now. At the time shown, it resumes your paused Claude sessions. On
