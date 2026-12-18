@@ -2041,7 +2041,14 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     # column taller than a short screen. Native ones ignore this.
     root.option_add("*Dialog.msg.wrapLength", min(800, root.winfo_screenwidth() * 3 // 5))
 
+    def moment():
+        # Now, or the moment of the Start press being read: settling, committing and
+        # using up a typed time all see one clock during a press (a fall-back night's
+        # 01:30 can't be the first at one step and the second at the next).
+        return press["now"] or datetime.now(timezone.utc)
+
     def dialog(show, title, text, **options):
+        press["now"] = None  # a modal dialog runs ticks: they read the real clock
         shown, cut = dialog_text(text)
         if cut:
             controller.record("%s: %s" % (title, text))  # all of it, on disk
@@ -2148,9 +2155,11 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     def paint_idle_note():
         # The line under the main button while idle (a watch's error, when there is
         # one, is painted by refresh and kept).
-        if controller.error or controller.is_watching() or controller.is_stopping():
-            return
         kind = idle_note_kind(upd["phase"], rem["phase"])
+        if controller.is_watching() or controller.is_stopping():
+            return
+        if controller.error and kind != "removing":
+            return  # (Remove running says so over an old watch's error)
         if kind == "removing":
             note.configure(text=NOTE_REMOVING, foreground=_NOTE_WARN)
         elif kind == "updating":
@@ -2243,7 +2252,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                         reset_entry.insert(0, text)
                         render_reset_field()
                 return
-        now = datetime.now(timezone.utc)  # one instant for the countdown and the check
+        now = moment()  # one instant for the countdown and the check
         # One read of the estimate (applied on this thread, apply_poll): what is painted is
         # what is recorded as painted.
         raw = poll["reset_at"]
@@ -2308,8 +2317,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # One moment for a whole Start press (press_now): its checks can't disagree
         # about whether the minute has passed.
         fate = typed_time_fate(override["bad"], override["clock"], override["clock_at"],
-                               press["now"] or datetime.now(timezone.utc),
-                               focused=being_edited())
+                               moment(), focused=being_edited())
         if fate == "keep":
             return fate
         override["offset"], override["clock"], override["entered"] = 0, None, 0
@@ -2352,13 +2360,13 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
             return  # settings are locked while watching; ignore a stray late commit
         offset, clock, error = reset_commit_state(poll["reset_at"], reset_entry.get(),
                                                   override["offset"], override["clock"],
-                                                  now=datetime.now(timezone.utc),
+                                                  now=moment(),
                                                   in_force=override["entered"])
         if error is None and clock is not None:
             (offset, clock, override["clock_at"], error,
              override["entered"]) = commit_typed(
                 offset, clock, override["clock"], override["clock_at"],
-                datetime.now(timezone.utc), override["entered"])
+                moment(), override["entered"])
         elif error is None:
             override["clock_at"] = None
         override["offset"], override["clock"] = offset, clock
@@ -2451,7 +2459,10 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
                                        error=bool(controller.error)))
         if controller.error:
             set_dot(palette["error"])
-            note.configure(text=short_message(controller.error), foreground=_NOTE_WARN)
+            if idle_note_kind(upd["phase"], rem["phase"]) == "removing":
+                paint_idle_note()  # Remove running says so over an old watch's error
+            else:
+                note.configure(text=short_message(controller.error), foreground=_NOTE_WARN)
             if layout["told"] != controller.error:
                 layout["told"] = controller.error  # once per failure, not every second
                 # after(): a dialog opened right here would hold up this refresh loop
