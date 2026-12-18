@@ -1398,8 +1398,8 @@ def recheck_field(pending_before, pending_after, *, focused: bool,
     settled while the cursor is in the field, so the text isn't repainted and may
     name a time the window no longer runs on; or one was dropped for the estimate
     (``dropped``, over five hours from it), wherever the cursor is: then the time
-    typed stays in the field with the reason it can't be used, not silently
-    replaced by the estimate. Pure."""
+    typed goes back in the field and is checked as a time typed against the
+    estimate, not silently replaced by it. Pure."""
     return (focused or dropped) and pending_before is not None and pending_after is None
 
 
@@ -1408,8 +1408,8 @@ def dropped_field_text(pending, *, far: bool, editing: bool, bad: bool, current:
     five hours from the estimate), or None to leave it: the time typed, unless the
     user is editing the field, it holds a newer entry with an error (``bad``: kept,
     with its own error), or already says it. While watching the field showed the
-    watch's time (the typed one plus the buffer), and the error must stand beside
-    the time the user typed. Pure."""
+    watch's time (the typed one plus the buffer), and it is the time the user typed
+    that is checked again. Pure."""
     if not far or pending is None or editing or bad:
         return None
     typed = "%02d:%02d" % (pending[0], pending[1])

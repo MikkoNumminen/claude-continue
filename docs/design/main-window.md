@@ -63,9 +63,9 @@ way; an empty label takes no space (`grid_remove`).
   (`schedule.settle_typed_time`); never onto a moment already past, and not more than
   five hours from the estimate (then the loop continues at the later of the
   estimate and the time typed: a typed time is a promise not to continue before
-  it, and the window shows that time while it waits; idle, the window keeps the
-  typed text with "Over 5 hours from the estimate" instead of silently taking the
-  estimate). The loop reports what it
+  it, and the window shows that time while it waits; idle, the window puts the
+  typed time back in the field and takes it as a correction of the estimate, as
+  it takes any time typed while there is one). The loop reports what it
   settled on, and the window keeps that. A typed time that no window settles before
   its moment is used up then (it was the floor for the sessions' own continue): the
   loop reports a correction of 0, and the window, which keeps the instant the time
@@ -94,8 +94,6 @@ way; an empty label takes no space (`grid_remove`).
   correction already in force is not, as the shown time is re-committed at Start.
   "In force" is the correction last settled by Return, Start, "Use estimate" or a
   typed time settling (`field_anchor`); a key or the focus moving doesn't change it.
-  *(Decision T12:)* a newly typed time more than five hours from the estimate is
-  refused, measured from the correction in force.
 - **Contrast** at least 4.5:1 for every text colour on the background it is drawn on,
   hover states included (`test_every_text_colour_clears_aa_where_it_is_drawn`).
   Disabled controls are exempt, as in WCAG.

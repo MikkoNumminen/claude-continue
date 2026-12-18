@@ -119,8 +119,6 @@ built as separate commits the owner may leave out.
   watching", "Fire at" → "CONTINUE AT". Rules: `docs/design/main-window.md`.
 - **The update question says when it stops a running watch** (where decision U3 is
   left out; with it, Update waits until the watch is stopped).
-- *(decision)* **A typed time more than five hours from the estimate is refused** as a
-  likely typo.
 - *(decision)* **Update waits while a watch runs.** Updating restarts the app, which
   ended the watch and missed its time; Update now says to stop the watch first.
 
