@@ -1,5 +1,6 @@
 import io
 import os
+import re
 import shlex
 import shutil
 import stat
@@ -147,6 +148,20 @@ class TestInstall(unittest.TestCase):
                 return tasksched.install(["cc"], ["--buffer", "120"], None), run
             except RuntimeError as e:
                 return e, run
+
+    def _unreadable(self, which):
+        # _gone can't tell for the names ``which`` picks, by what is on disk (not by
+        # call order); every other reading is real
+        real = tasksched._gone
+
+        def gone(name):
+            return None if which(str(name)) else real(name)
+        return gone
+
+    def _moved_aside(self, name):
+        # the wrapper's own name, once an old one sits aside
+        return name == self.path and any(
+            f.endswith(".old") for f in os.listdir(os.path.dirname(self.path)))
 
     def _old_wrapper(self):
         os.makedirs(os.path.dirname(self.path))
@@ -323,10 +338,51 @@ class TestInstall(unittest.TestCase):
 
     def test_a_first_install_cut_off_in_create_keeps_its_wrapper(self):
         # the task may have been made: no listing proves otherwise this soon
-        with mock.patch("claude_continue.tasksched._run", side_effect=KeyboardInterrupt):
+        with mock.patch("claude_continue.tasksched._run",
+                        side_effect=[KeyboardInterrupt, _cp(0, "")]) as run:
             with self.assertRaises(KeyboardInterrupt):  # an interrupt stays one
                 tasksched.install(["cc"], [], None)
         self.assertEqual(self._files(), ["run.cmd"])
+        self.assertEqual(run.call_count, 1)  # no listing this soon decides it
+
+    def test_a_first_install_cut_off_as_its_wrapper_lands_leaves_none(self):
+        # the move returned, then ^C before any task was asked for: the wrapper
+        # was left with no task, and every uninstall refused
+        real = os.replace
+
+        def replace(src, dst):
+            real(src, dst)
+            raise KeyboardInterrupt
+
+        with mock.patch("claude_continue.tasksched.os.replace", side_effect=replace), \
+             mock.patch("claude_continue.tasksched._run") as run:
+            with self.assertRaises(KeyboardInterrupt):
+                tasksched.install(["cc"], [], None)
+        run.assert_not_called()
+        self.assertEqual(self._files(), [])
+
+    def test_a_kept_wrapper_is_said(self):
+        # "install failed" alone, while a task made by a /create that timed out
+        # would run the wrapper kept at logon
+        err, _run = self._install(_cp(124, err="timed out"))
+        self.assertIn("kept at", str(err))
+        self.assertIn("uninstall", str(err))
+
+    def test_an_interrupt_with_no_stderr_stays_an_interrupt(self):
+        # the windowed build has no stderr: writing to it replaced the interrupt
+        self._old_wrapper()
+        real = os.replace
+
+        def replace(src, dst):
+            if str(src).endswith(".old"):
+                raise KeyboardInterrupt
+            return real(src, dst)
+
+        with mock.patch("claude_continue.tasksched.os.replace", side_effect=replace), \
+             mock.patch("claude_continue.tasksched._run", return_value=_cp(1, err="x")), \
+             mock.patch("sys.stderr", None):
+            with self.assertRaises(KeyboardInterrupt):
+                tasksched.install(["cc"], [], None)
 
     def test_an_interrupt_while_putting_back_never_loses_the_previous_wrapper(self):
         # the clean-up deleted the copy aside whatever had happened to it
@@ -387,14 +443,259 @@ class TestInstall(unittest.TestCase):
         self.assertEqual(self._read(), "old wrapper")
         self.assertEqual(self._files(), ["run.cmd"])
 
-    def test_what_cant_be_read_after_a_failure_is_left_and_named(self):
-        # lexists says False for "can't tell": the empty reservation was moved
-        # over the only previous wrapper
+    def test_a_move_aside_that_cant_be_read_back_keeps_the_wrapper_whole(self):
+        # lexists says False for "can't tell": the empty reservation was then put
+        # back over the only previous wrapper, as if the move had happened
+        self._old_wrapper()
+        real = os.replace
+
+        def replace(src, dst):
+            if str(dst).endswith(".old"):
+                raise PermissionError("in use")
+            return real(src, dst)
+
+        with mock.patch("claude_continue.tasksched.os.replace", side_effect=replace), \
+             mock.patch("claude_continue.tasksched._gone",
+                        side_effect=self._unreadable(self._moved_aside)):
+            err, run = self._install(_cp(0))
+        run.assert_not_called()
+        self.assertIn("couldn't be read", str(err))
+        self.assertEqual(self._read(), "old wrapper")
+        old = [f for f in self._files() if f.endswith(".old")]
+        self.assertEqual(len(old), 1)
+        self.assertIn(old[0], str(err))
+        # placing never began: run.cmd is named only as where the previous one is
+        d = re.escape(os.path.dirname(self.path) + os.sep)
+        self.assertRegex(str(err), r"the previous wrapper is at %s or %srun-[^;,\\/]*\.old, "
+                         r"the new one at %srun-[^;,\\/]*\.tmp$" % (re.escape(self.path), d, d))
+
+    def test_a_new_wrapper_that_cant_be_read_back_still_gets_the_old_one_back(self):
+        # both moves done, /create failed, the staged name unreadable: the old
+        # one was left aside and the new one ran at logon
+        self._old_wrapper()
+        with mock.patch("claude_continue.tasksched._gone",
+                        side_effect=self._unreadable(lambda n: n.endswith(".tmp"))):
+            err, _run = self._install(_cp(1, err="denied"))
+        self.assertIn("previous wrapper is back", str(err))
+        self.assertEqual(self._read(), "old wrapper")
+
+    def test_a_wrapper_whose_presence_cant_be_read_changes_nothing(self):
+        # lexists said False for "can't tell": a reinstall was taken for a first
+        # one, and the previous wrapper overwritten
         self._old_wrapper()
         with mock.patch("claude_continue.tasksched._gone", return_value=None):
+            err, run = self._install(_cp(0))
+        self.assertIn("nothing was changed", str(err))
+        run.assert_not_called()
+        self.assertEqual(self._read(), "old wrapper")
+        self.assertEqual(self._files(), ["run.cmd"])
+
+    def test_a_reservation_whose_fstat_fails_is_removed(self):
+        self._old_wrapper()
+        with mock.patch("claude_continue.tasksched.os.fstat", side_effect=OSError("io")):
+            err, run = self._install(_cp(0))
+        self.assertIn("nothing was changed", str(err))
+        self.assertEqual(self._files(), ["run.cmd"])
+
+    def test_an_old_wrapper_that_cant_go_back_names_where_the_new_one_is(self):
+        self._old_wrapper()
+        real = os.replace
+
+        def replace(src, dst):
+            if str(src).endswith(".old"):
+                raise PermissionError("denied")
+            return real(src, dst)
+        with mock.patch("claude_continue.tasksched.os.replace", side_effect=replace), \
+             mock.patch("claude_continue.tasksched._gone",
+                        side_effect=self._unreadable(lambda n: n.endswith(".tmp"))):
             err, _run = self._install(_cp(1, err="denied"))
-        self.assertIn("couldn't be read", str(err))
-        self.assertTrue(any(f.endswith(".old") for f in self._files()))
+        self.assertIn("task may run it", str(err))
+        self.assertIn(self.path, str(err))
+
+    def test_an_unreadable_first_install_says_a_task_may_have_been_made(self):
+        with mock.patch("claude_continue.tasksched._gone",
+                        side_effect=self._unreadable(lambda n: n.endswith(".tmp"))):
+            err, _run = self._install(_cp(124))
+        self.assertIn("run uninstall", str(err))
+
+    def test_a_first_install_wrapper_that_cant_be_dropped_before_create_is_said(self):
+        with mock.patch("claude_continue.tasksched._schtasks", side_effect=OSError("gone")), \
+             mock.patch("claude_continue.tasksched._unlink_quietly"):
+            err, _run = self._install(_cp(0))
+        self.assertIn("couldn't be deleted", str(err))
+
+    def test_an_interrupt_after_a_create_that_worked_keeps_its_wrapper(self):
+        # rc 0 then cut off: a listing that left an elevated task out deleted the
+        # wrapper of a task that exists
+        class CutOff(int):  # 0, and an interrupt as it is first tested
+            cut = []
+
+            def __ne__(self, other):
+                if not self.cut:
+                    self.cut.append(1)
+                    raise KeyboardInterrupt
+                return int(self) != other
+        proc = _cp(0)
+        proc.returncode = CutOff(0)
+        with mock.patch("claude_continue.tasksched._run",
+                        side_effect=[proc, _cp(0, "")]) as run, \
+             mock.patch("sys.stderr", None):
+            with self.assertRaises(KeyboardInterrupt):
+                tasksched.install(["cc"], [], None)
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(self._files(), ["run.cmd"])
+
+    def test_a_cut_off_clean_up_names_no_old_wrapper_as_new(self):
+        # cut off before anything moved: what is at run.cmd is the previous wrapper
+        self._old_wrapper()
+        with mock.patch("claude_continue.tasksched._gone", side_effect=KeyboardInterrupt), \
+             mock.patch("claude_continue.tasksched._unlink_quietly",
+                        side_effect=KeyboardInterrupt), \
+             mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            with self.assertRaises(KeyboardInterrupt):
+                tasksched.install(["cc"], [], None)
+        self.assertIn("untouched at %s" % self.path, err.getvalue())
+        self.assertNotIn("or %s" % self.path, err.getvalue())  # not named as the new one
+        self.assertEqual(self._read(), "old wrapper")
+
+    def test_a_cut_off_clean_up_after_a_failed_move_names_run_cmd_as_the_old_wrapper(self):
+        # the move aside failed; cut off while removing the reservation: it said the
+        # previous wrapper may be at the empty .old, and the new one at run.cmd
+        self._old_wrapper()
+        real = os.replace
+
+        def replace(src, dst):
+            if str(src) == self.path:
+                raise PermissionError("denied")
+            return real(src, dst)
+        with mock.patch("claude_continue.tasksched.os.replace", side_effect=replace), \
+             mock.patch("claude_continue.tasksched._unlink_quietly",
+                        side_effect=KeyboardInterrupt), \
+             mock.patch("claude_continue.tasksched._run") as run, \
+             mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            with self.assertRaises(KeyboardInterrupt):
+                tasksched.install(["cc"], [], None)
+        run.assert_not_called()
+        said = err.getvalue()
+        self.assertIn("previous wrapper is at %s, or at" % self.path, said)
+        self.assertNotIn("or %s" % self.path, said)  # run.cmd is never the new one
+        self.assertEqual(self._read(), "old wrapper")
+
+    def test_a_cut_off_after_the_old_wrapper_went_back_names_it_by_the_name_aside(self):
+        # /create failed, the old one went back over the new, then cut off: it said
+        # the new one may be at run.cmd, which held the only previous wrapper
+        self._old_wrapper()
+        with mock.patch("claude_continue.tasksched._run", return_value=_cp(1, err="no")), \
+             mock.patch("claude_continue.tasksched._unlink_quietly",
+                        side_effect=KeyboardInterrupt), \
+             mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            with self.assertRaises(KeyboardInterrupt):
+                tasksched.install(["cc"], [], None)
+        self.assertEqual(self._read(), "old wrapper")
+        said = err.getvalue()
+        d = re.escape(os.path.dirname(self.path) + os.sep)  # the folder may hold , or ;
+        self.assertRegex(said, r"previous wrapper is at %srun-[^;,\\/]*\.old, or at %s if "
+                         r"that is gone;" % (d, re.escape(self.path)))
+        self.assertRegex(said, r"; the new one, if it is still anywhere, at "
+                         r"%srun-[^;,\\/]*\.tmp, or at %s while %srun-[^;,\\/]*\.old is there"
+                         % (d, re.escape(self.path), d))
+        self.assertNotIn("new one at %s" % self.path, said)
+
+    def test_a_cut_off_before_the_old_wrapper_went_back_names_it_aside(self):
+        # cut off as the old one goes back: run.cmd is the new one, the .old the
+        # previous one, and the note must say so (not the other way round)
+        self._old_wrapper()
+        real = os.replace
+
+        def replace(src, dst):
+            if str(src).endswith(".old"):
+                raise KeyboardInterrupt
+            return real(src, dst)
+        with mock.patch("claude_continue.tasksched._run", return_value=_cp(1, err="no")), \
+             mock.patch("claude_continue.tasksched.os.replace", side_effect=replace), \
+             mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            with self.assertRaises(KeyboardInterrupt):
+                tasksched.install(["cc"], [], None)
+        self.assertNotEqual(self._read(), "old wrapper")  # run.cmd holds the new one
+        old = [f for f in self._files() if f.endswith(".old")]
+        self.assertEqual(len(old), 1)
+        aside = os.path.join(os.path.dirname(self.path), old[0])
+        with open(aside) as f:
+            self.assertEqual(f.read(), "old wrapper")
+        said = err.getvalue()
+        # each clause tied to its wrapper: the old one is at the .old (run.cmd only
+        # once that is gone), the new one is at run.cmd while the .old is there
+        self.assertRegex(said, r"previous wrapper is at %s, or at %s if that is gone;"
+                         % (re.escape(aside), re.escape(self.path)))
+        d = re.escape(os.path.dirname(self.path) + os.sep)  # the folder may hold , or ;
+        self.assertRegex(said, r"; the new one, if it is still anywhere, at "
+                         r"%srun-[^;,\\/]*\.tmp, or at %s while %s is there"
+                         % (d, re.escape(self.path), re.escape(aside)))
+        self.assertNotIn("new one at %s" % aside, said)  # the .old is never the new one
+
+    def test_an_unreadable_first_install_after_create_worked_says_the_task_was_made(self):
+        class CutOff(int):  # 0, and an interrupt as it is first tested
+            cut = []
+
+            def __ne__(self, other):
+                if not self.cut:
+                    self.cut.append(1)
+                    raise KeyboardInterrupt
+                return int(self) != other
+        proc = _cp(0)
+        proc.returncode = CutOff(0)
+        with mock.patch("claude_continue.tasksched._run", side_effect=[proc]), \
+             mock.patch("claude_continue.tasksched._gone",
+                        side_effect=self._unreadable(lambda n: n.endswith(".tmp"))), \
+             mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            with self.assertRaises(KeyboardInterrupt):
+                tasksched.install(["cc"], [], None)
+        self.assertIn("task was made", err.getvalue())
+
+    def test_a_first_install_cut_off_after_create_worked_says_the_task_was_made(self):
+        class CutOff(int):  # 0, and an interrupt as it is first tested
+            cut = []
+
+            def __ne__(self, other):
+                if not self.cut:
+                    self.cut.append(1)
+                    raise KeyboardInterrupt
+                return int(self) != other
+        proc = _cp(0)
+        proc.returncode = CutOff(0)
+        with mock.patch("claude_continue.tasksched._run", side_effect=[proc]) as run, \
+             mock.patch("sys.stderr", new_callable=io.StringIO) as err:
+            with self.assertRaises(KeyboardInterrupt):
+                tasksched.install(["cc"], [], None)
+        self.assertEqual(run.call_count, 1)
+        self.assertEqual(self._files(), ["run.cmd"])
+        said = err.getvalue()
+        self.assertIn("the new wrapper is kept at %s" % self.path, said)
+        self.assertIn("task was made", said)
+        self.assertNotIn("may have been made", said)
+
+    def test_a_wrapper_that_cant_be_deleted_after_a_clean_listing_is_said_so(self):
+        # it said a task may have been made, and to run uninstall, which refuses
+        with mock.patch("claude_continue.tasksched._unlink_quietly"):
+            err, _run = self._install(_cp(1, err="denied"), _cp(0, ""))
+        self.assertIn("couldn't be deleted", str(err))
+        self.assertNotIn("may have been made", str(err))
+
+    def test_a_first_install_cut_off_before_create_runs_leaves_no_wrapper(self):
+        # cut off while finding schtasks: it was counted as asked, and kept
+        with mock.patch("claude_continue.tasksched._schtasks", side_effect=KeyboardInterrupt), \
+             mock.patch("claude_continue.tasksched._run") as run:
+            with self.assertRaises(KeyboardInterrupt):
+                tasksched.install(["cc"], [], None)
+        run.assert_not_called()
+        self.assertEqual(self._files(), [])
+
+    def test_a_first_install_interrupt_with_no_stderr_stays_an_interrupt(self):
+        with mock.patch("claude_continue.tasksched._run", side_effect=KeyboardInterrupt), \
+             mock.patch("sys.stderr", None):
+            with self.assertRaises(KeyboardInterrupt):
+                tasksched.install(["cc"], [], None)
+        self.assertEqual(self._files(), ["run.cmd"])  # kept: /create may have run
 
     def test_a_wrapper_that_cant_be_written_is_said(self):
         with mock.patch("claude_continue.tasksched._stage_wrapper",
