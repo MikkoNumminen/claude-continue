@@ -616,6 +616,7 @@ class TestInstall(unittest.TestCase):
         said = err.getvalue()
         self.assertIn("previous wrapper is at %s" % aside, said)
         self.assertIn("or at %s while %s is there" % (self.path, aside), said)
+        self.assertNotIn("new one at %s" % aside, said)  # the .old is never the new one
 
     def test_an_unreadable_first_install_after_create_worked_says_the_task_was_made(self):
         class CutOff(int):  # 0, and an interrupt as it is first tested
