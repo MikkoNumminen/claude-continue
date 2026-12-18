@@ -997,6 +997,13 @@ def reset_commit_state(raw_reset, text: str, current_offset: int, current_clock=
     return (offset, None, None)
 
 
+def recheck_field(pending_before, pending_after, *, focused: bool) -> bool:
+    """Whether the field's own text must be checked again: a pending time just
+    settled (or was dropped for the estimate) while the cursor is in the field, so
+    the text isn't repainted and may name a time the window no longer runs on. Pure."""
+    return focused and pending_before is not None and pending_after is None
+
+
 def settle_field(raw_reset, offset: int, clock, entered: int,
                  now: datetime | None = None):
     """:func:`settle_clock`, and the correction in force with it: a pending time
@@ -1831,8 +1838,13 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         watching = controller.is_watching() or controller.is_stopping()
         if not watching:
             # An estimate has arrived for a time typed before it: measure it now.
+            pending = override["clock"]
             override["offset"], override["clock"], override["entered"] = settle_field(
                 poll["reset_at"], override["offset"], override["clock"], override["entered"])
+            if recheck_field(pending, override["clock"],
+                             focused=str(root.tk.call("focus")) == str(reset_entry)):
+                commit_reset_time()  # repaints, or shows why the time can't be taken
+                return
         entry_text, left, hint_text = fire_view(
             poll["reset_at"], watch_mode["offset"] if watching else override["offset"],
             watching=watching, quota=watch_mode["quota"],

@@ -37,6 +37,7 @@ from claude_continue.gui import (
     fire_view,
     how_it_works,
     primary_label,
+    recheck_field,
     settle_field,
     can_start_watch,
     NOTE_UPDATING,
@@ -1511,8 +1512,8 @@ class TestSettleClock(unittest.TestCase):
     @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset to pin the timezone")
     def test_a_time_in_the_skipped_hour_is_not_moved_earlier(self):
         # Helsinki skips 03:00-04:00 on 2027-03-28. Against a 02:50 EET estimate,
-        # "03:30" was +40 min (04:30 EEST); a fold=1 candidate made it 02:30, -20 min,
-        # before the estimate.
+        # "03:30" is +40 min (04:30 summer time); the earlier reading, 02:30 EET, is
+        # -20 min, before the estimate and an hour before the time asked.
         from claude_continue import schedule
         old_tz = os.environ.get("TZ")
         os.environ["TZ"] = "Europe/Helsinki"
@@ -1662,6 +1663,14 @@ class TestResetCommitState(unittest.TestCase):
             self.assertEqual(field_anchor(action, -4 * 3600, 6 * 3600), 6 * 3600, action)
         for action in ("return", "start", "estimate", "settled"):
             self.assertEqual(field_anchor(action, -4 * 3600, 6 * 3600), -4 * 3600, action)
+
+    def test_a_time_settled_under_the_cursor_is_checked_again(self):
+        # 23:00 typed at 10:00, cursor still in the field; a 15:00 estimate drops it
+        # for the estimate. The field kept saying 23:00 while the button said 15:00.
+        self.assertTrue(recheck_field((23, 0), None, focused=True))
+        self.assertFalse(recheck_field((23, 0), None, focused=False))  # repainted
+        self.assertFalse(recheck_field(None, None, focused=True))
+        self.assertFalse(recheck_field((23, 0), (23, 0), focused=True))  # still pending
 
     def test_a_time_the_window_settles_becomes_the_one_in_force(self):
         # -4 h in force, 16:00 typed before usage was read; at 14:00 a 17:00 estimate

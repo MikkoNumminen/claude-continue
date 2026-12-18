@@ -92,6 +92,17 @@ def _fire(cfg: Config, perform: Performer, logger) -> _FireResult:
         return _FireResult()
 
 
+def _use_typed_time(fire_clock, cfg: Config, logger):
+    """A typed time whose moment has come: as a floor ("not before") it has done its
+    job, whatever the attempt at it does — retries come after it anyway, and kept, it
+    would be read as the same time tomorrow. Later windows use the estimate, not a
+    correction from before (nor the typed time, which measured against one of them
+    would only be hours away). Returns the new ``(fire_clock, cfg)``."""
+    logger.info("the typed time %02d:%02d has come; later windows use the estimate",
+                fire_clock[0], fire_clock[1], extra={"cc_settled_offset": 0})
+    return None, replace(cfg, reset_offset=0)
+
+
 def _next_plan(cfg: Config, now: datetime, get_block: BlockGetter, logger,
                fired: Optional[dict] = None, fire_clock=None) -> _Plan:
     # A configured fixed schedule is treated as the primary trigger.
@@ -458,6 +469,10 @@ def run(
         typed_floor = (schedule.next_clock(clock(), fire_clock[0], fire_clock[1])
                        if fire_clock is not None else None)
         while not stop():
+            if fire_clock is not None and typed_floor is not None and clock() >= typed_floor:
+                # Passed while polling (no window, nothing parked): left, it would be
+                # measured against tomorrow's first window as a correction of it.
+                fire_clock, cfg = _use_typed_time(fire_clock, cfg, logger)
             if pending is not None:
                 plan = _Plan("fire", target=pending, block=pending_block,
                              reason="the sessions' own stated reset")
@@ -513,21 +528,17 @@ def run(
             # instead of re-deriving one from the estimate.
             logger.info("armed: fire at %s (%s)", _fmt(plan.target), plan.reason,
                         extra={"cc_fire_at": plan.target})
+            if fire_clock is not None and typed_floor is not None \
+                    and clock() < typed_floor < plan.target:
+                # A wait past the typed time is split at it, so it is used up on time
+                # even if the watch is stopped before this target.
+                if _sleep_until(typed_floor, clock=clock, sleep=sleep, stop=stop) == "stopped":
+                    break
+                fire_clock, cfg = _use_typed_time(fire_clock, cfg, logger)
             if _sleep_until(plan.target, clock=clock, sleep=sleep, stop=stop) == "stopped":
                 break
-            if fire_clock is not None and plan.block is None and typed_floor is not None \
-                    and plan.target >= typed_floor:
-                # The typed time is reached: as a floor ("not before") it has done its
-                # job, whatever this attempt does — retries come after it anyway, and
-                # kept, it would be read as the same time tomorrow. Only now, so a stop
-                # before then keeps it. Later windows use the estimate, not a
-                # correction from before (nor the typed time, which measured against
-                # one of them would only be hours away).
-                logger.info("the typed time %02d:%02d is used; later windows use the "
-                            "estimate", fire_clock[0], fire_clock[1],
-                            extra={"cc_settled_offset": 0})
-                fire_clock = None
-                cfg = replace(cfg, reset_offset=0)
+            if fire_clock is not None and typed_floor is not None and clock() >= typed_floor:
+                fire_clock, cfg = _use_typed_time(fire_clock, cfg, logger)
 
             result = _fire(cfg, perform, logger)
             attempts += 1

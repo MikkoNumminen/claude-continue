@@ -9,7 +9,7 @@ Two strategies:
 from __future__ import annotations
 
 import math
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from .model import Block
 
@@ -51,13 +51,16 @@ def fixed_target(
         # taken only once the clocks HAVE gone back (``now`` is on its offset): during
         # the first pass, just after firing at the first one, it would be the same
         # day's time a second time.
+        # In the hour skipped going forward, the later reading (see _local_instants):
+        # never before the time asked.
         day = local_now.replace(tzinfo=None, hour=hh, minute=mm, second=0, microsecond=0)
         while True:
-            first = day.replace(fold=0).astimezone()
-            if first > local_now:
-                return first
-            second = day.replace(fold=1).astimezone()
-            if second > local_now and second.utcoffset() == local_now.utcoffset():
+            instants = _local_instants(day)
+            if instants[0] > local_now:
+                return instants[0]
+            second = instants[-1]
+            if len(instants) == 2 and second > local_now \
+                    and second.utcoffset() == local_now.utcoffset():
                 return second
             day += timedelta(days=1)
 
@@ -87,16 +90,18 @@ def fixed_target(
 
 
 def _local_instants(naive: datetime) -> list:
-    """The instants a local wall time names: two in the hour the clocks go back, one
-    otherwise. In the hour skipped going forward, only the one ``astimezone`` has
-    always given (``fold=1`` there maps to an instant before it, which would move a
-    typed time earlier than asked)."""
-    first = naive.replace(fold=0).astimezone()
-    second = naive.replace(fold=1).astimezone()
-    if second != first and second.replace(tzinfo=None) == naive \
-            and first.replace(tzinfo=None) == naive:
-        return [first, second]
-    return [first]
+    """The instants a local wall time names, earliest first, as local times: two in
+    the hour the clocks go back, one otherwise. A time in the hour skipped going
+    forward names none; it is taken as the later of the two readings (03:30 as
+    04:30 summer time), never the earlier, which would come before the time asked.
+
+    Decided by mapping each reading back to the wall clock, not by which ``fold``
+    gives which: that differs between ``timestamp()`` and ``astimezone()``, and
+    between the C and pure-Python datetime."""
+    readings = sorted({datetime.fromtimestamp(naive.replace(fold=f).timestamp(), timezone.utc)
+                       for f in (0, 1)})
+    real = [r for r in readings if r.astimezone().replace(tzinfo=None) == naive]
+    return [r.astimezone() for r in (real or readings[-1:])]
 
 
 def offset_from_clock(raw_reset, hh: int, mm: int) -> int:

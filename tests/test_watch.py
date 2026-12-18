@@ -1029,11 +1029,75 @@ class TestATypedTimeWithSessionsParked(unittest.TestCase):
         self.assertEqual(settled, [0])
 
     def test_a_typed_time_is_used_once_reached_whatever_the_send_does(self):
-        # Sent to nobody, or failed: kept, the typed 08:00 was read as 08:00 tomorrow —
+        # Failed (or gated, below): kept, the typed 08:00 was read as 08:00 tomorrow —
         # a retry held a day, or the next morning's window corrected to it.
-        for kw in (dict(sends=()), dict(fail=True)):
+        for kw in (dict(fail=True),):  # gated: the test after the next one
             fired, settled = self._typed_then_window(stop_at=utc(2026, 6, 14, 8, 1), **kw)
             self.assertEqual((fired[:1], settled), ([utc(2026, 6, 14, 8)], [0]), kw)
+
+    def _watch(self, *, get_block, snapshot, stop_at, perform=None, reset_offset=0):
+        at = (utc(2026, 6, 14, 8)).astimezone()
+        fc = FakeClock(utc(2026, 6, 14, 6))
+        logger = mock.Mock()
+        fired = []
+
+        def default_perform(c, dry_run=False):
+            fired.append(fc.now())
+            return ["s"]
+
+        with mock.patch("claude_continue.osenv.detect", return_value="windows"):
+            watch.run(cfg(keystroke_all=True, require_limit=True, buffer=0,
+                          reset_offset=reset_offset), logger=logger,
+                      clock=fc.now, sleep=fc.sleep, get_block=lambda t: get_block(fc.now()),
+                      perform=perform(fc, fired) if perform else default_perform,
+                      snapshot=lambda: snapshot(fc.now(), fired),
+                      stop=lambda: fc.now() >= stop_at, use_lock=False,
+                      fire_clock=(at.hour, at.minute))
+        settled = [(c.kwargs["extra"]["cc_settled_offset"]) for c in logger.info.call_args_list
+                   if "cc_settled_offset" in (c.kwargs.get("extra") or {})]
+        return fired, settled
+
+    def test_a_typed_time_passed_while_polling_is_not_tomorrows_correction(self):
+        # 08:00 typed at 06:00, nothing parked, no window until 05:00 the next day
+        # (reset 10:00): 08:00 was settled as -2 h against it and fired early.
+        def get_block(now):
+            return block(1, utc(2026, 6, 15, 10)) if now >= utc(2026, 6, 15, 5) else None
+
+        fired, settled = self._watch(
+            get_block=get_block, snapshot=lambda now, f: action_mod.Snapshot(known=True),
+            stop_at=utc(2026, 6, 15, 10, 5), reset_offset=-3600)
+        self.assertEqual((fired[:1], settled), ([utc(2026, 6, 15, 10)], [0]))
+
+    def test_a_wait_past_the_typed_time_uses_it_on_the_way(self):
+        # 08:00 typed; the sessions say their limit resets at 10:00. Stopped at 09:00:
+        # 08:00 has come and gone, and the window must hear so, or a restart reads
+        # it as 08:00 tomorrow and holds the 10:00 continue for a day.
+        def snapshot(now, f):
+            return action_mod.Snapshot(known=True, waiting=1, soonest=utc(2026, 6, 14, 10))
+
+        fired, settled = self._watch(get_block=lambda now: None, snapshot=snapshot,
+                                     stop_at=utc(2026, 6, 14, 9))
+        self.assertEqual((fired, settled), ([], [0]))
+
+    def test_a_gated_attempt_at_the_typed_time_uses_it_and_retries_as_told(self):
+        def perform(fc, fired):
+            def go(c, dry_run=False):
+                fired.append(fc.now())
+                if len(fired) == 1:
+                    raise action_mod.NothingToResume("none parked",
+                                                     retry_at=utc(2026, 6, 14, 8, 20))
+                return ["s"]
+            return go
+
+        def snapshot(now, f):
+            return action_mod.Snapshot(known=True, ready=1 if len(f) < 2 else 0)
+
+        fired, settled = self._watch(get_block=lambda now: None, snapshot=snapshot,
+                                     perform=perform, stop_at=utc(2026, 6, 14, 9))
+        self.assertEqual(settled, [0])
+        self.assertEqual(fired[0], utc(2026, 6, 14, 8))
+        self.assertEqual(len(fired), 2)
+        self.assertLess(fired[1], utc(2026, 6, 14, 9))  # today, not tomorrow
 
     def test_a_stop_before_the_typed_time_keeps_it(self):
         # Stopped at 07:00: the typed 08:00 hasn't been used, so it isn't reported as
