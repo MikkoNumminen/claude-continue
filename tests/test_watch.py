@@ -814,6 +814,20 @@ class TestNoWindowButSessionsParked(unittest.TestCase):
                               poll_interval=600)
         self.assertEqual(len(fired), 2)
 
+    def test_a_session_unreadable_all_along_does_not_hold_the_count(self):
+        # A blank Claude tab (no transcript yet) stays unreadable throughout: the
+        # count must still start again once the parked session is resumed by hand.
+        T0 = utc(2026, 6, 14, 6)
+
+        def snap(now):
+            mins = (now - T0).total_seconds() / 60
+            parked = mins < 30 or mins >= 60
+            return action_mod.Snapshot(known=True, ready=1 if parked else 0, unknown=1)
+
+        T0, fired = self._run(snap, stops_after=600, retry_cap=2, retry_interval=120)
+        late = [f for f in fired if f >= T0 + timedelta(minutes=60)]
+        self.assertEqual(len(late), 2)
+
     def test_a_parked_session_is_resumed_without_a_window(self):
         T0, fired = self._run(lambda now: action_mod.Snapshot(known=True, ready=1),
                               max_fires=1, stops_after=200)
