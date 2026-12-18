@@ -973,7 +973,8 @@ class TestAFireTimeTypedBeforeAnyWindow(unittest.TestCase):
 
     def test_a_far_typed_time_falls_back_to_the_estimate_not_an_old_correction(self):
         # A -4 h correction from before, and a typed time too far to settle: firing
-        # at reset-4h would be in the past, at once.
+        # at reset-4h would be in the past, at once. Nor before the time typed
+        # (tomorrow's 05:00): a typed time is a promise not to continue before it.
         T0, reset = utc(2026, 6, 14, 6), utc(2026, 6, 14, 8)
         fc = FakeClock(T0)
         fired = []
@@ -984,15 +985,34 @@ class TestAFireTimeTypedBeforeAnyWindow(unittest.TestCase):
                   snapshot=lambda: action_mod.Snapshot(known=False),
                   stop=lambda: len(fired) >= 1, use_lock=False, max_fires=1,
                   fire_clock=(typed.hour, typed.minute))
-        self.assertEqual(fired, [reset])
+        self.assertEqual(fired, [T0 + timedelta(hours=23)])
 
     def test_a_time_typed_for_tomorrow_never_fires_at_once(self):
         # At 06:00, 05:00 typed (for tomorrow) and a window resetting at 08:00: today's
         # 05:00, nearest the estimate, is past and fired at once. Tomorrow's is no
-        # correction of this window (over 5 h), so the estimate stands.
+        # correction of this window (over 5 h); it was then dropped for the estimate,
+        # 21 h before the time typed. It is waited for.
         T0, reset = utc(2026, 6, 14, 6), utc(2026, 6, 14, 8)
         typed = (T0 - timedelta(hours=1)).astimezone()
-        self.assertEqual(self._first_fire(typed, reset, T0), reset)
+        self.assertEqual(self._first_fire(typed, reset, T0), T0 + timedelta(hours=23))
+
+    def test_a_far_typed_time_later_than_the_window_is_waited_for(self):
+        # 07:00 typed at 20:00 with no window; at 20:45 a window resetting at 01:00
+        # appears. Settling gives nothing (6 h), and the loop continued at 01:00.
+        T0, reset = utc(2026, 6, 14, 20), utc(2026, 6, 15, 1)
+        typed_at = utc(2026, 6, 15, 7)
+        local = typed_at.astimezone()
+        plan = watch._next_plan(cfg(buffer=0), T0, lambda t: block(1, reset), mock.Mock(),
+                                fire_clock=(local.hour, local.minute), fire_at=typed_at)
+        self.assertEqual((plan.kind, plan.target, plan.settled_offset),
+                         ("fire", typed_at, None))
+        # a typed time earlier than the window doesn't hold it back
+        early = utc(2026, 6, 14, 19, 30)
+        local = early.astimezone()
+        plan = watch._next_plan(cfg(buffer=0), T0 - timedelta(hours=1),
+                                lambda t: block(1, reset), mock.Mock(),
+                                fire_clock=(local.hour, local.minute), fire_at=early)
+        self.assertEqual(plan.target, reset)
 
     def test_the_instant_the_window_handed_over_is_the_one_settled(self):
         # On the night the clocks go back, 02:30 comes twice; re-deriving it from

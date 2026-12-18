@@ -107,9 +107,11 @@ built as separate commits the owner may leave out.
 - **The main window is rebuilt around the time it continues.** The time is the largest
   thing in it, with the time left beside it, and it can be typed over at every start
   (it was locked until ccusage answered, and for good when it couldn't). One main
-  button says what it does ("Wait until 19:42, then continue") and sends nothing when
-  pressed. Helper text in the main view went from about 100 words to 15; the full
-  explanation is behind "How it works". Renames: "Continue terminals" → "Wait until
+  button says what it does ("Wait until 19:42, then continue") and sends nothing
+  before the time it names, nor before a time typed: a window that appears more
+  than five hours from it is waited past, not continued at. Helper text in the main
+  view went from about 100 words to 15; the full explanation is behind "How it
+  works". Renames: "Continue terminals" → "Wait until
   …, then continue", "Start quota" → "Keep a usage window open", "Stop" → "Stop
   watching", "Fire at" → "CONTINUE AT". Rules: `docs/design/main-window.md`.
 - **The update question says when it stops a running watch** (where decision U3 is

@@ -797,6 +797,18 @@ HINT_PAST_TIME = "That time has passed"
 # The update line and the session list's heading count towards the 25 words too.
 UPDATE_LINE_READY = "%s available — click ⟳ to update"
 UPDATE_LINE_WAITS = "%s: stop watching to update"  # DECISION U3
+
+
+def update_line(msg: str, watching: bool) -> str:
+    """The update status line, as the watch now is: an update found while not
+    watching said "click ⟳ to update" through a Start, and "stop watching" stayed
+    after Stop. Any other line is as it was. Pure."""
+    for line in (UPDATE_LINE_READY, UPDATE_LINE_WAITS):
+        head, tail = line.split("%s")
+        if msg.startswith(head) and msg.endswith(tail) and len(msg) > len(head + tail):
+            version = msg[len(head):len(msg) - len(tail)]
+            return (UPDATE_LINE_WAITS if watching else UPDATE_LINE_READY) % version
+    return msg
 SESSIONS_NOT_LISTED = "not shown here"
 HINT_FAR_TIME = "Over 5 hours from the estimate"
 _MAX_CORRECTION_S = 5 * 3600
@@ -830,15 +842,19 @@ def fire_view(raw_reset, offset_seconds: int, *, watching: bool = False,
     if watching and armed is not None:
         corrected = armed.astimezone()
     elif raw_reset is not None:
+        floor = None
         if watching and clock is not None:
             # A typed time still pending: the loop settles it on this window when it
-            # next looks (or, over five hours from it, fires at the estimate), not on
-            # the correction from before. Shown so until the loop is armed.
+            # next looks (or, over five hours from it, continues at the later of the
+            # estimate and the time typed), not on the correction from before. Shown
+            # so until the loop is armed.
             settled = schedule.settle_pending(raw_reset, clock[0], clock[1], now, at=clock_at)
             offset_seconds = 0 if settled is None else settled
+            if settled is None and clock_at is not None and clock_at > raw_reset:
+                floor = clock_at
         # The offset goes on the UTC instant and is localised after (see
         # offset_from_clock): a local datetime would keep the pre-DST offset.
-        corrected = (raw_reset + timedelta(seconds=offset_seconds)).astimezone()
+        corrected = (floor or raw_reset + timedelta(seconds=offset_seconds)).astimezone()
     elif clock is not None:
         corrected = _next_local(clock, now)
     mins = int(round(offset_seconds / 60.0))
@@ -1084,7 +1100,8 @@ def how_it_works(cfg, require_limit: bool) -> str:
         "short headless request and types into no terminal.",
         "Nothing is typed into a terminal before the time shown. Before you start, the "
         "time is the reset; the app continues a minute or two after it, as set by the "
-        "buffer, and while watching the time shown is that moment.",
+        "buffer (at once if that has passed), and while watching the time shown is "
+        "that moment. A time you typed is never continued before.",
     ))
 
 
@@ -1252,11 +1269,22 @@ def typed_time_expired(clock, clock_at, now: datetime) -> bool:
     return clock is not None and clock_at is not None and clock_at <= now
 
 
-def recheck_field(pending_before, pending_after, *, focused: bool) -> bool:
+def recheck_field(pending_before, pending_after, *, focused: bool,
+                  dropped: bool = False) -> bool:
     """Whether the field's own text must be checked again: a pending time just
-    settled (or was dropped for the estimate) while the cursor is in the field, so
-    the text isn't repainted and may name a time the window no longer runs on. Pure."""
-    return focused and pending_before is not None and pending_after is None
+    settled while the cursor is in the field, so the text isn't repainted and may
+    name a time the window no longer runs on; or one was dropped for the estimate
+    (``dropped``, over five hours from it), wherever the cursor is: then the time
+    typed stays in the field with the reason it can't be used, not silently
+    replaced by the estimate. Pure."""
+    return (focused or dropped) and pending_before is not None and pending_after is None
+
+
+def too_far_to_settle(raw_reset, clock, now: datetime, clock_at=None) -> bool:
+    """Whether a pending typed time can't settle on this estimate (over five hours
+    from it): :func:`settle_clock` then drops it. Pure."""
+    return clock is not None and raw_reset is not None and schedule.settle_pending(
+        raw_reset, clock[0], clock[1], now, at=clock_at) is None
 
 
 def settled_field_text(typed: str, shown: str):
@@ -1964,6 +1992,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         stop_button: "Stops waiting. Nothing is sent.",
         help_button: "What the app does, in full.",
         remove_button: "Removes the app, its settings and its logs.",
+        update_button: "Checks for a new version and asks before installing it. "
+                       "Not while watching.",
     }
     tip_state: dict[str, Any] = {"win": None, "job": None}
 
@@ -2304,10 +2334,11 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         if not watching:
             # An estimate has arrived for a time typed before it: measure it now.
             pending = override["clock"]
+            far = too_far_to_settle(poll["reset_at"], pending, moment(), override["clock_at"])
             override["offset"], override["clock"], override["entered"] = settle_field(
                 poll["reset_at"], override["offset"], override["clock"], override["entered"],
                 now=moment(), clock_at=override["clock_at"])
-            if recheck_field(pending, override["clock"], focused=being_edited()):
+            if recheck_field(pending, override["clock"], focused=being_edited(), dropped=far):
                 commit_reset_time()  # repaints, or shows why the time can't be taken
                 if not override["bad"]:
                     shown = fire_view(poll["reset_at"], override["offset"],
@@ -2853,6 +2884,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
 
         busy = upd["phase"] in ("checking", "applying", "prompting", "quitting")
         update_button.config(state="disabled" if busy else "normal")
+        upd["msg"] = update_line(upd["msg"], controller.is_watching()
+                                 or controller.is_stopping())
         update_status.config(text=short_message(upd["msg"]))
         # The signal is carried three ways: a colour GLYPH in the button label
         # (🟢/✓ — the only thing that reads on every platform), a foreground-only

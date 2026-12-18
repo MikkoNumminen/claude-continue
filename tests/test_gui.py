@@ -1380,17 +1380,18 @@ class TestFireView(unittest.TestCase):
         self.assertEqual((time_text, left, hint), ("17:42", "", HINT_UNKNOWN))
 
     @unittest.skipUnless(hasattr(time, "tzset"), "needs time.tzset to pin the timezone")
-    def test_the_countdown_to_a_typed_time_is_real_time_across_spring_forward(self):
+    def test_the_countdown_to_an_armed_time_is_real_time_across_spring_forward(self):
         old_tz = os.environ.get("TZ")
         os.environ["TZ"] = "America/New_York"
         time.tzset()
         try:
-            # (a countdown is shown to an armed watch: a typed time with no window
-            # has none, test_no_countdown_to_a_typed_time_with_no_window_to_measure_it)
+            # A countdown is shown only to an armed watch (a typed time with no window
+            # has none, test_no_countdown_to_a_typed_time_with_no_window_to_measure_it).
+            # 02:00-02:59 are skipped that night: 03:30 EDT is one real hour after
+            # 01:30 EST, though the wall clock moves two.
             now = datetime(2026, 3, 8, 1, 30).astimezone()
-            armed = schedule.next_clock(now, 3, 30)  # 03:30 is skipped: 04:30 EDT
-            left = fire_view(None, 0, watching=True, armed=armed, clock=(3, 30),
-                             now=now)[1]
+            armed = schedule.next_clock(now, 3, 30)
+            left = fire_view(None, 0, watching=True, armed=armed, now=now)[1]
             self.assertEqual(left, "in 1h 00m")
         finally:
             if old_tz is None:
@@ -2410,6 +2411,38 @@ class TestStartOnAUsedUpTime(unittest.TestCase):
         self.assertTrue(recommit_on_estimate(True, True, False, pending=False))
         self.assertFalse(recommit_on_estimate(False, True, False, pending=False))
         self.assertFalse(recommit_on_estimate(True, True, True, pending=False))
+
+
+class TestTheUpdateLineFollowsTheWatch(unittest.TestCase):
+    def test_ready_and_waits_swap_with_the_watch(self):
+        ready, waits = gui.UPDATE_LINE_READY % "0.16.0", gui.UPDATE_LINE_WAITS % "0.16.0"
+        self.assertEqual(gui.update_line(ready, True), waits)
+        self.assertEqual(gui.update_line(waits, False), ready)
+        self.assertEqual(gui.update_line(ready, False), ready)
+        self.assertEqual(gui.update_line("up to date (v0.15.2)", True), "up to date (v0.15.2)")
+
+
+class TestAFarTypedTimeIsNotDroppedSilently(unittest.TestCase):
+    def test_a_far_pending_time_is_rechecked_wherever_the_cursor_is(self):
+        # with the cursor elsewhere it became the estimate, with no word said
+        now = utc(2026, 6, 14, 13)
+        raw = utc(2026, 6, 14, 18)
+        far_clock = utc(2026, 6, 15, 0).astimezone()
+        clock = (far_clock.hour, far_clock.minute)
+        self.assertTrue(gui.too_far_to_settle(raw, clock, now, utc(2026, 6, 15, 0)))
+        near = utc(2026, 6, 14, 19).astimezone()
+        self.assertFalse(gui.too_far_to_settle(raw, (near.hour, near.minute), now,
+                                               utc(2026, 6, 14, 19)))
+        self.assertTrue(gui.recheck_field(clock, None, focused=False, dropped=True))
+        self.assertFalse(gui.recheck_field(clock, None, focused=False))
+
+    def test_a_watch_shows_a_far_typed_time_it_waits_for(self):
+        # it showed the estimate, hours before the time it now waits for
+        now, raw, at = utc(2026, 6, 14, 20), utc(2026, 6, 15, 1), utc(2026, 6, 15, 7)
+        local = at.astimezone()
+        shown = fire_view(raw, 0, watching=True, clock=(local.hour, local.minute),
+                          clock_at=at, now=now)[0]
+        self.assertEqual(shown, local.strftime("%H:%M"))
 
 
 class TestAPressIsTimedFromTheMouseDown(unittest.TestCase):

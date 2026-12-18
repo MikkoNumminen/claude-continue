@@ -61,7 +61,11 @@ way; an empty label takes no space (`grid_remove`).
   `schedule.settle_pending`: on the instant the window kept for it when that is
   still ahead and within five hours of the estimate, else on the nearest HH:MM
   (`schedule.settle_typed_time`); never onto a moment already past, and not more than
-  five hours from the estimate (then the estimate stands). The loop reports what it
+  five hours from the estimate (then the loop continues at the later of the
+  estimate and the time typed: a typed time is a promise not to continue before
+  it, and the window shows that time while it waits; idle, the window keeps the
+  typed text with "Over 5 hours from the estimate" instead of silently taking the
+  estimate). The loop reports what it
   settled on, and the window keeps that. A typed time that no window settles before
   its moment is used up then (it was the floor for the sessions' own continue): the
   loop reports a correction of 0, and the window, which keeps the instant the time
@@ -129,7 +133,7 @@ way; an empty label takes no space (`grid_remove`).
   settles on a window that appeared since.
   When a time in force has passed, the main button reads "Continue in a moment" and
   the note "The time shown has passed.": pressing it starts the watch, which
-  continues after the buffer. A typed time not yet in force that passes is judged
+  continues once the buffer after that time has run, at once if it already has. A typed time not yet in force that passes is judged
   at once as Start would judge it (`refusal_on_tick`): refused ("That time has
   passed"), or, on the night the clocks go back, moved to its second reading.
 - **Spacing**: one scale for the gaps between rows and groups (4, 8, 16, 24 px at 100 %;

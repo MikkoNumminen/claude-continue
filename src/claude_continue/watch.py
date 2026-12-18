@@ -127,15 +127,17 @@ def _next_plan(cfg: Config, now: datetime, get_block: BlockGetter, logger,
         return _Plan("poll", reason="idle (no active window)")
 
     settled = None
+    far = False  # a typed time no correction of this window: still not continued before
     if fire_clock is not None:
         # The instant the window handed over (``fire_at``) when it fits, by the rule
         # the window settles by too (schedule.settle_pending).
         settled = schedule.settle_pending(block.reset_at, fire_clock[0], fire_clock[1],
                                           now, at=fire_at)
         if settled is None:
+            far = True
             logger.warning("the typed time %02d:%02d is more than 5 h from this window's "
-                           "reset (%s); using the estimate", fire_clock[0], fire_clock[1],
-                           _fmt(block.reset_at))
+                           "reset (%s); continuing at the later of the two",
+                           fire_clock[0], fire_clock[1], _fmt(block.reset_at))
             settled = 0  # the estimate itself, not a correction from before
         cfg = replace(cfg, reset_offset=settled)
     already = (fired or {}).get(block.id, ())
@@ -146,6 +148,12 @@ def _next_plan(cfg: Config, now: datetime, get_block: BlockGetter, logger,
             _fmt(block.reset_at), _fmt(corrected), round(cfg.reset_offset / 60))
     else:
         reason = "reset %s" % _fmt(block.reset_at)
+    if far and fire_at is not None and target < fire_at and fire_at not in already:
+        # A typed time is a promise not to continue before it (as on the sessions'
+        # path): the estimate is waited past, and the typed time stays pending until
+        # it comes (then used up, and later windows run on the estimate).
+        return _Plan("fire", target=fire_at, block=block,
+                     reason="%s; not before the typed %02d:%02d" % (reason, *fire_clock))
 
     if target in already:
         # The corrected time has already been tried for this window and didn't take.
