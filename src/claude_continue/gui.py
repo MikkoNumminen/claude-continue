@@ -1170,9 +1170,12 @@ def wrapped_lines(text: str, width: int, measure) -> int:
                 line = candidate
             wide = measure(word)
             if wide > width:  # broken between characters: the extra lines it fills
-                # (its last piece is taken as a full line: the next word starts a new
-                # one, which may count a row more than Tk needs, never one less)
-                count += -(-wide // width) - 1
+                # Tk puts whole characters on each line, so a line of it holds more
+                # than width - widest char; counting by that, and taking its last
+                # piece as a full line (the next word starts a new one), may count a
+                # row more than Tk needs, never one less
+                per_line = max(1, width - max(measure(c) for c in word) + 1)
+                count += -(-wide // per_line) - 1
         total += count
     return total
 

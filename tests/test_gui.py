@@ -1632,6 +1632,13 @@ class TestWrappedLines(unittest.TestCase):
         self.assertEqual(wrapped_lines("averylongword", 4, len), 4)
         self.assertEqual(wrapped_lines("go averylongword now", 4, len), 6)
 
+    def test_a_wide_word_in_a_proportional_font_is_never_counted_short(self):
+        # whole characters per line waste up to a character's width each: "aaaa"
+        # (3 px each) at 5 px is one "a" a line in Tk, 4 lines, not 12 // 5 -> 3
+        def measure(s):
+            return sum(3 if c == "a" else 1 for c in s)
+        self.assertEqual(wrapped_lines("aaaa", 5, measure), 4)
+
 
 class TestHelpWindowX(unittest.TestCase):
     def test_kept_inside_the_work_area_on_both_sides(self):
