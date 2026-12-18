@@ -29,13 +29,19 @@ blocks from your local Claude Code transcripts — the only local source for thi
 `~/.claude.json` and the `claude` CLI expose nothing), waits until reset + a
 small buffer, fires the configured action, then re-arms for the next window.
 
-Before it types anything, it checks each session's own transcript for the
-"You've hit your session limit · resets HH:MM" entry Claude Code writes when it
-cuts a session off. Only sessions parked on a limit whose reset has arrived get
-a `continue`; a session that simply finished its work is left alone, and so is one
-whose limit is more than 12 hours stale (that is an abandoned session, not one
-waiting to be nudged). This is the **limit gate**, on by default
-(`--no-require-limit` turns it off).
+Before it types anything, it checks the transcripts for the "You've hit your
+session limit · resets HH:MM" entry Claude Code writes when it cuts a session off,
+and sends nothing when no session is parked on a limit whose reset has arrived (a
+limit more than 12 hours stale is an abandoned session, not one waiting to be
+nudged). This is the **limit gate**, on by default (`--no-require-limit` turns it
+off). How finely it tells sessions apart depends on the mode: on Windows in
+continue-all mode (the GUI's default there) each session is judged by the newest
+transcript of its own working folder, so a session that simply finished is left
+alone unless it shares that transcript (two sessions in one folder, or folders
+whose names differ only in punctuation, such as `foo.bar` and `foo-bar`). The
+broadcast modes (iTerm2, tmux, single-window keystroke) can't tell sessions
+apart: once any recent session is parked, every session they reach gets the
+`continue`.
 
 Runs on **macOS, Windows, and WSL**, and on Linux with `--tmux` or `--exec` — the
 reset detection and scheduling are portable; only the "fire" action and the
@@ -185,12 +191,12 @@ instead.
   While watching, the same place shows **Watching · continues at 19:42** and
   **Stop watching**.
 - **Only continue sessions that hit the limit** — the limit gate (`require_limit`).
-  On Windows it judges each session by the newest transcript in its working
-  folder, so two sessions open in the same folder are judged together: one that
-  has finished can be continued along with one that hit the limit. It's the one
-  setting the GUI saves: toggling it writes `require_limit` to `config.json`, so the
-  choice survives a restart (and the CLI and agent, which read the same file,
-  follow it unless a flag or env var overrides it).
+  How finely it tells sessions apart depends on the mode (see the top of this
+  page): per working folder in Windows continue-all mode, so sessions sharing a
+  folder's transcript are judged together; not at all in the broadcast modes.
+  It's the one setting the GUI saves: toggling it writes `require_limit` to
+  `config.json`, so the choice survives a restart (and the CLI and agent, which
+  read the same file, follow it unless a flag or env var overrides it).
 - **Keep a usage window open** — start watching in *quota mode*: open a fresh 5-hour
   window **headlessly, without touching any terminal** (a tiny `claude -p`), right
   away if you have none and again at each reset — so windows stay back-to-back even
