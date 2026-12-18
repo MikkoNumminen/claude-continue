@@ -167,6 +167,7 @@ class TestUninstall(unittest.TestCase):
     def test_no_task_is_false(self):
         listing = _cp(0, '"\\Other","N/A","Ready"\n"\\claude-continue-old","N/A","Ready"\n')
         wp = mock.Mock()
+        wp.exists.return_value = False
         with mock.patch("claude_continue.tasksched._run", side_effect=[_cp(1), listing]) as run, \
              mock.patch("claude_continue.tasksched.wrapper_path", return_value=wp):
             self.assertFalse(tasksched.uninstall())
@@ -179,6 +180,23 @@ class TestUninstall(unittest.TestCase):
              mock.patch("claude_continue.tasksched.wrapper_path", return_value=mock.Mock()):
             with self.assertRaises(RuntimeError):
                 tasksched.uninstall()
+
+    def test_a_task_the_listing_leaves_out_but_a_wrapper_marks_raises(self):
+        # a task made elevated can be missing from a listing the user may run
+        wp = mock.Mock()
+        wp.exists.return_value = True
+        with mock.patch("claude_continue.tasksched._run",
+                        side_effect=[_cp(1, "", "denied"), _cp(0, '"\\Other","N/A","Ready"\n')]), \
+             mock.patch("claude_continue.tasksched.wrapper_path", return_value=wp):
+            with self.assertRaises(RuntimeError):
+                tasksched.uninstall()
+        wp.unlink.assert_not_called()
+
+    def test_output_in_another_code_page_is_read(self):
+        # schtasks.exe under WSL answers in the console code page: not UTF-8
+        with mock.patch("claude_continue.tasksched.subprocess.run") as run:
+            tasksched._run(["schtasks.exe"])
+        self.assertEqual(run.call_args.kwargs.get("errors"), "replace")
 
     def test_a_listing_that_fails_is_not_no_task(self):
         # "denied" and "not there" look the same to a query of one task, and a

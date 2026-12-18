@@ -25,7 +25,10 @@ def _schtasks() -> str:
 
 def _run(cmd, timeout=20):
     try:
-        return subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        # errors="replace": schtasks.exe answers in the console code page, which
+        # under WSL's UTF-8 locale need not decode (a task named in another script).
+        return subprocess.run(cmd, capture_output=True, text=True, errors="replace",
+                              timeout=timeout)
     except subprocess.TimeoutExpired:
         return subprocess.CompletedProcess(cmd, 124, "", "timed out after %ss" % timeout)
     except FileNotFoundError as e:
@@ -162,14 +165,20 @@ def _listed(csv_text: str) -> bool:
 
 def uninstall(purge=False) -> bool:
     """Delete the task: True if it was deleted, False if there was none. Raises
-    RuntimeError when the delete fails on a task that is there (access denied, a
-    timeout): that is not "nothing to uninstall", and the wrapper it runs is kept."""
+    RuntimeError when the delete fails and the task can't be shown to be gone
+    (access denied, a timeout): that is not "nothing to uninstall", and the wrapper
+    it runs is kept."""
     proc = _run([_schtasks(), "/delete", "/tn", TASK_NAME, "/f"])
     if proc.returncode != 0:
-        # Absent only when a listing of every task, which did run, lacks it: a
-        # query of the one task fails the same way for "not there" and "denied".
+        # Gone only when a listing of every task, which did run, lacks it, and no
+        # wrapper of ours is left: a query of the one task fails the same way for
+        # "not there" and "denied", and a listing can leave out a task the user may
+        # not read (one made elevated). The wrapper is written at install and
+        # deleted only after a delete that worked, so it marks a task that may be
+        # there. (Messages are localized: no text is matched.)
         listing = _run([_schtasks(), "/query", "/fo", "csv", "/nh"])
-        if listing.returncode != 0 or _listed(listing.stdout):
+        if (listing.returncode != 0 or _listed(listing.stdout)
+                or wrapper_path().exists()):
             raise RuntimeError("schtasks /delete failed (%d): %s" % (
                 proc.returncode, (proc.stderr or proc.stdout or "").strip()))
     # also clean up the wrapper script we wrote at install time
