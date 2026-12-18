@@ -15,7 +15,7 @@ from __future__ import annotations
 import ntpath
 import shutil
 import subprocess
-from typing import NamedTuple
+from typing import NamedTuple, Optional
 
 from . import osenv
 
@@ -129,6 +129,9 @@ class Instance(NamedTuple):
     name: str
     pid: str
     cwd: str = ""
+    # Creation time (FILETIME) the lister saw, or None. Carried with the instance so
+    # the injection checks the pid still names THIS process (see continue_instances).
+    started: Optional[int] = None
 
 # "<pid>\t<ppid>\t<ctime>\t<name>\t<cmdline>" per Claude Code process: the native ``claude.exe``,
 # or a ``node.exe`` whose command line references the scoped package path
@@ -381,7 +384,6 @@ def parse_instances(stdout: str) -> list:
             return None
 
     ct_by_pid = {pid: _ft(ctime) for pid, _ppid, ctime, _name in rows}
-    _remember_start_times(ct_by_pid)
     out = []
     for pid, ppid, ctime, name in rows:
         parent_ct, child_ct = ct_by_pid.get(ppid), _ft(ctime)
@@ -391,38 +393,28 @@ def parse_instances(stdout: str) -> list:
         # an unknown time on either side also keeps the row (never fold on a guess).
         if parent_ct is not None and child_ct is not None and parent_ct <= child_ct:
             continue
-        out.append(Instance(_clean_name(name), pid))
+        out.append(Instance(_clean_name(name), pid, started=child_ct))
     return out
 
 
-# Creation time (FILETIME, from the lister) of every pid the last listing returned.
-# A session can exit between listing and injection and Windows can hand its pid to
-# another console process; pid_alive alone then says "alive" and the keystrokes go
-# into that process. Replaced whole on every listing, so readers on other threads
-# see one listing or the other, never a mix.
-_LISTED_START: dict = {}
-# WMI reports the creation time to the microsecond, GetProcessTimes to 100 ns.
-_START_TOLERANCE = 10_000_000  # one second, in FILETIME units
+# WMI reports a creation time truncated to the microsecond; GetProcessTimes gives
+# it to 100 ns. Measured on Windows 11 the two differ by under ten units, so two
+# microseconds tells the same process from one created later with its pid.
+_START_TOLERANCE = 20  # FILETIME units (100 ns)
 
 
-def _remember_start_times(ct_by_pid) -> None:
-    global _LISTED_START
-    _LISTED_START = {pid: ct for pid, ct in ct_by_pid.items() if ct is not None}
-
-
-def still_the_listed_process(pid) -> bool:
-    """False only when ``pid`` now belongs to a process that started at a different
-    time than the one the last listing saw. Unknown on either side keeps it (the
-    caller's other checks still apply), so this can only ever skip a send."""
-    return _listed_start_matches(pid, started=osenv.process_start_time)
-
-
-def _listed_start_matches(pid, *, started) -> bool:
-    listed = _LISTED_START.get(str(pid))
-    if listed is None:
+def still_the_listed_process(pid, listed_start) -> bool:
+    """False only when ``pid`` now belongs to a process created at another time than
+    ``listed_start``, the time the lister saw for it. Unknown on either side keeps
+    it (an elevated session can refuse the query), so this can only ever skip a
+    send, never add one."""
+    if listed_start is None:
         return True
-    now = started(int(pid))
-    if now is None:
+    return _same_start(listed_start, osenv.process_start_time(int(pid)))
+
+
+def _same_start(listed, now) -> bool:
+    if listed is None or now is None:
         return True
     return abs(now - listed) <= _START_TOLERANCE
 
@@ -815,7 +807,7 @@ def continue_instances(text: str, *, instances=None, dry_run: bool = False,
         except (ValueError, OSError):
             pass  # liveness check is only a narrowing optimization; fall through to inject
         try:
-            if not same_process(pid):
+            if not same_process(pid, inst[3] if len(inst) > 3 else None):
                 failures.append("%s: the pid now belongs to another process; skipped" % label)
                 continue  # exited and its pid was reused: never type into a stranger
         except (ValueError, OSError):

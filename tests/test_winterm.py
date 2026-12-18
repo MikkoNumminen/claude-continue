@@ -7,6 +7,12 @@ import _support  # noqa: F401
 from claude_continue import winterm
 
 
+
+def _rows(instances):
+    """The (name, pid, cwd) a reader sees; the creation time is checked on its own."""
+    return [tuple(inst[:3]) for inst in instances]
+
+
 class TestSendKeysEscaping(unittest.TestCase):
     def test_specials_wrapped(self):
         self.assertEqual(winterm._escape_sendkeys("a+b(c)"), "a{+}b{(}c{)}")
@@ -33,40 +39,40 @@ class TestBuildScript(unittest.TestCase):
 class TestParseInstances(unittest.TestCase):
     def test_parses_pid_and_strips_exe(self):
         out = winterm.parse_instances("22108\tclaude.exe\n35552\tclaude.exe\n")
-        self.assertEqual(out, [("claude", "22108", ""), ("claude", "35552", "")])
+        self.assertEqual(_rows(out), [("claude", "22108", ""), ("claude", "35552", "")])
 
     def test_node_based_cli_kept_as_node(self):
-        self.assertEqual(winterm.parse_instances("900\tnode.exe\n"), [("node", "900", "")])
+        self.assertEqual(_rows(winterm.parse_instances("900\tnode.exe\n")), [("node", "900", "")])
 
     def test_blank_and_non_numeric_and_tabless_lines_dropped(self):
         # blank lines, a stray header row (non-numeric pid), and lines without a
         # tab are all ignored; only the real "<pid>\t<name>" row survives.
         out = winterm.parse_instances("\nProcessId\tName\n123\tclaude.exe\nno_tab\n")
-        self.assertEqual(out, [("claude", "123", "")])
+        self.assertEqual(_rows(out), [("claude", "123", "")])
 
     def test_dedup_by_pid(self):
         out = winterm.parse_instances("123\tclaude.exe\n123\tclaude.exe\n")
-        self.assertEqual(out, [("claude", "123", "")])
+        self.assertEqual(_rows(out), [("claude", "123", "")])
 
     def test_four_column_unrelated_parents_keeps_both(self):
         # "<pid>\t<ppid>\t<ctime>\t<name>" — two sessions whose parents are shells
         # (not in the matched set) are both kept.
         out = winterm.parse_instances(
             "40996\t34540\t1000\tclaude.exe\n16828\t22768\t1500\tclaude.exe\n")
-        self.assertEqual(out, [("claude", "40996", ""), ("claude", "16828", "")])
+        self.assertEqual(_rows(out), [("claude", "40996", ""), ("claude", "16828", "")])
 
     def test_worker_child_folded_onto_older_launcher(self):
         # the real shim pair: claude --resume (30880) is a child of claude
         # --continue (40996), created later and sharing its console -> one row.
         out = winterm.parse_instances(
             "40996\t34540\t1000\tclaude.exe\n30880\t40996\t2000\tclaude.exe\n")
-        self.assertEqual(out, [("claude", "40996", "")])
+        self.assertEqual(_rows(out), [("claude", "40996", "")])
 
     def test_fold_holds_when_child_listed_before_parent(self):
         # listing order must not matter — the worker can appear before its launcher.
         out = winterm.parse_instances(
             "30880\t40996\t2000\tclaude.exe\n40996\t34540\t1000\tclaude.exe\n")
-        self.assertEqual(out, [("claude", "40996", "")])
+        self.assertEqual(_rows(out), [("claude", "40996", "")])
 
     def test_two_sessions_plus_one_worker(self):
         # two real sessions; the first also has a worker child -> two rows total.
@@ -74,7 +80,7 @@ class TestParseInstances(unittest.TestCase):
             "40996\t34540\t1000\tclaude.exe\n"
             "30880\t40996\t2000\tclaude.exe\n"   # worker of 40996 (folded)
             "16828\t22768\t1500\tclaude.exe\n")  # independent session (kept)
-        self.assertEqual(out, [("claude", "40996", ""), ("claude", "16828", "")])
+        self.assertEqual(_rows(out), [("claude", "40996", ""), ("claude", "16828", "")])
 
     def test_recycled_ppid_not_folded(self):
         # ppid 100 is in the matched set, but that process was created AFTER 5000
@@ -82,49 +88,49 @@ class TestParseInstances(unittest.TestCase):
         # -> 5000 is a separate live session and must be kept, not folded away.
         out = winterm.parse_instances(
             "5000\t100\t1000\tclaude.exe\n100\t34540\t9000\tclaude.exe\n")
-        self.assertEqual(out, [("claude", "5000", ""), ("claude", "100", "")])
+        self.assertEqual(_rows(out), [("claude", "5000", ""), ("claude", "100", "")])
 
     def test_unknown_creation_time_not_folded(self):
         # no creation times -> can't confirm parentage -> keep both (never drop a
         # live session on a guess).
         out = winterm.parse_instances(
             "40996\t34540\t\tclaude.exe\n30880\t40996\t\tclaude.exe\n")
-        self.assertEqual(out, [("claude", "40996", ""), ("claude", "30880", "")])
+        self.assertEqual(_rows(out), [("claude", "40996", ""), ("claude", "30880", "")])
 
     def test_one_known_one_unknown_ctime_not_folded(self):
         # docstring contract: when EITHER time is unknown, keep the row (never fold
         # on a guess) — both the child-unknown and parent-unknown directions.
         child_unknown = winterm.parse_instances(
             "40996\t34540\t1000\tclaude.exe\n30880\t40996\t\tclaude.exe\n")
-        self.assertEqual(child_unknown, [("claude", "40996", ""), ("claude", "30880", "")])
+        self.assertEqual(_rows(child_unknown), [("claude", "40996", ""), ("claude", "30880", "")])
         parent_unknown = winterm.parse_instances(
             "40996\t34540\t\tclaude.exe\n30880\t40996\t2000\tclaude.exe\n")
-        self.assertEqual(parent_unknown, [("claude", "40996", ""), ("claude", "30880", "")])
+        self.assertEqual(_rows(parent_unknown), [("claude", "40996", ""), ("claude", "30880", "")])
 
     def test_non_ascii_digit_ctime_does_not_crash(self):
         # isdigit() is True for a superscript '²' but int() rejects it — parse must
         # not raise on odd input; the row is simply kept (treated as unknown time).
         out = winterm.parse_instances(
             "40996\t34540\t1000\tclaude.exe\n30880\t40996\t²\tclaude.exe\n")
-        self.assertEqual(out, [("claude", "40996", ""), ("claude", "30880", "")])
+        self.assertEqual(_rows(out), [("claude", "40996", ""), ("claude", "30880", "")])
 
     def test_legacy_three_column_without_ctime_not_folded(self):
         # a 3-column legacy row has no creation time -> never folded.
         out = winterm.parse_instances(
             "40996\t34540\tclaude.exe\n30880\t40996\tclaude.exe\n")
-        self.assertEqual(out, [("claude", "40996", ""), ("claude", "30880", "")])
+        self.assertEqual(_rows(out), [("claude", "40996", ""), ("claude", "30880", "")])
 
     def test_non_numeric_ppid_keeps_row(self):
         # a garbage ppid can't be in the matched set -> the row is kept.
         out = winterm.parse_instances("123\tNOPE\t1000\tclaude.exe\n")
-        self.assertEqual(out, [("claude", "123", "")])
+        self.assertEqual(_rows(out), [("claude", "123", "")])
 
     def test_mixed_legacy_and_new_format(self):
         # a 2-col legacy line alongside a 4-col line: both parsed, neither folded
         # (the 2-col has no ppid; the 4-col's parent isn't matched).
         out = winterm.parse_instances(
             "111\tclaude.exe\n222\t999\t1000\tclaude.exe\n")
-        self.assertEqual(out, [("claude", "111", ""), ("claude", "222", "")])
+        self.assertEqual(_rows(out), [("claude", "111", ""), ("claude", "222", "")])
 
 
 class TestArgvFromCmdline(unittest.TestCase):
@@ -166,7 +172,7 @@ class TestKindClassification(unittest.TestCase):
         out = winterm.parse_instances(
             '100\t1\t1000\tclaude.exe\t"C:\\bin\\claude.exe"  --chrome-native-host\n'
             '200\t2\t1000\tclaude.exe\t"C:\\bin\\claude.exe"\n')
-        self.assertEqual(out, [("claude", "200", "")])
+        self.assertEqual(_rows(out), [("claude", "200", "")])
 
     def test_claude_desktop_app_and_its_helpers_not_listed(self):
         # The desktop app's executable is also claude.exe. It showed up as
@@ -179,7 +185,7 @@ class TestKindClassification(unittest.TestCase):
             + '502\t500\t1001\tclaude.exe\t%s --type=gpu-process\n' % app
             + '503\t9\t1001\tclaude.exe\t%s --type=crashpad-handler\n' % app  # orphan
             + '600\t2\t1000\tclaude.exe\t"C:\\Users\\u\\.local\\bin\\claude.exe"\n')
-        self.assertEqual(out, [("claude", "600", "")])
+        self.assertEqual(_rows(out), [("claude", "600", "")])
 
     def test_per_user_desktop_install_not_listed(self):
         out = winterm.parse_instances(
@@ -189,7 +195,7 @@ class TestKindClassification(unittest.TestCase):
 
     def test_a_cli_session_with_no_readable_path_is_kept(self):
         out = winterm.parse_instances('600\t2\t1000\tclaude.exe\tclaude\n')
-        self.assertEqual(out, [("claude", "600", "")])
+        self.assertEqual(_rows(out), [("claude", "600", "")])
 
     def test_headless_print_one_shot_not_listed(self):
         # `claude -p "..."` / `--print` is a one-shot some other app owns
@@ -202,7 +208,7 @@ class TestKindClassification(unittest.TestCase):
         out = winterm.parse_instances(
             '100\t1\t1000\tnode.exe\t"C:\\nodejs\\node.exe" C:\\x\\@anthropic-ai\\claude-code\\cli.js -p\n'
             '200\t2\t1000\tnode.exe\t"C:\\nodejs\\node.exe" C:\\x\\@anthropic-ai\\claude-code\\cli.js\n')
-        self.assertEqual(out, [("node", "200", "")])
+        self.assertEqual(_rows(out), [("node", "200", "")])
 
     def test_prompt_mentioning_flag_is_kept(self):
         # the adversarial case that killed the old substring-regex approach: an
@@ -210,18 +216,18 @@ class TestKindClassification(unittest.TestCase):
         # classified away (a dropped live session is silently never resumed).
         out = winterm.parse_instances(
             '100\t1\t1000\tclaude.exe\t"C:\\bin\\claude.exe" "what does -p do vs --print?"\n')
-        self.assertEqual(out, [("claude", "100", "")])
+        self.assertEqual(_rows(out), [("claude", "100", "")])
 
     def test_interactive_flags_are_kept(self):
         out = winterm.parse_instances(
             '100\t1\t1000\tclaude.exe\t"C:\\bin\\claude.exe" --continue\n'
             '200\t2\t1000\tclaude.exe\t"C:\\bin\\claude.exe" --resume abc123\n')
-        self.assertEqual(out, [("claude", "100", ""), ("claude", "200", "")])
+        self.assertEqual(_rows(out), [("claude", "100", ""), ("claude", "200", "")])
 
     def test_empty_cmdline_column_is_kept(self):
         # no evidence -> keep (never drop a live session on a guess)
         out = winterm.parse_instances("100\t1\t1000\tclaude.exe\t\n")
-        self.assertEqual(out, [("claude", "100", "")])
+        self.assertEqual(_rows(out), [("claude", "100", "")])
 
     def test_fold_still_applies_to_classified_rows(self):
         # a --continue launcher and its --resume worker, both with command lines:
@@ -229,7 +235,7 @@ class TestKindClassification(unittest.TestCase):
         out = winterm.parse_instances(
             '100\t1\t1000\tclaude.exe\t"C:\\bin\\claude.exe" --continue\n'
             '200\t100\t2000\tclaude.exe\t"C:\\bin\\claude.exe" --resume abc\n')
-        self.assertEqual(out, [("claude", "100", "")])
+        self.assertEqual(_rows(out), [("claude", "100", "")])
 
     def test_prompt_after_double_dash_is_positional_not_a_flag(self):
         # `claude -- -p` is an interactive session whose PROMPT is "-p" — the scan
@@ -237,7 +243,7 @@ class TestKindClassification(unittest.TestCase):
         # print-mode `-p` always precedes any `--` and is still dropped.
         kept = winterm.parse_instances(
             '100\t1\t1000\tclaude.exe\t"C:\\bin\\claude.exe" -- -p\n')
-        self.assertEqual(kept, [("claude", "100", "")])
+        self.assertEqual(_rows(kept), [("claude", "100", "")])
         dropped = winterm.parse_instances(
             '100\t1\t1000\tclaude.exe\t"C:\\bin\\claude.exe" -p -- x\n')
         self.assertEqual(dropped, [])
@@ -250,11 +256,11 @@ class TestKindClassification(unittest.TestCase):
         out = winterm.parse_instances(
             '100\t1\t1000\tclaude.exe\t"C:\\bin\\claude.exe" "-p\x0bmore stuff"\n'
             '200\t2\t1000\tclaude.exe\t"C:\\bin\\claude.exe"\n')
-        self.assertEqual(out, [("claude", "100", ""), ("claude", "200", "")])
+        self.assertEqual(_rows(out), [("claude", "100", ""), ("claude", "200", "")])
 
     def test_crlf_rows_from_injected_runner_still_parse(self):
         out = winterm.parse_instances("100\t1\t1000\tclaude.exe\r\n200\t2\t1000\tclaude.exe\r\n")
-        self.assertEqual(out, [("claude", "100", ""), ("claude", "200", "")])
+        self.assertEqual(_rows(out), [("claude", "100", ""), ("claude", "200", "")])
 
 
 class TestDirHelpers(unittest.TestCase):
@@ -345,7 +351,7 @@ class TestListClaudeInstances(unittest.TestCase):
     def test_list_with_injected_runner(self):
         out = winterm.list_claude_instances(
             run=lambda t: "22108\tclaude.exe\n35552\tclaude.exe\n", cwd_fn=lambda pid: "")
-        self.assertEqual(out, [("claude", "22108", ""), ("claude", "35552", "")])
+        self.assertEqual(_rows(out), [("claude", "22108", ""), ("claude", "35552", "")])
 
     def test_list_folds_launcher_worker_pair(self):
         # the lister now emits ppid + ctime; list_claude_instances returns one row
@@ -353,14 +359,14 @@ class TestListClaudeInstances(unittest.TestCase):
         out = winterm.list_claude_instances(
             run=lambda t: "40996\t34540\t1000\tclaude.exe\n30880\t40996\t2000\tclaude.exe\n",
             cwd_fn=lambda pid: "")
-        self.assertEqual(out, [("claude", "40996", "")])
+        self.assertEqual(_rows(out), [("claude", "40996", "")])
 
     def test_list_fills_cwd_per_instance(self):
         # the injectable cwd_fn stands in for the PEB read; each pid gets its own dir.
         cwds = {"111": "D:\\koodaamista\\HRManager\\", "222": ""}
         out = winterm.list_claude_instances(
             run=lambda t: "111\tclaude.exe\n222\tclaude.exe\n", cwd_fn=lambda pid: cwds[pid])
-        self.assertEqual(out, [("claude", "111", "D:\\koodaamista\\HRManager\\"),
+        self.assertEqual(_rows(out), [("claude", "111", "D:\\koodaamista\\HRManager\\"),
                                ("claude", "222", "")])
 
     def test_cwd_reader_failure_degrades_to_empty(self):
@@ -368,7 +374,7 @@ class TestListClaudeInstances(unittest.TestCase):
         def boom(pid):
             raise OSError("access denied")
         out = winterm.list_claude_instances(run=lambda t: "111\tclaude.exe\n", cwd_fn=boom)
-        self.assertEqual(out, [("claude", "111", "")])
+        self.assertEqual(_rows(out), [("claude", "111", "")])
 
     def test_empty_when_no_instances(self):
         self.assertEqual(winterm.list_claude_instances(run=lambda t: ""), [])
@@ -582,27 +588,35 @@ class TestRecycledPidIsNotTypedInto(unittest.TestCase):
     """A session can exit between listing and injection, and Windows can give its pid
     to another console process; pid_alive alone then says alive."""
 
-    def setUp(self):
-        self._saved = winterm._LISTED_START
-        self.addCleanup(setattr, winterm, "_LISTED_START", self._saved)
-        winterm.parse_instances('4100\t1\t50000000\tclaude.exe\t"C:\\bin\\claude.exe"\n')
+    def test_the_listing_carries_each_process_creation_time(self):
+        found = winterm.parse_instances(
+            '4100\t1\t50000000\tclaude.exe\t"C:\\bin\\claude.exe"\n')
+        self.assertEqual(found[0].started, 50000000)
 
     def test_the_same_process_matches_within_wmi_precision(self):
-        self.assertTrue(winterm._listed_start_matches("4100", started=lambda pid: 50000007))
+        self.assertTrue(winterm._same_start(50000000, 50000007))
 
-    def test_a_process_that_started_later_does_not(self):
-        self.assertFalse(winterm._listed_start_matches("4100", started=lambda pid: 90000000))
+    def test_a_process_created_a_millisecond_later_does_not(self):
+        self.assertFalse(winterm._same_start(50000000, 50010000))
 
     def test_unknown_on_either_side_keeps_the_session(self):
-        self.assertTrue(winterm._listed_start_matches("4100", started=lambda pid: None))
-        self.assertTrue(winterm._listed_start_matches("9999", started=lambda pid: 1))
+        self.assertTrue(winterm._same_start(5, None))
+        self.assertTrue(winterm._same_start(None, 1))
 
-    def test_continue_instances_skips_and_reports_a_reused_pid(self):
-        injected = []
+    def test_continue_instances_checks_each_target_against_its_own_listing(self):
+        # Not against whatever another thread listed last: the GUI polls concurrently.
+        seen, injected = [], []
+
+        def same(pid, listed):
+            seen.append((pid, listed))
+            return pid != "4100"
+
         out = winterm.continue_instances(
-            "continue", instances=[("claude", "4100"), ("claude", "4200")],
+            "continue", instances=[winterm.Instance("claude", "4100", "", 11),
+                                   winterm.Instance("claude", "4200", "", 22)],
             inject=lambda pid, keys: injected.append(pid), is_alive=lambda pid: True,
-            same_process=lambda pid: pid != "4100")
+            same_process=same)
+        self.assertEqual(seen, [("4100", 11), ("4200", 22)])
         self.assertEqual(injected, ["4200"])
         self.assertEqual(len(out), 1)
 
