@@ -37,6 +37,7 @@ from claude_continue.gui import (
     fire_view,
     how_it_works,
     primary_label,
+    key_edited,
     field_shows_clock,
     typed_instant,
     typed_time_expired,
@@ -1675,6 +1676,12 @@ class TestResetCommitState(unittest.TestCase):
         self.assertFalse(recheck_field((23, 0), None, focused=False))  # repainted
         self.assertFalse(recheck_field(None, None, focused=True))
         self.assertFalse(recheck_field((23, 0), (23, 0), focused=True))  # still pending
+
+    def test_only_a_key_that_changes_the_text_is_an_edit(self):
+        # Shift or an arrow on a passed 08:00 mustn't move it to tomorrow.
+        self.assertFalse(key_edited("08:00", "08:00"))
+        self.assertTrue(key_edited("08:00", "08:0"))
+        self.assertFalse(key_edited("08:00", None))
 
     def test_an_unedited_time_under_the_cursor_can_expire(self):
         # Typed 08:00, cursor left in the field: at 08:10 it is dropped for the

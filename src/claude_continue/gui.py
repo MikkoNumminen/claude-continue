@@ -1012,6 +1012,12 @@ def typed_instant(clock, old_clock, old_at, now: datetime, *, edited: bool = Fal
     return schedule.next_clock(now, clock[0], clock[1])
 
 
+def key_edited(text: str, last_text) -> bool:
+    """Whether a key changed the field's text since the last key (``last_text``,
+    None before any key: the first key read isn't taken as an edit). Pure."""
+    return last_text is not None and text != last_text
+
+
 def field_shows_clock(text: str, clock) -> bool:
     """Whether the field still holds exactly the pending time (not an edit). Pure."""
     if clock is None or not re.fullmatch(r"\d{1,2}:\d{2}", text.strip()):
@@ -1420,7 +1426,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         _seed_offset = 0
     # "clock": an (hour, minute) typed while there was no estimate (reset_commit_state)
     override: dict[str, Any] = {"offset": _seed_offset, "bad": False, "clock": None,
-                                "entered": _seed_offset, "clock_at": None}
+                                "entered": _seed_offset, "clock_at": None,
+                                "last_text": None}
     # "seen": largest content size the window has been fitted to, None until the first
     # fit; "capped": see capped_in; "told"/"warned": the watch error, and whether the current run of warnings,
     # was already taken care of (see tell_if_hidden)
@@ -1937,16 +1944,19 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         render_action(watching, controller.is_stopping(),
                       entry_text if left and not override["bad"] else "")
 
-    def expire_typed_time():
+    def expire_typed_time(at_start=False):
         # A time typed with no estimate whose moment has passed (a watch stopped
         # before it, started again after): kept, the loop would read it as the same
         # time tomorrow. Gone, as the loop drops it at its moment — with the cursor
-        # in the field too, unless what it holds is an edit in progress.
-        if not typed_time_expired(override["clock"], override["clock_at"],
-                                  datetime.now(timezone.utc)):
+        # in the field too, unless what it holds is an edit in progress (except at
+        # Start, which takes the field as it is). Never over an invalid entry: its
+        # error stays, and so does the disabled Start.
+        if override["bad"] or not typed_time_expired(
+                override["clock"], override["clock_at"], datetime.now(timezone.utc)):
             return
         focused = str(root.tk.call("focus")) == str(reset_entry)
-        if focused and not field_shows_clock(reset_entry.get(), override["clock"]):
+        if focused and not at_start \
+                and not field_shows_clock(reset_entry.get(), override["clock"]):
             return
         override["offset"], override["clock"], override["entered"] = 0, None, 0
         override["bad"] = False
@@ -2002,7 +2012,15 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
     reset_entry.bind("<FocusOut>", commit_reset_time)
     # Checked as it is typed: the error, the countdown and the button's time follow
     # the field, not the last time it was left.
-    reset_entry.bind("<KeyRelease>", lambda _e: commit_reset_time(edited=True))
+    def commit_on_key(_e):
+        # An edit only when the text changed: Shift or an arrow key on a time whose
+        # moment has passed mustn't move it to tomorrow.
+        text = reset_entry.get()
+        changed = key_edited(text, override["last_text"])
+        override["last_text"] = text
+        commit_reset_time(edited=changed)
+
+    reset_entry.bind("<KeyRelease>", commit_on_key)
     reset_estimate_btn.config(command=use_estimate)
 
     def work_area(pos, width):
@@ -2110,7 +2128,7 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         # time and clicks the button (without tabbing/Enter) would start on the OLD
         # value. Re-parsing here makes the latest typed time always take effect.
         commit_reset_time()
-        expire_typed_time()
+        expire_typed_time(at_start=True)
         if override["bad"]:
             # Invalid time typed: don't start on a stale value, and say why.
             reset_entry.focus_set()  # back to the field that needs fixing
