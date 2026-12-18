@@ -386,7 +386,9 @@ def cmd_uninstall(args) -> int:
     if getattr(args, "app", False):
         from . import selfremove
         summary = selfremove.remove(purge_config=True, logger=lambda *a: print(a[0] % a[1:] if len(a) > 1 else a[0]))
-        print("removed the unattended agent" if summary["agent_removed"] else "no unattended agent was installed")
+        if not summary.get("agent_failed"):  # a failure is printed by the logger
+            print("removed the unattended agent" if summary["agent_removed"]
+                  else "no unattended agent was installed")
         for p in summary["deleted"]:
             print("deleted %s" % p)
         if summary["bundle"] and summary["bundle_scheduled"]:

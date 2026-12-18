@@ -74,6 +74,10 @@ built as separate commits the owner may leave out.
   precaution): Remove before writing its helper, Update before it says it is
   downloading, instead of saying the app was going, or fetching a build it could
   not install. A Remove that leaves the app now says why.
+- **Remove says which steps failed.** The CLI no longer prints "no unattended agent
+  was installed" when removing it failed, and the window no longer claims the agent
+  and the settings went when a step failed; run from source, it shows the failures
+  before it closes.
 - **Huge numbers in the config, a repeat interval under a minute and impossible clock
   times in the environment are refused** (`--every` says why; 0 is off everywhere,
   without a warning), and two windows saving the checkbox at once no longer share a
