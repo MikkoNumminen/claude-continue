@@ -81,6 +81,20 @@ class TestRemovalTarget(unittest.TestCase):
 
 class TestRemove(unittest.TestCase):
     # All paths are mocked to temp dirs — these never touch the real config/logs.
+    # remove() also drops the Start Menu shortcut and the App Paths registry key, which
+    # on a Windows developer machine are the INSTALLED app's: never let a test reach them.
+    def setUp(self):
+        patcher = mock.patch("claude_continue.winshortcut.unregister")
+        self.unregister = patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def test_drops_the_shortcut_through_the_patched_unregister(self):
+        with mock.patch.object(selfremove.scheduler, "uninstall", return_value=True), \
+             mock.patch.object(selfremove, "leftover_paths", return_value=[]), \
+             mock.patch.object(selfremove.update, "is_frozen", return_value=False):
+            selfremove.remove(purge_config=False)
+        self.unregister.assert_called_once_with()
+
     def test_removes_agent_and_config_no_bundle_from_source(self):
         tmp = tempfile.mkdtemp()
         self.addCleanup(shutil.rmtree, tmp, True)

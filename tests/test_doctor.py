@@ -387,6 +387,8 @@ class TestRunChecks(unittest.TestCase):
                 scheduler_describe=lambda: ("running", "up"),
                 action_preview=lambda: ["x"],
                 window_titles=lambda: ["Other Window"],  # nothing starts with "Nope"
+                # injected: the default reads the developer's real ~/.claude transcripts
+                session_states=lambda cfg, now: [],
                 now=lambda: utc(2026, 1, 2, 12),
             )
         action = next(c for c in checks if c.name == "action")
