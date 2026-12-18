@@ -139,6 +139,10 @@ def _write_wrapper(launch_argv, watch_flags) -> str:
 
 
 def install(launch_argv, watch_flags, cfg) -> str:
+    try:  # a task may run the wrapper there now: put it back if the create fails
+        before = wrapper_path().read_bytes()
+    except OSError:
+        before = None
     wrapper = _write_wrapper(launch_argv, watch_flags)
     tr = tr_value(wrapper, wsl=osenv.is_wsl(), distro=os.environ.get("WSL_DISTRO_NAME", ""))
     proc = _run([
@@ -146,15 +150,20 @@ def install(launch_argv, watch_flags, cfg) -> str:
         "/sc", "onlogon", "/rl", "highest", "/f",
     ])
     if proc.returncode != 0:
-        # The wrapper marks a task that may be there (see uninstall): drop it when a
-        # listing that ran shows none, or every later uninstall would refuse. Kept
-        # when a task is listed: a failed /f re-install leaves the old one on it.
-        listing = _run([_schtasks(), "/query", "/fo", "csv", "/nh"])
-        if listing.returncode == 0 and not _listed(listing.stdout):
-            try:
-                wrapper_path().unlink()
-            except OSError:
-                pass
+        # The wrapper marks a task that may be there (see uninstall). One that was
+        # there before is put back as it was (a failed /f re-install leaves the old
+        # task on it, which a listing may not show). One this attempt wrote is
+        # dropped when a listing that ran shows no task, or every later uninstall
+        # would refuse.
+        try:
+            if before is not None:
+                wrapper_path().write_bytes(before)
+            else:
+                listing = _run([_schtasks(), "/query", "/fo", "csv", "/nh"])
+                if listing.returncode == 0 and not _listed(listing.stdout):
+                    wrapper_path().unlink()
+        except OSError:
+            pass
         raise RuntimeError(
             "schtasks /create failed (%d): %s" % (proc.returncode, (proc.stderr or proc.stdout or "").strip())
         )
@@ -183,8 +192,9 @@ def uninstall(purge=False) -> bool:
         # wrapper of ours is left: a query of the one task fails the same way for
         # "not there" and "denied", and a listing can leave out a task the user may
         # not read (one made elevated). The wrapper is written at install and
-        # deleted only after a delete that worked, so it marks a task that may be
-        # there. (Messages are localized: no text is matched.)
+        # deleted after a delete that worked (or by an install that wrote it new,
+        # failed, and saw no task listed), so it marks a task that may be there.
+        # (Messages are localized: no text is matched.)
         listing = _run([_schtasks(), "/query", "/fo", "csv", "/nh"])
         listed = listing.returncode != 0 or _listed(listing.stdout)
         if listed or wrapper_path().exists():

@@ -179,7 +179,9 @@ class WatchController:
     def reopen_log(self) -> None:
         """Write to the log file again after close_log, when Remove failed and the
         window stays open."""
-        if self._log_path is not None and not any(
+        import os
+        # (not into a settings folder Remove deleted: that would make it again)
+        if self._log_path is not None and os.path.isdir(os.path.dirname(str(self._log_path))) and not any(
                 isinstance(h, logging.FileHandler) for h in self._logger.handlers):
             self._add_file_handler(self._log_path)
 
@@ -1736,8 +1738,8 @@ def run(stale_warning: str | None = None) -> None:  # pragma: no cover - exercis
         root.after(1000, refresh)
 
     def start_watch(quota):
-        if controller.is_watching() or controller.is_stopping():
-            return
+        if controller.is_watching() or controller.is_stopping() or rem["phase"] != "idle":
+            return  # (nor while Remove runs: it deletes what a watch would use)
         # Commit whatever is currently typed in the "Fire at" field FIRST. The offset
         # is otherwise only updated on the entry's <Return>/<FocusOut>, and clicking a
         # button doesn't reliably move focus off a ttk.Entry — so a user who edits the

@@ -107,6 +107,13 @@ class TestCloseLog(unittest.TestCase):
         c.record("again")
         self.assertTrue(os.path.exists(path))
         c.close_log()
+        # a folder Remove did delete is not made again
+        sub = os.path.join(d, "gone")
+        c2 = WatchController(runner=lambda *a, **k: None, log_path=os.path.join(sub, "gui.log"))
+        c2.close_log()
+        shutil.rmtree(sub)
+        c2.reopen_log()
+        self.assertFalse(os.path.exists(sub))
 
     def test_remove_does_not_go_on_while_the_watch_runs(self):
         # stop() returns after its timeout with the watch alive: it could still
