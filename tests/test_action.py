@@ -104,6 +104,20 @@ class TestExec(unittest.TestCase):
         # detached: start_new_session (POSIX) or creationflags (Windows)
         self.assertTrue(kwargs.get("start_new_session") or kwargs.get("creationflags"))
 
+    def test_a_real_run_names_the_program_but_not_its_arguments(self):
+        # the returned label is logged as "fired -> [...]"; arguments can hold a token
+        with mock.patch("claude_continue.action.subprocess.Popen"):
+            out = perform(Config(exec_cmd="tool --token SECRET123"), dry_run=False)
+        self.assertEqual(len(out), 1)
+        self.assertIn("tool", out[0])
+        self.assertNotIn("SECRET123", out[0])
+
+    def test_a_failed_launch_does_not_echo_the_arguments(self):
+        with mock.patch("claude_continue.action.subprocess.Popen", side_effect=OSError("denied")):
+            with self.assertRaises(ActionError) as caught:
+                perform(Config(exec_cmd="tool --token SECRET123"), dry_run=False)
+        self.assertNotIn("SECRET123", str(caught.exception))
+
     def test_empty_exec_raises(self):
         with self.assertRaises(ActionError):
             perform(Config(exec_cmd="   "), dry_run=False)

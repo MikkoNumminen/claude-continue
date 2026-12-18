@@ -16,6 +16,7 @@ re-arm/poll instead of crashing the daemon.
 
 from __future__ import annotations
 
+import os
 import subprocess
 from dataclasses import dataclass
 from datetime import datetime, timezone
@@ -343,13 +344,16 @@ def _run_exec(command: str, dry_run: bool = False, label: str = "exec") -> list:
     try:
         argv = osenv.split_command(command)
     except ValueError as e:
-        raise ActionError("invalid %s command %r: %s" % (label, command, e)) from e
+        raise ActionError("invalid %s command: %s" % (label, e)) from e
     if not argv:
         raise ActionError("%s command is empty" % label)
 
-    label = "%s: %s" % (label, command)
     if dry_run:
-        return [label]
+        # a preview for the person who configured it, never written to a log
+        return ["%s: %s" % (label, command)]
+    # What a real run returns is logged ("fired -> ..."), and the arguments can carry
+    # a prompt or a token: name the program only, as the "watch started" line does.
+    shown = "%s: %s%s" % (label, os.path.basename(argv[0]), " …" if len(argv) > 1 else "")
     # Detach so the headless run outlives this process and doesn't tie up the
     # watch loop. resolve_argv handles Windows .cmd shims (claude.cmd etc.).
     try:
@@ -361,5 +365,6 @@ def _run_exec(command: str, dry_run: bool = False, label: str = "exec") -> list:
             **osenv.detached_popen_kwargs(),
         )
     except OSError as e:
-        raise ActionError("failed to launch exec command %r: %s" % (command, e)) from e
-    return [label]
+        raise ActionError("failed to launch %s command %s: %s"
+                          % (label, os.path.basename(argv[0]), e)) from e
+    return [shown]
