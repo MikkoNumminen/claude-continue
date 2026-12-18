@@ -40,6 +40,7 @@ from claude_continue.gui import (
     field_shows_clock,
     typed_instant,
     typed_time_fate,
+    commit_typed,
     typed_time_expired,
     settled_field_text,
     recheck_field,
@@ -1706,29 +1707,47 @@ class TestResetCommitState(unittest.TestCase):
         at = datetime(2026, 6, 14, 8, tzinfo=timezone.utc)
         before, after = at - timedelta(minutes=1), at + timedelta(minutes=2)
 
-        def fate(now, *, bad=False, focused=False, shows=True):
-            return typed_time_fate(bad, (8, 0), at, now, focused=focused, shows_clock=shows)
+        def fate(now, *, bad=False, focused=False, text="08:00"):
+            return typed_time_fate(bad, (8, 0), at, now, focused=focused, text=text)
 
         self.assertEqual(fate(before), "keep")
-        self.assertEqual(fate(after), "drop")
-        # the cursor in the field showing it: gone, the field shows the estimate
+        self.assertEqual(fate(after), "drop")                      # repainted
+        # the cursor in the field showing it whole: the field shows the estimate
         self.assertEqual(fate(after, focused=True), "clear")
-        # the cursor in an emptied field: gone, the text left alone
-        self.assertEqual(fate(after, focused=True, shows=False), "drop")
+        # the cursor on a half-retyped 08:0, or an emptied field: text left alone
+        self.assertEqual(fate(after, focused=True, text="08:0"), "use_up")
+        self.assertEqual(fate(after, focused=True, text=""), "use_up")
         # a typo in the field: its error and the disabled Start stay
-        self.assertEqual(fate(after, bad=True, focused=True, shows=False), "keep")
+        self.assertEqual(fate(after, bad=True, focused=True, text="08:00x"), "keep")
         self.assertEqual(typed_time_fate(False, None, None, after, focused=False,
-                                         shows_clock=False), "keep")
+                                         text=""), "keep")
 
     def test_a_typo_fixed_after_the_time_passed_does_not_move_it_to_tomorrow(self):
-        # 08:00 typed at 07:50; "08:00x" at 07:55 (kept, error); Backspace at 08:02
-        # gives 08:00 again: the same time, so the same instant, now passed. Renewing
-        # it on that key made parked sessions wait a day.
+        # 08:00 typed; "08:00x" before 08:00 (kept, error); Backspace at 08:02 gives
+        # 08:00 again: the same instant, now passed, and used up on the next tick.
+        # Renewing it on that key made parked sessions wait a day.
         at = typed_instant((8, 0), None, None, datetime(2026, 6, 14, tzinfo=timezone.utc))
         fixed = at + timedelta(minutes=2)
-        self.assertEqual(typed_instant((8, 0), (8, 0), at, fixed), at)
-        self.assertEqual(typed_time_fate(False, (8, 0), at, fixed, focused=True,
-                                         shows_clock=True), "clear")
+        clock, clock_at, used = commit_typed((8, 0), (8, 0), at, None, fixed)
+        self.assertEqual((clock, clock_at), ((8, 0), at))
+        self.assertEqual(typed_time_fate(False, clock, clock_at, fixed, focused=True,
+                                         text="08:00"), "clear")
+
+    def test_a_time_used_up_under_the_cursor_is_not_revived_as_tomorrow(self):
+        # 08:00 pending, the cursor on "08:0" when 08:00 passes: used up, the text
+        # left alone. Finishing it into 08:00 names nothing (the sessions may
+        # continue); 08:05 instead is a new time, today's.
+        at = typed_instant((8, 0), None, None, datetime(2026, 6, 14, tzinfo=timezone.utc))
+        now = at + timedelta(seconds=1)
+        self.assertEqual(typed_time_fate(False, (8, 0), at, now, focused=True,
+                                         text="08:0"), "use_up")
+        used = (8, 0)
+        self.assertEqual(commit_typed((8, 0), None, None, used, now), (None, None, used))
+        clock, clock_at, left = commit_typed((8, 5), None, None, used, now)
+        self.assertEqual((clock, left), ((8, 5), None))
+        self.assertEqual(clock_at, at + timedelta(minutes=5))
+        # an emptied or invalid field (no clock read) keeps the used-up time
+        self.assertEqual(commit_typed(None, None, None, used, now), (None, None, used))
 
     def test_a_typed_time_keeps_the_instant_it_named(self):
         # 08:00 typed at 06:00 names 08:00 today; Start re-reads the field at 08:10
